@@ -73,3 +73,15 @@ benchmarks are in performance.md, ssh/performance.md and windows/conpty.md), and
 
 Run: `build\tests\performance\Release\bench_productivity.exe [--only=ABCD] [--quick]` with
 `QT_QPA_PLATFORM=offscreen`; it prints the tables and writes `bench_productivity.md` in the current directory.
+
+## Phase 8b verification record (2026-12-06)
+
+| Check | Command | Result |
+|---|---|---|
+| Debug build + full suite (Docker running) | `cmake --build --preset debug`, `ctest --preset debug -j6` | 0 warnings; 54/54 passed; skips: `test_localshell` realVimWhenAvailable (Git for Windows vim not installed) and pwshWhenInstalled (pwsh not installed) |
+| Release build + full suite | `cmake --build --preset release`, `ctest --preset release -j6` | 0 warnings; 54/54 passed; same two skips |
+| Warnings as errors | `cmake --preset werror`, `cmake --build --preset werror` and `--preset werror-release` | both configurations build with `/WX` |
+| AddressSanitizer, the 18 suites touched in Phase 8b | `cmake --preset asan`, `ctest --preset asan -R ...` | 17/18 passed, no AddressSanitizer report. `test_ssh_realworld` failed one case on time only: `yesFloodIsThrottledAndTerminatedPromptly` did not get the shell's answer within its 120 s bound, because the instrumented Debug engine drains the already-received flood even more slowly than plain Debug (worst event-loop gap 2551 ms, see "Debug-build flood latency" in decisions.md). The other 15 real-world cases passed under ASan. |
+
+The 54 CTest entries are 50 QtTest suites, `bench_terminal_smoke`, `fuzz_parser_replay` and the two skip-summary
+fixtures.

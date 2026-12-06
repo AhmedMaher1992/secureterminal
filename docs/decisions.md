@@ -104,8 +104,10 @@ and the static mbedTLS needs `bcrypt.lib` at link time.
    and a one-hop ProxyJump chain are validated against real OpenSSH in Docker (Phase 8b); chains of two or more real
    OpenSSH hops are covered only by the asyncssh test double.
 8. Debug-build flood latency: an unoptimised build parses scroll floods at ~155 KB/s, so Ctrl+C after a `yes` flood is
-   answered only after the received backlog drains (~50 s in Debug, 25 ms in Release). Flow control bounds bytes, not
-   time; a throughput-aware high-water mark would bound latency on slow machines too.
+   answered only after the received backlog drains (~50 s in Debug, over 120 s under ASan, 25 ms in Release). Flow
+   control bounds bytes, not time, and one 64 KB parse step can overrun the 8 ms slice (worst GUI gap 545 ms in Debug,
+   2551 ms under ASan, 35 ms in Release). A throughput-aware high-water mark and an adaptive parse step would bound both
+   on slow machines too.
 4. Dependency acquisition on restricted networks (Qt mirrors blocked here; mitigated by vcpkg/source builds and documentation).
 5. ConPTY behavior differences across Windows 10 builds (version-gate and feature-detect).
 6. Unicode: `charWidth` is a compact hand-written table and there is no grapheme-cluster segmentation or bidi/shaping,

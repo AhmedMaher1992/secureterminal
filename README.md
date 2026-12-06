@@ -15,7 +15,7 @@ SecureCRT. Linux and macOS are future targets; everything outside `src/platform`
 | 5 | Workspace: tabs, split panes, reconnect, layout restore | done |
 | 6 | SFTP browser and transfers | done |
 | 7 | Port forwarding (local/remote/SOCKS5), ProxyJump chains, OpenSSH config import | done |
-| 8 | Productivity: search, palette, shortcuts, profiles, logging, broadcast input | **in progress (8b)** |
+| 8 | Productivity: search, palette, shortcuts, profiles, logging, broadcast input | done (8b: Docker SSH validation, measured) |
 
 Validated on Windows 11 with MSVC 14.44 and Qt 6.8.3. Measured numbers live in [docs/performance.md](docs/performance.md)
 and the per-area testing pages; nothing in this README is a performance claim.
@@ -48,9 +48,12 @@ remote editing, resume.
 **Forwarding**: local, remote and SOCKS5 dynamic forwarding per saved session, ordered ProxyJump chains.
 Listeners bind to loopback unless configured otherwise; imported rules start disabled.
 
-**Productivity (Phase 8)**: find in terminal (Ctrl+F), command palette (Ctrl+Shift+P), multi-line paste
-confirmation, terminal logging from the Terminal menu, synchronized (broadcast) input with a secret-prompt guard,
-favourites/recent sessions. Details and limits: [docs/productivity](docs/productivity/).
+**Productivity (Phase 8)**: find in terminal (Ctrl+F), command palette (Ctrl+Shift+P), customisable keyboard
+shortcuts (Edit → Keyboard Shortcuts; terminal keys cannot be taken), terminal profiles (font, Dark/Light/Solarized/High
+Contrast/custom colours, cursor shape and blink, bell, terminal type, logging defaults), terminal logging as raw bytes or
+a plain-text transcript with optional timestamps and automatic start on connect, multi-line paste confirmation,
+synchronized (broadcast) input with a secret-prompt guard, favourites/recent sessions. Details, limits and measured
+numbers: [docs/productivity](docs/productivity/).
 
 ## Building on Windows
 
