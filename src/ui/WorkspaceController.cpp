@@ -128,8 +128,10 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     const Pane* p = m_ws.pane(pane);
     TerminalProfile profile;
     bool resolved = false;
+    QString sessionName = p != nullptr ? QString::fromStdString(p->title) : QString();
     if (p != nullptr && p->kind == PaneKind::Saved && m_manager != nullptr) {
         if (auto s = m_manager->getSession(p->savedSessionId); s.ok()) {
+            sessionName = QString::fromStdString(s.value().name);
             if (auto prof = m_manager->profileFor(s.value()); prof.ok()) {
                 profile = std::move(prof).value();
                 resolved = true;
@@ -140,6 +142,10 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
         profile = defaultProfile();
     }
     auto term = std::make_unique<ActiveTerminal>(pane, profile);
+    term->setLogSessionName(sessionName);
+    connect(term.get(), &ActiveTerminal::loggingStarted, this,
+            [this](const QString& path) { emit message(tr("Terminal logging started: %1").arg(path)); });
+    connect(term.get(), &ActiveTerminal::loggingFailed, this, [this](const QString& m) { emit errorOccurred(m); });
     term->view()->setWorkspaceInputHandlers(
         [this, pane](const QByteArray& bytes) { routeKeyboardInput(pane, bytes); },
         [this, pane](const QString& text) { routePasteInput(pane, text); });
@@ -490,7 +496,10 @@ void WorkspaceController::launchNow(PaneId pane) {
         case PaneKind::Unsaved: {
             const auto it = m_origins.find(pane);
             if (it != m_origins.end() && it->second.ssh) {
-                t->startSsh(*it->second.ssh, hostKeys(), {}, {}, m_dialogParent);
+                // Quick Connect has no saved terminal type: the pane's profile decides TERM.
+                st::ssh::SshSessionConfig adHoc = *it->second.ssh;
+                adHoc.terminalType = t->profile().terminalType;
+                t->startSsh(adHoc, hostKeys(), {}, {}, m_dialogParent);
             } else {
                 t->startLoopback();
             }

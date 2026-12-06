@@ -4,6 +4,10 @@
 #include <QDir>
 #include <QTemporaryDir>
 
+#include <QRegularExpression>
+#include <functional>
+
+#include "terminal/LogFileName.h"
 #include "terminal/TerminalRecorder.h"
 #include "terminal/TerminalSession.h"
 
@@ -96,6 +100,106 @@ private slots:
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("remote output\r\n"));
+    }
+
+    // ---------------------------------------------------------------------- plain-text transcripts (Phase 8b)
+    static QByteArray recordPlain(const QString& path, bool timestamps, const std::function<void(st::terminal::TerminalSession&)>& feed,
+                                  int cols = 20, int rows = 3) {
+        st::terminal::TerminalSession session(st::term::TerminalConfig{cols, rows, 100});
+        st::terminal::TerminalSession::RecordingOptions o;
+        o.format = st::terminal::TerminalSession::RecordingOptions::Format::PlainText;
+        o.timestamps = timestamps;
+        if (!session.startRecording(path, o)) return "start failed";
+        feed(session);
+        session.stopRecording();
+        QFile file(path);
+        if (!QTest::qWaitFor([&] { return session.recordingState() == TerminalRecorder::State::Stopped; }, 3000)) return "no stop";
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("unreadable");
+    }
+
+    void plainTranscriptHasRenderedLinesWithoutEscapes() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QByteArray text = recordPlain(dir.filePath("t.log"), false, [](auto& s) {
+            s.feedNow("\x1b[1;31mred\x1b[0m plain\r\n");
+            s.feedNow("abc\x08\x08XY\r\n");          // backspaces are applied, not recorded
+            s.feedNow("\x1b]0;title\x07tab\there\r\n");  // the OSC is consumed, the TAB becomes cells
+            s.feedNow("last line");                   // still on screen when logging stops
+        });
+        QCOMPARE(text, QByteArray("red plain\naXY\ntab     here\nlast line\n"));
+    }
+
+    void rowsAreLoggedAsFinallyRendered() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QByteArray text = recordPlain(dir.filePath("r.log"), false, [](auto& s) {
+            s.feedNow("first\r\nsecond\r\n");
+            s.feedNow("\x1b[2Arewritten\r\n\r\n\r\n");  // a program moved the cursor up and replaced a row
+        });
+        QVERIFY2(text.startsWith("rewritten\n"), text.constData());
+        QVERIFY2(!text.contains("first"), text.constData());
+    }
+
+    void softWrappedRowsBecomeOneLine() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QByteArray text = recordPlain(dir.filePath("w.log"), false, [](auto& s) {
+            s.feedNow("0123456789ABCDEFGHIJklmnop\r\n");  // 26 chars in a 20-column terminal
+            s.feedNow("next\r\n\r\n\r\n");
+        });
+        QCOMPARE(text.split('\n').value(0), QByteArray("0123456789ABCDEFGHIJklmnop"));
+        QCOMPARE(text.split('\n').value(1), QByteArray("next"));
+    }
+
+    void timestampsPrefixEachLogicalLine() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QByteArray text = recordPlain(dir.filePath("ts.log"), true, [](auto& s) {
+            s.feedNow("one\r\ntwo\r\n0123456789ABCDEFGHIJwrapped\r\n\r\n\r\n");
+        });
+        const QRegularExpression stamp(QStringLiteral("^\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\] "));
+        const QList<QByteArray> lines = text.split('\n');
+        QVERIFY(lines.size() >= 3);
+        for (int i = 0; i < 3; ++i) QVERIFY2(stamp.match(QString::fromUtf8(lines[i])).hasMatch(), lines[i].constData());
+        QVERIFY(lines[0].endsWith("] one"));
+        QVERIFY(lines[2].endsWith("] 0123456789ABCDEFGHIJwrapped"));  // one stamp for the whole wrapped line
+        QCOMPARE(text.count("] "), 3);
+    }
+
+    void fullScreenProgramsAreNotTranscribed() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QByteArray text = recordPlain(dir.filePath("alt.log"), false, [](auto& s) {
+            s.feedNow("before\r\n");
+            s.feedNow("\x1b[?1049h");
+            for (int i = 0; i < 10; ++i) s.feedNow("editor screen line\r\n");
+            s.feedNow("\x1b[?1049lafter\r\n\r\n\r\n");
+        });
+        QVERIFY2(!text.contains("editor screen line"), text.constData());
+        QVERIFY(text.contains("before\n"));
+        QVERIFY(text.contains("after\n"));
+    }
+
+    void plainModeDoesNotWriteRawBytes() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QByteArray text = recordPlain(dir.filePath("p.log"), false, [](auto& s) { s.feedNow("\x1b[31mx\x1b[0m\r\n"); });
+        QCOMPARE(text, QByteArray("x\n"));
+    }
+
+    void logFileNameTemplateExpandsAndIsSanitised() {
+        const QDateTime when(QDate(2026, 12, 6), QTime(9, 5, 3));
+        QCOMPARE(st::terminal::expandLogFileName("%S_%Y%M%D-%h%m%s.log", "db01.example.com", "prod db", when),
+                 QString("prod_db_20261206-090503.log"));
+        QCOMPARE(st::terminal::expandLogFileName("%H.log", "::1", "x", when), QString("_1.log"));
+        // Hostile names cannot escape the folder or form reserved names.
+        const QString evil = st::terminal::expandLogFileName("%S-%H.txt", "..\\..\\Windows", "../../etc/passwd", when);
+        QVERIFY(!evil.contains('/') && !evil.contains('\\') && !evil.contains(':') && !evil.startsWith('.'));
+        QCOMPARE(st::terminal::expandLogFileName("100%% %Q", "h", "s", when), QString("100% %Q"));
+        QCOMPARE(st::terminal::expandLogFileName("%S", "h", "", when), QString("session"));
+    }
+
+    void uniqueLogPathNeverOverwrites() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        const QString first = st::terminal::uniqueLogPath(dir.path(), "a.log");
+        QCOMPARE(QFileInfo(first).fileName(), QString("a.log"));
+        QFile(first).open(QIODevice::WriteOnly);
+        const QString second = st::terminal::uniqueLogPath(dir.path(), "a.log");
+        QCOMPARE(QFileInfo(second).fileName(), QString("a-2.log"));
     }
 };
 

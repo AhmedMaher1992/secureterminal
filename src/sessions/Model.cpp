@@ -81,7 +81,81 @@ const char* toDb(WorkingDirMode v) noexcept {
 }
 
 const char* toDb(CredentialKind v) noexcept { return v == CredentialKind::Password ? "password" : "passphrase"; }
-const char* toDb(ColorScheme v) noexcept { return v == ColorScheme::Light ? "light" : "dark"; }
+const char* toDb(ColorScheme v) noexcept {
+    switch (v) {
+        case ColorScheme::Dark: return "dark";
+        case ColorScheme::Light: return "light";
+        case ColorScheme::SolarizedDark: return "solarized-dark";
+        case ColorScheme::SolarizedLight: return "solarized-light";
+        case ColorScheme::HighContrast: return "high-contrast";
+        case ColorScheme::Custom: return "custom";
+    }
+    return "dark";
+}
+
+const char* toDb(CursorShape v) noexcept {
+    switch (v) {
+        case CursorShape::Block: return "block";
+        case CursorShape::Underline: return "underline";
+        case CursorShape::Bar: return "bar";
+    }
+    return "block";
+}
+
+const char* toDb(BellMode v) noexcept {
+    switch (v) {
+        case BellMode::None: return "none";
+        case BellMode::Visual: return "visual";
+        case BellMode::Audible: return "audible";
+    }
+    return "visual";
+}
+
+const char* toDb(LogFormat v) noexcept { return v == LogFormat::PlainText ? "plain" : "raw"; }
+
+bool isSupportedTerminalType(const std::string& term) noexcept {
+    for (const char* t : kTerminalTypes) {
+        if (term == t) return true;
+    }
+    return false;
+}
+
+std::optional<CustomPalette> parseCustomPalette(const std::string& text) {
+    CustomPalette out{};
+    std::size_t pos = 0;
+    for (int i = 0; i < kCustomPaletteSize; ++i) {
+        if (i > 0) {
+            if (pos >= text.size() || text[pos] != ',') return std::nullopt;
+            ++pos;
+        }
+        if (pos + 7 > text.size() || text[pos] != '#') return std::nullopt;
+        std::uint32_t v = 0;
+        for (std::size_t k = 1; k <= 6; ++k) {
+            const char c = text[pos + k];
+            int d = -1;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+            if (d < 0) return std::nullopt;
+            v = (v << 4) | static_cast<std::uint32_t>(d);
+        }
+        out[static_cast<std::size_t>(i)] = v;
+        pos += 7;
+    }
+    if (pos != text.size()) return std::nullopt;
+    return out;
+}
+
+std::string formatCustomPalette(const CustomPalette& palette) {
+    static const char* hex = "0123456789abcdef";
+    std::string out;
+    for (std::size_t i = 0; i < palette.size(); ++i) {
+        if (i > 0) out += ',';
+        out += '#';
+        for (int shift = 20; shift >= 0; shift -= 4) out += hex[(palette[i] >> shift) & 0xF];
+    }
+    return out;
+}
 
 std::optional<Protocol> protocolFromDb(const std::string& s) noexcept {
     if (s == "ssh") return Protocol::Ssh;
@@ -126,6 +200,10 @@ std::optional<CredentialKind> credentialKindFromDb(const std::string& s) noexcep
 std::optional<ColorScheme> schemeFromDb(const std::string& s) noexcept {
     if (s == "dark") return ColorScheme::Dark;
     if (s == "light") return ColorScheme::Light;
+    if (s == "solarized-dark") return ColorScheme::SolarizedDark;
+    if (s == "solarized-light") return ColorScheme::SolarizedLight;
+    if (s == "high-contrast") return ColorScheme::HighContrast;
+    if (s == "custom") return ColorScheme::Custom;
     return std::nullopt;
 }
 
@@ -152,6 +230,26 @@ std::string describe(const SavedSession& s) {
     }
     out += s.credentialRef ? " credential=" + *s.credentialRef : " credential=none";
     return out;
+}
+
+std::optional<CursorShape> cursorShapeFromDb(const std::string& s) noexcept {
+    if (s == "block") return CursorShape::Block;
+    if (s == "underline") return CursorShape::Underline;
+    if (s == "bar") return CursorShape::Bar;
+    return std::nullopt;
+}
+
+std::optional<BellMode> bellFromDb(const std::string& s) noexcept {
+    if (s == "none") return BellMode::None;
+    if (s == "visual") return BellMode::Visual;
+    if (s == "audible") return BellMode::Audible;
+    return std::nullopt;
+}
+
+std::optional<LogFormat> logFormatFromDb(const std::string& s) noexcept {
+    if (s == "raw") return LogFormat::Raw;
+    if (s == "plain") return LogFormat::PlainText;
+    return std::nullopt;
 }
 
 }  // namespace st::sessions

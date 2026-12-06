@@ -130,6 +130,16 @@ target_compile_definitions(test_corpus PRIVATE ST_CORPUS_DIR="${CMAKE_CURRENT_SO
 # Qt-layer tests (session, key mapping, rendering). Rendering runs on the
 # offscreen platform so it needs no desktop.
 st_add_test(test_terminal_search st_ui)
+# Phase 8b: shortcut customisation, command palette and find bar UI.
+foreach(t IN ITEMS shortcuts palette_findbar profiles_ui)
+    st_add_test(test_${t} st_ui)
+    set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+    if(ST_HAVE_SSH)
+        get_target_property(_ssh_dll_p8 ssh IMPORTED_LOCATION_RELEASE)
+        get_filename_component(_ssh_bin_p8 "${_ssh_dll_p8}" DIRECTORY)
+        set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_p8}")
+    endif()
+endforeach()
 set_property(TEST test_terminal_search APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
 
 foreach(t IN ITEMS session keymapper renderer view)

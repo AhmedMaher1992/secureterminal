@@ -5,12 +5,6 @@
 namespace st::ui {
 namespace {
 
-struct RowText {
-    QString text;
-    std::vector<st::term::LinePoint> points;
-    bool wrapped = false;
-};
-
 bool isWordChar(const QString& text, qsizetype i) {
     if (i < 0 || i >= text.size()) return false;
     const QChar c = text.at(i);
@@ -19,27 +13,39 @@ bool isWordChar(const QString& text, qsizetype i) {
            category == QChar::Mark_Enclosing || c == QLatin1Char('_');
 }
 
-RowText makeRow(const st::term::LineSource& source, std::int64_t lineId, bool caseSensitive) {
-    RowText row;
-    std::vector<st::term::Cell> scratch;
-    const auto cells = source.line(lineId, scratch, row.wrapped);
+// The searchable text of one line plus, per UTF-16 unit, the cell it came from. ASCII cells (the vast majority) take a
+// fast path with no allocation; anything else goes through the engine's UTF-8 text and Qt's full case folding, cell by
+// cell, so folded text that changes length ("\u00df" -> "ss") still maps back to the right cell.
+void makeRow(const st::term::LineSource& source, std::int64_t lineId, bool caseSensitive, QString& text,
+             std::vector<st::term::LinePoint>& points, bool& wrapped, std::vector<st::term::Cell>& scratch, std::string& utf8) {
+    text.resize(0);
+    points.clear();
+    const auto cells = source.line(lineId, scratch, wrapped);
     qsizetype last = static_cast<qsizetype>(cells.size());
-    if (!row.wrapped) {
+    if (!wrapped) {
         while (last > 0 && cells[static_cast<std::size_t>(last - 1)].isEmptyText()) --last;
     }
+    text.reserve(last);
+    points.reserve(static_cast<std::size_t>(last));
     for (qsizetype col = 0; col < last; ++col) {
         const auto& cell = cells[static_cast<std::size_t>(col)];
         if (cell.isContinuation() || (cell.attrs & st::term::attr::Spacer) != 0) continue;
-        std::string utf8;
+        if (!cell.hasCluster() && cell.cp < 0x80) {
+            char16_t ch = cell.cp == 0 ? u' ' : static_cast<char16_t>(cell.cp);
+            if (!caseSensitive && ch >= u'A' && ch <= u'Z') ch = static_cast<char16_t>(ch + (u'a' - u'A'));
+            text += QChar(ch);
+            points.push_back({lineId, static_cast<int>(col)});
+            continue;
+        }
+        utf8.clear();
         st::term::appendCellText(utf8, cell, source.clusters());
         QString piece = QString::fromUtf8(utf8.data(), static_cast<qsizetype>(utf8.size()));
         if (!caseSensitive) piece = piece.toCaseFolded();
         for (QChar c : piece) {
-            row.text += c;
-            row.points.push_back({lineId, static_cast<int>(col)});
+            text += c;
+            points.push_back({lineId, static_cast<int>(col)});
         }
     }
-    return row;
 }
 
 }  // namespace
@@ -94,11 +100,20 @@ void TerminalSearchProvider::startSecondPass() {
 }
 
 bool TerminalSearchProvider::scanOne(std::int64_t lineId, bool secondPass) {
-    const RowText row = makeRow(*m_source, lineId, m_options.caseSensitive);
-    QString combined;
-    std::vector<st::term::LinePoint> points;
+    makeRow(*m_source, lineId, m_options.caseSensitive, m_rowText, m_rowPoints, m_rowWrapped, m_scratch, m_utf8);
+    struct {
+        const QString& text;
+        const std::vector<st::term::LinePoint>& points;
+        bool wrapped;
+    } row{m_rowText, m_rowPoints, m_rowWrapped};
+    // Most rows are not soft-wrapped and carry nothing: search the row buffers directly instead of copying them.
+    const bool carry = m_carryWrapped && !m_carry.isEmpty();
+    QString& combined = m_combined;
+    std::vector<st::term::LinePoint>& points = m_combinedPoints;
     if (m_direction == Direction::Forward) {
-        if (m_carryWrapped) {
+        combined.resize(0);
+        points.clear();
+        if (carry) {
             combined = m_carry;
             points = m_carryPoints;
         }
@@ -122,15 +137,14 @@ bool TerminalSearchProvider::scanOne(std::int64_t lineId, bool secondPass) {
         m_carry = row.wrapped ? combined.right(std::max<qsizetype>(0, m_compareQuery.size() - 1)) : QString{};
         if (row.wrapped) {
             const std::size_t keep = static_cast<std::size_t>(m_carry.size());
-            if (points.size() > keep) points.erase(points.begin(), points.end() - static_cast<std::ptrdiff_t>(keep));
-            m_carryPoints = std::move(points);
+            m_carryPoints.assign(points.end() - static_cast<std::ptrdiff_t>(std::min(keep, points.size())), points.end());
         } else {
             m_carryPoints.clear();
         }
     } else {
         // Prepend each earlier row to the following wrapped text, then search right-to-left.
         combined = row.text;
-        points = row.points;
+        points.assign(row.points.begin(), row.points.end());
         if (row.wrapped && !m_carry.isEmpty()) {
             combined += m_carry;
             points.insert(points.end(), m_carryPoints.begin(), m_carryPoints.end());

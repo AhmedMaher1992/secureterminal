@@ -3,6 +3,7 @@
 #include <QString>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "terminal/core/LineSource.h"
@@ -64,6 +65,14 @@ private:
     QString m_carry;
     std::vector<st::term::LinePoint> m_carryPoints;
     bool m_carryWrapped = false;
+    // Reused per scanned line (no per-line allocations once warmed up).
+    QString m_rowText;
+    std::vector<st::term::LinePoint> m_rowPoints;
+    bool m_rowWrapped = false;
+    std::vector<st::term::Cell> m_scratch;
+    std::string m_utf8;
+    QString m_combined;
+    std::vector<st::term::LinePoint> m_combinedPoints;
 };
 
 }  // namespace st::ui

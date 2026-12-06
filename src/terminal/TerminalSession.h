@@ -6,6 +6,7 @@
 #include <QString>
 #include <chrono>
 #include <deque>
+#include <span>
 #include <memory>
 
 #include "terminal/TerminalTransport.h"
@@ -55,8 +56,22 @@ public:
 
     void resize(int cols, int rows);
 
+    /// Terminal logging. Raw records the received bytes before parsing (escape sequences included). PlainText records
+    /// the rendered text of each line when it scrolls off the top of the primary screen (soft-wrapped rows joined, no
+    /// escape sequences), optionally prefixed with the local time, plus the visible screen when logging stops.
+    /// Full-screen programs on the alternate screen are not transcribed. Both go through the same bounded recorder
+    /// queue: a slow disk makes recording fail, it never slows the terminal down.
+    struct RecordingOptions {
+        enum class Format { Raw, PlainText };
+        Format format = Format::Raw;
+        bool timestamps = false;  // PlainText: "[yyyy-MM-dd hh:mm:ss.zzz] " at the start of each line
+        quint64 maxFileBytes = 100ull * 1024 * 1024;
+        int retainedFiles = 10;
+    };
+    [[nodiscard]] bool startRecording(const QString& path, const RecordingOptions& options);
     [[nodiscard]] bool startRecording(const QString& path, quint64 maxFileBytes = 100ull * 1024 * 1024,
                                       int retainedFiles = 10);
+    [[nodiscard]] RecordingOptions::Format recordingFormat() const noexcept { return m_recordFormat; }
     void pauseRecording();
     void resumeRecording();
     void stopRecording();
@@ -85,6 +100,8 @@ private slots:
 private:
     void parse(const char* data, qsizetype size);
     void updateFlowControl();
+    void transcribe(std::span<const st::term::Cell> cells, bool wrapped);
+    void flushTranscript();
 
     std::unique_ptr<st::term::Terminal> m_terminal;
     std::unique_ptr<TerminalRecorder> m_recorder;
@@ -96,6 +113,12 @@ private:
     qsizetype m_frontOffset = 0;
     bool m_scheduled = false;
     std::chrono::microseconds m_budget{8000};
+    RecordingOptions::Format m_recordFormat = RecordingOptions::Format::Raw;
+    bool m_transcriptTimestamps = false;
+    bool m_transcriptMidLine = false;  // the last transcribed row was soft-wrapped: the next one continues it
+    std::string m_transcript;          // formatted text waiting for the end of the parse slice
+    qint64 m_stampMs = -1;             // the millisecond m_stamp was formatted for
+    std::string m_stamp;
 };
 
 }  // namespace st::terminal

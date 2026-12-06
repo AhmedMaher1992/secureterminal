@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -28,7 +29,24 @@ enum class KnownHostPolicy { Ask, AcceptNew, Strict };
 enum class LocalShellKind { Default, Cmd, WindowsPowerShell, PowerShell, Custom };
 enum class WorkingDirMode { Home, Configured, Inherit };
 enum class CredentialKind { Password, Passphrase };
-enum class ColorScheme { Dark, Light };
+enum class ColorScheme { Dark, Light, SolarizedDark, SolarizedLight, HighContrast, Custom };
+enum class CursorShape { Block, Underline, Bar };
+enum class BellMode { None, Visual, Audible };
+enum class LogFormat { Raw, PlainText };
+
+/// Terminal types a profile may announce (TERM). All are subsets of what the engine implements.
+inline constexpr const char* kTerminalTypes[] = {"xterm-256color", "xterm", "vt220", "vt100"};
+[[nodiscard]] bool isSupportedTerminalType(const std::string& term) noexcept;
+
+/// Default name for automatically started logs: %S session, %H host, %Y%M%D date, %h%m%s time.
+inline constexpr const char* kDefaultLogFileTemplate = "%S_%Y%M%D-%h%m%s.log";
+
+/// A custom colour palette: foreground, background, cursor, selection, then ANSI colours 0-15, as 0xRRGGBB.
+inline constexpr int kCustomPaletteSize = 20;
+using CustomPalette = std::array<std::uint32_t, kCustomPaletteSize>;
+/// Parses "#rrggbb,#rrggbb,..." (exactly kCustomPaletteSize entries). nullopt when malformed.
+[[nodiscard]] std::optional<CustomPalette> parseCustomPalette(const std::string& text);
+[[nodiscard]] std::string formatCustomPalette(const CustomPalette& palette);
 
 // Stable names stored in the database (never renamed; new values are added by migrations).
 [[nodiscard]] const char* toDb(Protocol v) noexcept;
@@ -38,6 +56,9 @@ enum class ColorScheme { Dark, Light };
 [[nodiscard]] const char* toDb(WorkingDirMode v) noexcept;
 [[nodiscard]] const char* toDb(CredentialKind v) noexcept;
 [[nodiscard]] const char* toDb(ColorScheme v) noexcept;
+[[nodiscard]] const char* toDb(CursorShape v) noexcept;
+[[nodiscard]] const char* toDb(BellMode v) noexcept;
+[[nodiscard]] const char* toDb(LogFormat v) noexcept;
 [[nodiscard]] std::optional<Protocol> protocolFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<SshAuthMethod> authFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<KnownHostPolicy> policyFromDb(const std::string& s) noexcept;
@@ -45,6 +66,9 @@ enum class ColorScheme { Dark, Light };
 [[nodiscard]] std::optional<WorkingDirMode> workingDirFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<CredentialKind> credentialKindFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<ColorScheme> schemeFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<CursorShape> cursorShapeFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<BellMode> bellFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<LogFormat> logFormatFromDb(const std::string& s) noexcept;
 
 /// A folder of the session tree. A null parent is the root.
 struct Folder {
@@ -65,6 +89,17 @@ struct TerminalProfile {
     std::int64_t scrollbackLines = 100000;
     bool copyOnSelect = false;
     ColorScheme colorScheme = ColorScheme::Dark;
+    std::string customPalette;         // ColorScheme::Custom: see parseCustomPalette(); kept when another scheme is chosen
+    // Phase 8b (migration 6)
+    CursorShape cursorShape = CursorShape::Block;  // the style DECSCUSR 0 and a terminal reset return to
+    bool cursorBlink = true;
+    BellMode bell = BellMode::Visual;
+    std::string terminalType = "xterm-256color";  // TERM for local shells and ad-hoc SSH (saved SSH sessions set their own)
+    bool logAutoStart = false;                     // start terminal logging when the connection opens
+    LogFormat logFormat = LogFormat::Raw;
+    bool logTimestamps = false;                    // plain-text logs only: "[yyyy-MM-dd hh:mm:ss.zzz] " per line
+    std::string logDirectory;                      // empty: <Documents>/SecureTerminalLogs
+    std::string logFileTemplate = kDefaultLogFileTemplate;
     Timestamp createdAt = 0;
     Timestamp modifiedAt = 0;
 };

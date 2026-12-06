@@ -47,6 +47,15 @@ public:
     [[nodiscard]] TerminalFontConfig fontConfig() const { return m_renderer->fontConfig(); }
     void setPalette(const TerminalPalette& palette);
     void setCopyOnSelect(bool enabled) noexcept { m_copyOnSelect = enabled; }
+
+    /// What BEL (0x07) from the terminal does. Bells are rate-limited (one per 200 ms) so a program printing BEL in a
+    /// loop cannot flood the desktop with sounds or flashes.
+    enum class BellMode { None, Visual, Audible };
+    void setBellMode(BellMode mode) noexcept { m_bellMode = mode; }
+    [[nodiscard]] BellMode bellMode() const noexcept { return m_bellMode; }
+    void ringBell();
+    [[nodiscard]] int bellsRung() const noexcept { return m_bellsRung; }      // after rate limiting (tests)
+    [[nodiscard]] bool isFlashing() const noexcept { return m_flashing; }
     void setWorkspaceInputHandlers(std::function<void(const QByteArray&)> keyboard,
                                    std::function<void(const QString&)> pasteHandler) {
         m_keyboardInput = std::move(keyboard);
@@ -68,6 +77,17 @@ public:
     void selectAll();
     void openSearch();
     void closeSearch();
+    void findNext();      // the find bar's down arrow / Enter
+    void findPrevious();  // the find bar's up arrow / Shift+Enter
+
+    // Find bar state (tests and accessibility).
+    [[nodiscard]] bool isSearchOpen() const;
+    [[nodiscard]] QLineEdit* searchEdit() const noexcept { return m_searchEdit; }
+    [[nodiscard]] QCheckBox* searchCaseOption() const noexcept { return m_searchCase; }
+    [[nodiscard]] QCheckBox* searchWholeWordOption() const noexcept { return m_searchWholeWord; }
+    [[nodiscard]] QComboBox* searchScopeOption() const noexcept { return m_searchScope; }
+    [[nodiscard]] std::optional<TerminalSearchMatch> currentSearchMatch() const { return m_searchMatch; }
+    [[nodiscard]] bool searchInProgress() const noexcept { return m_searchTimer.isActive(); }
     void scrollToBottom();
     void scrollLines(int lines);
 
@@ -143,6 +163,10 @@ private:
     TerminalSearchProvider::Direction m_searchDirection = TerminalSearchProvider::Direction::Forward;
     bool m_cursorPhaseOn = true;
     bool m_copyOnSelect = false;
+    BellMode m_bellMode = BellMode::Visual;
+    QElapsedTimer m_lastBell;
+    int m_bellsRung = 0;
+    bool m_flashing = false;
     bool m_selecting = false;
     int m_clickCount = 0;
     QElapsedTimer m_clickTimer;

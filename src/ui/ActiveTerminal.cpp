@@ -1,11 +1,17 @@
 #include "ui/ActiveTerminal.h"
 
+#include <QDir>
+#include <algorithm>
+#include <cwchar>
 #include <QEvent>
+#include <QStandardPaths>
+#include <QSysInfo>
 #include <QTimer>
 
 #include "common/Logger.h"
 #include "security/HostKeyStore.h"
 #include "shell/LocalShellTransport.h"
+#include "terminal/LogFileName.h"
 #include "terminal/LoopbackTransport.h"
 #include "terminal/TerminalSession.h"
 #include "ui/ShortcutRegistry.h"
@@ -19,13 +25,28 @@
 
 namespace st::ui {
 
+TerminalPalette paletteFor(const st::sessions::TerminalProfile& profile) {
+    using st::sessions::ColorScheme;
+    switch (profile.colorScheme) {
+        case ColorScheme::Dark: return TerminalPalette::dark();
+        case ColorScheme::Light: return TerminalPalette::light();
+        case ColorScheme::SolarizedDark: return TerminalPalette::solarizedDark();
+        case ColorScheme::SolarizedLight: return TerminalPalette::solarizedLight();
+        case ColorScheme::HighContrast: return TerminalPalette::highContrast();
+        case ColorScheme::Custom:
+            if (const auto colors = st::sessions::parseCustomPalette(profile.customPalette)) return TerminalPalette::fromCustom(*colors);
+            return TerminalPalette::dark();  // validation prevents this; never show an unreadable palette
+    }
+    return TerminalPalette::dark();
+}
+
 using st::terminal::TerminalSession;
 using st::terminal::TerminalTransport;
 using st::terminal::TransportState;
 using st::workspace::PaneStatus;
 
 ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::TerminalProfile& profile, QObject* parent)
-    : QObject(parent), m_pane(pane) {
+    : QObject(parent), m_pane(pane), m_profile(profile) {
     st::term::TerminalConfig engine;
     engine.scrollbackLines = static_cast<std::size_t>(profile.scrollbackLines);
     m_session = std::make_unique<TerminalSession>(engine);
@@ -36,8 +57,18 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
     font.family = QString::fromStdString(profile.fontFamily);
     font.pointSize = profile.fontPointSize;
     m_view->setFontConfig(font);
-    m_view->setPalette(profile.colorScheme == st::sessions::ColorScheme::Light ? TerminalPalette::light() : TerminalPalette::dark());
+    m_view->setPalette(paletteFor(profile));
     m_view->setCopyOnSelect(profile.copyOnSelect);
+    st::term::CursorShape shape = st::term::CursorShape::Block;
+    if (profile.cursorShape == st::sessions::CursorShape::Underline) shape = st::term::CursorShape::Underline;
+    if (profile.cursorShape == st::sessions::CursorShape::Bar) shape = st::term::CursorShape::Bar;
+    m_session->terminal().setDefaultCursorStyle(shape, profile.cursorBlink);
+    switch (profile.bell) {
+        case st::sessions::BellMode::None: m_view->setBellMode(TerminalView::BellMode::None); break;
+        case st::sessions::BellMode::Visual: m_view->setBellMode(TerminalView::BellMode::Visual); break;
+        case st::sessions::BellMode::Audible: m_view->setBellMode(TerminalView::BellMode::Audible); break;
+    }
+    connect(m_session.get(), &TerminalSession::bell, m_view.data(), &TerminalView::ringBell);
     m_view->installEventFilter(this);
     m_view->setApplicationChordPredicate([this](const QKeyEvent& e) { return isApplicationChord(e, st::workspace::isLive(m_status)); });
 
@@ -70,8 +101,39 @@ bool ActiveTerminal::eventFilter(QObject* watched, QEvent* event) {
 void ActiveTerminal::setStatus(PaneStatus status) {
     if (status != m_status) {
         m_status = status;
+        if (status == PaneStatus::Running) {
+            startAutomaticLogging();
+        }
         emit statusChanged(status);
     }
+}
+
+void ActiveTerminal::startAutomaticLogging() {
+    if (!m_profile.logAutoStart || m_autoLogDone) return;
+    m_autoLogDone = true;
+    const auto state = m_session->recordingState();
+    using RS = st::terminal::TerminalRecorder::State;
+    if (state == RS::Recording || state == RS::Paused || state == RS::Starting) return;  // a manual log is running
+    const QString directory = m_profile.logDirectory.empty()
+                                  ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/SecureTerminalLogs")
+                                  : QString::fromStdString(m_profile.logDirectory);
+    if (!QDir().mkpath(directory)) {
+        emit loggingFailed(tr("Automatic logging could not create the folder %1").arg(directory));
+        return;
+    }
+    const QString name = st::terminal::expandLogFileName(QString::fromStdString(m_profile.logFileTemplate), m_logHost,
+                                                         m_logSessionName.isEmpty() ? m_title : m_logSessionName,
+                                                         QDateTime::currentDateTime());
+    const QString path = st::terminal::uniqueLogPath(directory, name);
+    TerminalSession::RecordingOptions options;
+    options.format = m_profile.logFormat == st::sessions::LogFormat::PlainText ? TerminalSession::RecordingOptions::Format::PlainText
+                                                                                : TerminalSession::RecordingOptions::Format::Raw;
+    options.timestamps = m_profile.logTimestamps;
+    if (!m_session->startRecording(path, options)) {
+        emit loggingFailed(tr("Automatic logging could not open %1").arg(path));
+        return;
+    }
+    emit loggingStarted(path);
 }
 
 void ActiveTerminal::note(const QString& text, int sgrColor) {
@@ -114,6 +176,8 @@ void ActiveTerminal::requestShutdown() {
 }
 
 void ActiveTerminal::startLoopback() {
+    m_autoLogDone = false;
+    m_logHost = QStringLiteral("loopback");
     auto transport = std::make_unique<st::terminal::LoopbackTransport>();
     connect(transport.get(), &TerminalTransport::stateChanged, this, [this](TransportState s) {
         setStatus(s == TransportState::Open ? PaneStatus::Running : PaneStatus::Disconnected);
@@ -128,6 +192,15 @@ void ActiveTerminal::startLoopback() {
 
 void ActiveTerminal::startLocal(const st::shell::LocalShellConfig& baseConfig) {
     st::shell::LocalShellConfig config = baseConfig;
+    m_autoLogDone = false;
+    m_logHost = QSysInfo::machineHostName();
+    // The profile's terminal type becomes TERM for the shell (programs like MSYS vim or ssh.exe read it), unless the
+    // session's own environment settings already decide TERM.
+    const bool sessionSetsTerm = std::any_of(config.environment.begin(), config.environment.end(),
+                                             [](const st::shell::EnvOverride& e) { return _wcsicmp(e.name.c_str(), L"TERM") == 0; });
+    if (!sessionSetsTerm) {
+        config.environment.push_back({L"TERM", QString::fromStdString(m_profile.terminalType).toStdWString()});
+    }
     config.columns = static_cast<unsigned short>(m_session->terminal().cols());
     config.rows = static_cast<unsigned short>(m_session->terminal().rows());
     auto transport = std::make_unique<st::shell::LocalShellTransport>(config);
@@ -177,6 +250,8 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     using st::ssh::SshState;
     using st::ssh::SshTransport;
     st::ssh::SshSessionConfig cfg = config;
+    m_autoLogDone = false;
+    m_logHost = QString::fromStdString(cfg.host);
     cfg.columns = static_cast<std::uint16_t>(m_session->terminal().cols());
     cfg.rows = static_cast<std::uint16_t>(m_session->terminal().rows());
     auto transport = std::make_unique<SshTransport>(cfg, std::move(hostKeys));

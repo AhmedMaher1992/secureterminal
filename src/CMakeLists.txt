@@ -43,6 +43,8 @@ target_include_directories(st_termcore PUBLIC ${ST_SRC_DIR})
 st_apply_compiler_settings(st_termcore)
 
 add_library(st_terminal STATIC
+    terminal/LogFileName.cpp
+    terminal/LogFileName.h
     terminal/LoopbackTransport.cpp
     terminal/LoopbackTransport.h
     terminal/TerminalRecorder.cpp
@@ -233,6 +235,10 @@ add_library(st_ui STATIC
     ui/ActiveTerminal.cpp
     ui/ActiveTerminal.h
     ui/ShortcutRegistry.cpp
+    ui/ShortcutEditorDialog.cpp
+    ui/CommandPalette.cpp
+    ui/CommandPalette.h
+    ui/ShortcutEditorDialog.h
     ui/ShortcutRegistry.h
     ui/WorkspaceController.cpp
     ui/WorkspaceController.h

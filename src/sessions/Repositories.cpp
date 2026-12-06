@@ -34,11 +34,30 @@ TerminalProfile readProfile(Statement& s) {
     p.colorScheme = *scheme;
     p.createdAt = s.columnInt64(7);
     p.modifiedAt = s.columnInt64(8);
+    p.customPalette = s.columnText(9);
+    const auto shape = cursorShapeFromDb(s.columnText(10));
+    const auto bell = bellFromDb(s.columnText(12));
+    const auto format = logFormatFromDb(s.columnText(15));
+    if (!shape || !bell || !format) {
+        throw StorageError(ErrorKind::Corrupt, "the database contains an unknown terminal profile setting");
+    }
+    p.cursorShape = *shape;
+    p.cursorBlink = s.columnBool(11);
+    p.bell = *bell;
+    p.terminalType = s.columnText(13);
+    p.logAutoStart = s.columnBool(14);
+    p.logFormat = *format;
+    p.logTimestamps = s.columnBool(16);
+    p.logDirectory = s.columnText(17);
+    p.logFileTemplate = s.columnText(18);
     return p;
 }
 
 constexpr const char* kFolderColumns = "id, name, parent_id, sort_order, created_at, modified_at";
-constexpr const char* kProfileColumns = "id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, modified_at";
+constexpr const char* kProfileColumns =
+    "id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, modified_at, "
+    "custom_palette, cursor_shape, cursor_blink, bell_mode, terminal_type, log_auto_start, log_format, log_timestamps, "
+    "log_directory, log_file_template";
 
 }  // namespace
 
@@ -134,21 +153,35 @@ std::optional<TerminalProfile> ProfileRepository::get(const Id& id) {
     return s.step() ? std::optional<TerminalProfile>(readProfile(s)) : std::nullopt;
 }
 
+namespace {
+// Binds the Phase 8b profile settings to ?10..?19 (shared by insert and update).
+void bindProfileOptions(Statement& s, const TerminalProfile& p) {
+    s.bind(10, p.customPalette).bind(11, toDb(p.cursorShape)).bind(12, p.cursorBlink).bind(13, toDb(p.bell)).bind(14, p.terminalType);
+    s.bind(15, p.logAutoStart).bind(16, toDb(p.logFormat)).bind(17, p.logTimestamps).bind(18, p.logDirectory).bind(19, p.logFileTemplate);
+}
+}  // namespace
+
 void ProfileRepository::insert(const TerminalProfile& p) {
     Statement s = m_db.prepare(
-        "INSERT INTO terminal_profiles(id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, modified_at) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
+        "INSERT INTO terminal_profiles(id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, "
+        "modified_at, custom_palette, cursor_shape, cursor_blink, bell_mode, terminal_type, log_auto_start, log_format, log_timestamps, "
+        "log_directory, log_file_template) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)");
     s.bind(1, p.id).bind(2, p.name).bind(3, p.fontFamily).bind(4, p.fontPointSize).bind(5, p.scrollbackLines).bind(6, p.copyOnSelect);
     s.bind(7, toDb(p.colorScheme)).bind(8, p.createdAt).bind(9, p.modifiedAt);
+    bindProfileOptions(s, p);
     s.run();
 }
 
 void ProfileRepository::update(const TerminalProfile& p) {
     Statement s = m_db.prepare(
         "UPDATE terminal_profiles SET name = ?2, font_family = ?3, font_point_size = ?4, scrollback_lines = ?5, copy_on_select = ?6, "
-        "color_scheme = ?7, modified_at = ?8 WHERE id = ?1");
+        "color_scheme = ?7, modified_at = ?9, custom_palette = ?10, cursor_shape = ?11, cursor_blink = ?12, bell_mode = ?13, "
+        "terminal_type = ?14, log_auto_start = ?15, log_format = ?16, log_timestamps = ?17, log_directory = ?18, "
+        "log_file_template = ?19 WHERE id = ?1");
     s.bind(1, p.id).bind(2, p.name).bind(3, p.fontFamily).bind(4, p.fontPointSize).bind(5, p.scrollbackLines).bind(6, p.copyOnSelect);
-    s.bind(7, toDb(p.colorScheme)).bind(8, p.modifiedAt);
+    s.bind(7, toDb(p.colorScheme)).bind(9, p.modifiedAt);
+    bindProfileOptions(s, p);
     s.run();
     if (m_db.changes() != 1) {
         throw StorageError(ErrorKind::Misuse, "the profile to update does not exist");

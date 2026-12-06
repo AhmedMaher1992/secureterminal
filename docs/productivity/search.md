@@ -4,4 +4,8 @@ Use **Edit → Find in Terminal** or Ctrl+F to open the find bar. Enter searches
 
 Search reads terminal cells through `TerminalSearchProvider`; it does not copy a rendered image or materialize the entire scrollback. The UI advances in batches of 256 lines on timer turns. Matching respects stored cell text, ANSI styling, wide-cell continuations, and soft wrapped rows. Unicode matching is limited by the terminal engine's existing Unicode model: full grapheme segmentation, bidi reordering, and Arabic shaping are not implemented. Search is bounded to the retained history at the time the scan begins; restart the query to include later output.
 
-On the current Windows/MSVC Release build, a scan that found a match at the end of a 100,000-line retained buffer took 296 ms (about 330 ms for the whole QtTest case, including setup). This is slightly above the example 250 ms target; the UI still schedules 256-line batches on successive timer turns, so it does not perform that scan in one GUI call. No 1M-line measurement is claimed. Run `test_terminal_search` to repeat the measurement and correctness checks.
+Measured in Phase 8b (Release, `bench_productivity`, see [testing.md](testing.md)): a full scan of 1,000,000 retained
+lines takes 1.15-1.28 s depending on the options, with no single 256-line batch above 1.4 ms; through the find bar a match
+on the last of 1,000,000 lines is highlighted after 1.45 s while the GUI event loop never stalls for more than 3.2 ms.
+Before Phase 8b the same scan cost about 10 us per line (1027 ms per 100,000 lines) because every cell allocated
+temporary strings; ASCII cells now take an allocation-free path. Run `test_terminal_search` for the correctness checks.

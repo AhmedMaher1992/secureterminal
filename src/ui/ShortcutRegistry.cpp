@@ -1,5 +1,6 @@
 #include "ui/ShortcutRegistry.h"
 
+#include <QCoreApplication>
 #include <QKeyEvent>
 #include <stdexcept>
 
@@ -8,6 +9,47 @@ namespace st::ui {
 namespace {
 
 using K = QKeySequence;
+
+const char* stableKey(ActionId id) {
+    switch (id) {
+        case ActionId::NewTab: return "tab.new";
+        case ActionId::CloseTab: return "tab.close";
+        case ActionId::CloseTabIfEnded: return "tab.close-ended";
+        case ActionId::NextTab: return "tab.next";
+        case ActionId::PreviousTab: return "tab.previous";
+        case ActionId::MoveTabLeft: return "tab.move-left";
+        case ActionId::MoveTabRight: return "tab.move-right";
+        case ActionId::ReopenTab: return "tab.reopen";
+        case ActionId::RenameTab: return "tab.rename";
+        case ActionId::SelectTab1: return "tab.select1";
+        case ActionId::SelectTab2: return "tab.select2";
+        case ActionId::SelectTab3: return "tab.select3";
+        case ActionId::SelectTab4: return "tab.select4";
+        case ActionId::SelectTab5: return "tab.select5";
+        case ActionId::SelectTab6: return "tab.select6";
+        case ActionId::SelectTab7: return "tab.select7";
+        case ActionId::SelectTab8: return "tab.select8";
+        case ActionId::SelectTab9: return "tab.select9";
+        case ActionId::SplitHorizontal: return "pane.split-horizontal";
+        case ActionId::SplitVertical: return "pane.split-vertical";
+        case ActionId::ClosePane: return "pane.close";
+        case ActionId::FocusNextPane: return "pane.focus-next";
+        case ActionId::FocusPreviousPane: return "pane.focus-previous";
+        case ActionId::QuickConnect: return "session.quick-connect";
+        case ActionId::Reconnect: return "session.reconnect";
+        case ActionId::OpenSftp: return "session.open-sftp";
+        case ActionId::Copy: return "terminal.copy";
+        case ActionId::Paste: return "terminal.paste";
+        case ActionId::SelectAll: return "terminal.select-all";
+        case ActionId::Find: return "terminal.find";
+        case ActionId::CommandPalette: return "app.command-palette";
+        case ActionId::StartLogging: return "logging.start";
+        case ActionId::PauseLogging: return "logging.pause";
+        case ActionId::StopLogging: return "logging.stop";
+        case ActionId::ToggleBroadcast: return "broadcast.toggle";
+    }
+    return "";
+}
 
 std::vector<ActionDef> build() {
     constexpr auto App = ActionCategory::Application;
@@ -37,16 +79,42 @@ std::vector<ActionDef> build() {
         {ActionId::SelectAll, Term, "Select All", {K(Qt::CTRL | Qt::SHIFT | Qt::Key_A)}, false},
         {ActionId::Find, App, "Find in Terminal...", {K(Qt::CTRL | Qt::Key_F)}},
         {ActionId::CommandPalette, App, "Command Palette...", {K(Qt::CTRL | Qt::SHIFT | Qt::Key_P)}},
-        {ActionId::StartLogging, Ses, "Start Raw Terminal Logging...", {}},
+        {ActionId::StartLogging, Ses, "Start Terminal Logging...", {}},
         {ActionId::PauseLogging, Ses, "Pause / Resume Terminal Logging", {}},
         {ActionId::StopLogging, Ses, "Stop Terminal Logging", {}},
         {ActionId::ToggleBroadcast, App, "Toggle Broadcast Input", {}},
     };
+    static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
+                                                  "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};
     for (int i = 0; i < 9; ++i) {
-        d.push_back({static_cast<ActionId>(static_cast<int>(ActionId::SelectTab1) + i), App, "Select Tab",
+        d.push_back({static_cast<ActionId>(static_cast<int>(ActionId::SelectTab1) + i), App, kSelectTabText[i],
                      {K(Qt::CTRL | Qt::SHIFT | static_cast<Qt::Key>(Qt::Key_1 + i))}});
     }
+    for (auto& def : d) {
+        def.key = stableKey(def.id);
+    }
     return d;
+}
+
+QKeyCombination normalized(QKeyCombination c) {
+    return QKeyCombination(c.keyboardModifiers() & ~Qt::KeypadModifier, c.key());
+}
+
+QKeySequence single(QKeyCombination c) { return QKeySequence(normalized(c)); }
+
+bool isFunctionKey(Qt::Key k) { return k >= Qt::Key_F1 && k <= Qt::Key_F35; }
+
+// A key that types text (or is plain terminal input) when pressed with these modifiers.
+bool typesText(QKeyCombination c) {
+    const auto m = c.keyboardModifiers();
+    const bool ctrl = (m & Qt::ControlModifier) != 0;
+    const bool alt = (m & Qt::AltModifier) != 0;
+    const bool meta = (m & Qt::MetaModifier) != 0;
+    const bool printable = c.key() < Qt::Key_Escape;  // Qt::Key values below 0x01000000 are characters
+    if (!ctrl && !alt && !meta) {
+        return !isFunctionKey(c.key());  // letters, digits, Space, Return, Insert, ...: all terminal input
+    }
+    return printable && ctrl && alt && !meta;  // Ctrl+Alt is AltGr on many layouts (@, {, [, ...)
 }
 
 }  // namespace
@@ -65,19 +133,11 @@ const ActionDef& actionDef(ActionId id) {
     throw std::logic_error("unknown action id");
 }
 
-bool isApplicationChord(const QKeyEvent& event, bool paneLive) {
-    const QKeySequence pressed(event.keyCombination());
+std::optional<ActionId> actionByKey(const QString& key) {
     for (const auto& d : actionDefs()) {
-        if (!d.installAsShortcut || (d.onlyWhenPaneEnded && paneLive)) {
-            continue;
-        }
-        for (const auto& k : d.keys) {
-            if (k == pressed) {
-                return true;
-            }
-        }
+        if (key == QLatin1String(d.key)) return d.id;
     }
-    return false;
+    return std::nullopt;
 }
 
 const QList<QKeySequence>& reservedTerminalKeys() {
@@ -102,6 +162,179 @@ const QList<QKeySequence>& reservedTerminalKeys() {
         return k;
     }();
     return keys;
+}
+
+// ----------------------------------------------------------------------------------------- BindProblem
+
+QString BindProblem::describe(const QKeySequence& key) const {
+    const QString text = key.toString(QKeySequence::NativeText);
+    switch (kind) {
+        case Kind::None: return {};
+        case Kind::MultiChord: return QCoreApplication::translate("Shortcuts", "%1 is a multi-key sequence; only single key combinations are supported.").arg(text);
+        case Kind::Reserved:
+            return QCoreApplication::translate("Shortcuts", "%1 is reserved for programs running in the terminal (shells, editors, full-screen programs).").arg(text);
+        case Kind::TypesText:
+            return QCoreApplication::translate("Shortcuts", "%1 would steal typed input from the terminal. Use Ctrl+Shift, Alt+Shift or a function key.").arg(text);
+        case Kind::Conflict:
+            return QCoreApplication::translate("Shortcuts", "%1 is already used by \"%2\".")
+                .arg(text, other ? QCoreApplication::translate("Actions", actionDef(*other).text) : QString());
+    }
+    return {};
+}
+
+// ----------------------------------------------------------------------------------------- ShortcutMap
+
+ShortcutMap::ShortcutMap() { resetAll(); }
+
+QList<QKeySequence> ShortcutMap::keys(ActionId id) const { return m_keys.value(static_cast<int>(id)); }
+
+bool ShortcutMap::isDefault(ActionId id) const { return keys(id) == actionDef(id).keys; }
+
+BindProblem ShortcutMap::check(ActionId id, const QKeySequence& key) const {
+    BindProblem p;
+    if (key.count() != 1) {
+        p.kind = BindProblem::Kind::MultiChord;
+        return p;
+    }
+    const QKeySequence k = single(key[0]);
+    const ActionDef& def = actionDef(id);
+    // The one grandfathered exception: Ctrl+W closes an *ended* session's tab and stays terminal input otherwise.
+    const bool ownConditionalDefault = def.onlyWhenPaneEnded && def.keys.contains(k);
+    if (!ownConditionalDefault && reservedTerminalKeys().contains(k)) {
+        p.kind = BindProblem::Kind::Reserved;
+        return p;
+    }
+    if (!ownConditionalDefault && typesText(k[0])) {
+        p.kind = BindProblem::Kind::TypesText;
+        return p;
+    }
+    for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it) {
+        if (it.key() != static_cast<int>(id) && it.value().contains(k)) {
+            p.kind = BindProblem::Kind::Conflict;
+            p.other = static_cast<ActionId>(it.key());
+            return p;
+        }
+    }
+    return p;
+}
+
+BindProblem ShortcutMap::setKeys(ActionId id, const QList<QKeySequence>& keys) {
+    QList<QKeySequence> clean;
+    for (const QKeySequence& k : keys) {
+        if (k.isEmpty()) continue;
+        if (BindProblem p = check(id, k)) return p;
+        const QKeySequence n = single(k[0]);
+        if (clean.contains(n)) continue;
+        clean.push_back(n);
+    }
+    m_keys[static_cast<int>(id)] = clean;
+    return {};
+}
+
+void ShortcutMap::reset(ActionId id) {
+    // Restoring a default must not create a conflict with a key the user moved there; that key is taken back.
+    const QList<QKeySequence> defaults = actionDef(id).keys;
+    for (auto it = m_keys.begin(); it != m_keys.end(); ++it) {
+        if (it.key() == static_cast<int>(id)) continue;
+        for (const QKeySequence& k : defaults) it.value().removeAll(k);
+    }
+    m_keys[static_cast<int>(id)] = defaults;
+}
+
+void ShortcutMap::resetAll() {
+    m_keys.clear();
+    for (const ActionDef& d : actionDefs()) {
+        m_keys[static_cast<int>(d.id)] = d.keys;
+    }
+}
+
+std::optional<ActionId> ShortcutMap::match(const QKeySequence& key, bool paneLive) const {
+    if (key.count() != 1) return std::nullopt;
+    const QKeySequence k = single(key[0]);
+    for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it) {
+        if (!it.value().contains(k)) continue;
+        const ActionDef& def = actionDef(static_cast<ActionId>(it.key()));
+        if (def.onlyWhenPaneEnded && paneLive) continue;
+        return def.id;
+    }
+    return std::nullopt;
+}
+
+QMap<QString, QString> ShortcutMap::overrides() const {
+    QMap<QString, QString> out;
+    for (const ActionDef& d : actionDefs()) {
+        if (isDefault(d.id)) continue;
+        QStringList parts;
+        for (const QKeySequence& k : keys(d.id)) parts << k.toString(QKeySequence::PortableText);
+        out.insert(QString::fromLatin1(d.key), parts.join(QStringLiteral("; ")));
+    }
+    return out;
+}
+
+ShortcutMap ShortcutMap::fromOverrides(const QMap<QString, QString>& overrides, QStringList* rejected) {
+    ShortcutMap map;
+    std::vector<std::pair<ActionId, QList<QKeySequence>>> wanted;
+    for (auto it = overrides.cbegin(); it != overrides.cend(); ++it) {
+        const auto id = actionByKey(it.key());
+        if (!id) {
+            if (rejected) *rejected << QStringLiteral("%1: unknown action").arg(it.key());
+            continue;
+        }
+        QList<QKeySequence> keys;
+        bool ok = true;
+        for (const QString& part : it.value().split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            const QKeySequence k = QKeySequence::fromString(part.trimmed(), QKeySequence::PortableText);
+            if (k.isEmpty() || k[0].key() == Qt::Key_unknown) {
+                ok = false;
+                break;
+            }
+            keys.push_back(k);
+        }
+        if (!ok) {
+            if (rejected) *rejected << QStringLiteral("%1: unreadable key \"%2\"").arg(it.key(), it.value());
+            continue;
+        }
+        wanted.emplace_back(*id, keys);
+        map.m_keys[static_cast<int>(*id)].clear();  // free its defaults first so swaps between actions work
+    }
+    for (const auto& [id, keys] : wanted) {
+        if (const BindProblem p = map.setKeys(id, keys)) {
+            if (rejected) *rejected << QStringLiteral("%1: %2").arg(QLatin1String(actionDef(id).key), p.describe(keys.value(0)));
+            // Fall back to the default unless that is now taken by another override.
+            QList<QKeySequence> fallback;
+            for (const QKeySequence& k : actionDef(id).keys) {
+                if (!map.check(id, k)) fallback << k;
+            }
+            map.m_keys[static_cast<int>(id)] = fallback;
+        }
+    }
+    return map;
+}
+
+// ----------------------------------------------------------------------------------------- active map
+
+namespace {
+ShortcutMap& activeStorage() {
+    static ShortcutMap map;
+    return map;
+}
+}  // namespace
+
+const ShortcutMap& activeShortcuts() { return activeStorage(); }
+
+void setActiveShortcuts(const ShortcutMap& map) { activeStorage() = map; }
+
+bool isApplicationChord(const QKeyEvent& event, bool paneLive) {
+    const auto id = activeShortcuts().match(QKeySequence(event.keyCombination()), paneLive);
+    return id && actionDef(*id).installAsShortcut;
+}
+
+std::optional<ActionId> viewCommandFor(const QKeyEvent& event) {
+    const auto id = activeShortcuts().match(QKeySequence(event.keyCombination()), true);
+    if (id && (*id == ActionId::Copy || *id == ActionId::Paste || *id == ActionId::SelectAll || *id == ActionId::Find)) {
+        return id;
+    }
+    return std::nullopt;
 }
 
 }  // namespace st::ui

@@ -1,5 +1,6 @@
 #include "terminal/TerminalSession.h"
 
+#include <QDateTime>
 #include <QMetaObject>
 
 #include "common/Logger.h"
@@ -60,7 +61,9 @@ void TerminalSession::enqueue(const QByteArray& data) {
     if (data.isEmpty()) {
         return;
     }
-    m_recorder->append(data);
+    if (m_recordFormat == RecordingOptions::Format::Raw) {
+        m_recorder->append(data);
+    }
     m_queue.push_back(data);
     m_pendingBytes += data.size();
     updateFlowControl();
@@ -75,8 +78,11 @@ void TerminalSession::parse(const char* data, qsizetype size) {
 }
 
 void TerminalSession::feedNow(const QByteArray& data) {
-    m_recorder->append(data);
+    if (m_recordFormat == RecordingOptions::Format::Raw) {
+        m_recorder->append(data);
+    }
     parse(data.constData(), data.size());
+    flushTranscript();
     emit updated();
 }
 
@@ -99,6 +105,7 @@ void TerminalSession::processQueue() {
             break;
         }
     }
+    flushTranscript();
     if (fed) {
         emit updated();
     }
@@ -152,14 +159,90 @@ void TerminalSession::resize(int cols, int rows) {
 }
 
 bool TerminalSession::startRecording(const QString& path, quint64 maxFileBytes, int retainedFiles) {
-    return m_recorder->start(path, maxFileBytes, retainedFiles);
+    RecordingOptions o;
+    o.maxFileBytes = maxFileBytes;
+    o.retainedFiles = retainedFiles;
+    return startRecording(path, o);
+}
+
+bool TerminalSession::startRecording(const QString& path, const RecordingOptions& options) {
+    if (!m_recorder->start(path, options.maxFileBytes, options.retainedFiles)) {
+        return false;
+    }
+    m_recordFormat = options.format;
+    m_transcriptTimestamps = options.timestamps;
+    m_transcriptMidLine = false;
+    m_transcript.clear();
+    if (m_recordFormat == RecordingOptions::Format::PlainText) {
+        m_terminal->callbacks.lineScrolledOut = [this](std::span<const st::term::Cell> cells, bool wrapped) { transcribe(cells, wrapped); };
+    } else {
+        m_terminal->callbacks.lineScrolledOut = nullptr;
+    }
+    return true;
+}
+
+void TerminalSession::transcribe(std::span<const st::term::Cell> cells, bool wrapped) {
+    if (!m_transcriptMidLine && m_transcriptTimestamps) {
+        // Formatting a date per line is expensive at tens of MB/s; the stamp only changes once per millisecond.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now != m_stampMs) {
+            m_stampMs = now;
+            m_stamp = '[' + QDateTime::fromMSecsSinceEpoch(now).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).toStdString() + "] ";
+        }
+        m_transcript += m_stamp;
+    }
+    const std::size_t before = m_transcript.size();
+    for (const st::term::Cell& c : cells) {
+        if (c.isContinuation()) continue;
+        if (!c.hasCluster() && c.cp < 0x80) {
+            m_transcript += c.cp == 0 ? ' ' : static_cast<char>(c.cp);  // ASCII fast path
+        } else {
+            st::term::appendCellText(m_transcript, c, m_terminal->clusters());
+        }
+    }
+    if (!wrapped) {
+        // Trailing blanks are padding, not text (a soft-wrapped row keeps them: the line continues).
+        while (m_transcript.size() > before && m_transcript.back() == ' ') m_transcript.pop_back();
+        m_transcript += '\n';
+    }
+    m_transcriptMidLine = wrapped;
+}
+
+void TerminalSession::flushTranscript() {
+    if (m_transcript.empty()) return;
+    m_recorder->append(QByteArray(m_transcript.data(), static_cast<qsizetype>(m_transcript.size())));
+    m_transcript.clear();
 }
 
 void TerminalSession::pauseRecording() { m_recorder->pause(); }
 
 void TerminalSession::resumeRecording() { m_recorder->resume(); }
 
-void TerminalSession::stopRecording() { m_recorder->stop(); }
+void TerminalSession::stopRecording() {
+    if (m_recordFormat == RecordingOptions::Format::PlainText) {
+        // The lines still on the screen have not scrolled out yet: write them up to the last non-blank row.
+        if (!m_terminal->alternateScreenActive()) {
+            const auto& screen = m_terminal->screen();
+            int last = -1;
+            for (int r = 0; r < screen.rows(); ++r) {
+                for (const st::term::Cell& c : screen.row(r).cells) {
+                    if (!c.isEmptyText()) {
+                        last = r;
+                        break;
+                    }
+                }
+            }
+            for (int r = 0; r <= last; ++r) {
+                const auto& row = screen.row(r);
+                transcribe(std::span<const st::term::Cell>(row.cells.data(), row.cells.size()), row.wrapped && r < last);
+            }
+        }
+        flushTranscript();
+        m_terminal->callbacks.lineScrolledOut = nullptr;
+    }
+    m_recorder->stop();
+    m_recordFormat = RecordingOptions::Format::Raw;
+}
 
 TerminalRecorder::State TerminalSession::recordingState() const noexcept { return m_recorder->state(); }
 

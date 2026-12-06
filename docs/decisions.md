@@ -132,6 +132,18 @@ and the static mbedTLS needs `bcrypt.lib` at link time.
 No Phase 0 component was rewritten. Phase 0 changes were limited to extending `MainWindow` (a placeholder
 label became the terminal view), `main.cpp` (new options), the CMake target list, and `Settings` use.
 
+# Phase 8b decisions (productivity, validation)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Real SSH validation | Alpine OpenSSH container per run (`tests/ssh/docker`), 127.0.0.1-only, key per run; Git for Windows sshd only as fallback | The MSYS sshd could not run a shell here; Docker gives a real Linux PTY, tmux and htop |
+| Visible skips | `SKIP_REGULAR_EXPRESSION` on initTestCase skips plus a `skip_summary` fixture | A skipped suite reported as Passed hid that SSH validation never ran |
+| Ctrl+C in local shells | `SetConsoleCtrlHandler(nullptr, FALSE)` before `CreateProcessW` | The inherited ignore-Ctrl+C flag reached the ConPTY shell; there is no per-child way to clear it |
+| Shortcut persistence | Overrides only, keyed by stable action keys, in settings.ini; validated on load like in the editor | Defaults can evolve; a hand-edited file cannot take keys away from the terminal |
+| Profile storage | Migration 6 rebuilds `terminal_profiles` and restores `sessions.profile_id` | SQLite cannot widen a CHECK; FK enforcement inside the transaction would null the references |
+| Transcript source | Engine callback for rows scrolling off the primary screen | Rendered text without escape sequences, independent of scrollback size; alternate screen excluded |
+| Performance targets | Written into `bench_productivity` before measuring | So a missed target is reported, not tuned away (two were missed and fixed in the product) |
+
 # Phase 4 decisions (sessions and storage)
 
 | Topic | Decision | Why |
@@ -141,6 +153,6 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | Threading | Connection confined to the GUI thread, synchronous | Measured ms-level operations; simpler and safer than a DB thread |
 | Schema | Normalised tables, UUID identity, per-protocol 1:1 tables, no JSON blob, no placeholder columns | Future features add tables through migrations |
 | Secrets | Windows Credential Manager behind CredentialStore; SQLite holds an opaque reference | No hard-coded key, no secrets in files |
-| Profiles | Only font family/size, scrollback, copy-on-select, colour scheme | The engine/view support nothing else yet |
+| Profiles | Only font family/size, scrollback, copy-on-select, colour scheme | The engine/view support nothing else yet (Phase 8b added cursor, bell, terminal type, more schemes and logging defaults, each with engine/view support) |
 | Default scrollback | 100,000 (was a fixed 1,000,000) | Lower memory per tab; configurable in the Default profile |
 

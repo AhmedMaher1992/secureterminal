@@ -65,6 +65,8 @@ public:
     [[nodiscard]] QDockWidget* forwardingDock() const noexcept { return m_fwdDock; }
 #endif
     [[nodiscard]] QAction* action(ActionId id) const;
+    /// Every action the command palette may offer (it shows only the enabled ones).
+    [[nodiscard]] QList<QAction*> paletteActions() const;
 
     // Convenience launchers (each is one controller call; placement is a new tab).
     // spec is "cmd", "powershell", "pwsh" or a path; empty opens the configured default shell.
@@ -110,6 +112,8 @@ private:
     void produceLargeOutput();
     void produceStressFrame();
     QAction* addAction(ActionId id, std::function<void()> handler);
+    void applyShortcut(ActionId id);
+    void openShortcutEditor();
 
     app::Settings& m_settings;
     std::vector<st::shell::ShellInfo> m_shells;

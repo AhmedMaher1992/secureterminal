@@ -198,6 +198,51 @@ void applyV5(storage::Database& db) {
     db.exec("CREATE INDEX idx_sessions_favorite ON sessions(favorite, last_used_at)");
 }
 
+// Version 6: richer terminal profiles (Phase 8b). SQLite cannot widen a CHECK constraint, so the table is rebuilt.
+// Inside the migration transaction foreign keys stay enforced, which makes DROP TABLE run an implicit DELETE that
+// sets sessions.profile_id to NULL (ON DELETE SET NULL). The assignments are saved first and put back afterwards.
+void applyV6(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TEMP TABLE v6_profile_refs AS SELECT id, profile_id FROM sessions WHERE profile_id IS NOT NULL;
+
+CREATE TABLE terminal_profiles_v6 (
+    id                TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name              TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    font_family       TEXT NOT NULL DEFAULT '',
+    font_point_size   REAL NOT NULL DEFAULT 11.0 CHECK (font_point_size BETWEEN 4.0 AND 96.0),
+    scrollback_lines  INTEGER NOT NULL DEFAULT 100000 CHECK (scrollback_lines BETWEEN 0 AND 10000000),
+    copy_on_select    INTEGER NOT NULL DEFAULT 0 CHECK (copy_on_select IN (0, 1)),
+    color_scheme      TEXT NOT NULL DEFAULT 'dark'
+                      CHECK (color_scheme IN ('dark', 'light', 'solarized-dark', 'solarized-light', 'high-contrast', 'custom')),
+    custom_palette    TEXT NOT NULL DEFAULT '' CHECK (length(custom_palette) <= 200),
+    cursor_shape      TEXT NOT NULL DEFAULT 'block' CHECK (cursor_shape IN ('block', 'underline', 'bar')),
+    cursor_blink      INTEGER NOT NULL DEFAULT 1 CHECK (cursor_blink IN (0, 1)),
+    bell_mode         TEXT NOT NULL DEFAULT 'visual' CHECK (bell_mode IN ('none', 'visual', 'audible')),
+    terminal_type     TEXT NOT NULL DEFAULT 'xterm-256color' CHECK (terminal_type IN ('xterm-256color', 'xterm', 'vt220', 'vt100')),
+    log_auto_start    INTEGER NOT NULL DEFAULT 0 CHECK (log_auto_start IN (0, 1)),
+    log_format        TEXT NOT NULL DEFAULT 'raw' CHECK (log_format IN ('raw', 'plain')),
+    log_timestamps    INTEGER NOT NULL DEFAULT 0 CHECK (log_timestamps IN (0, 1)),
+    log_directory     TEXT NOT NULL DEFAULT '' CHECK (length(log_directory) <= 1024),
+    log_file_template TEXT NOT NULL DEFAULT '%S_%Y%M%D-%h%m%s.log' CHECK (length(log_file_template) BETWEEN 1 AND 255),
+    created_at        INTEGER NOT NULL,
+    modified_at       INTEGER NOT NULL
+) WITHOUT ROWID;
+
+INSERT INTO terminal_profiles_v6(id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme,
+                                 created_at, modified_at)
+    SELECT id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, modified_at
+    FROM terminal_profiles;
+
+DROP TABLE terminal_profiles;
+ALTER TABLE terminal_profiles_v6 RENAME TO terminal_profiles;
+CREATE UNIQUE INDEX uq_profiles_name ON terminal_profiles(name COLLATE NOCASE);
+
+UPDATE sessions SET profile_id = (SELECT r.profile_id FROM v6_profile_refs r WHERE r.id = sessions.id)
+    WHERE id IN (SELECT id FROM v6_profile_refs);
+DROP TABLE v6_profile_refs;
+)sql");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -207,6 +252,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {3, "SFTP start directory per SSH session", applyV3},
         {4, "port forwarding rules and jump-host chains", applyV4},
         {5, "session favorites", applyV5},
+        {6, "terminal profiles: cursor, bell, terminal type, colour schemes, logging defaults", applyV6},
     };
     return migrations;
 }

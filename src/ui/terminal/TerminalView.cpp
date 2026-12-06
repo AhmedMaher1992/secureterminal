@@ -22,6 +22,7 @@
 #include <cmath>
 
 #include "terminal/TerminalSession.h"
+#include "ui/ShortcutRegistry.h"
 #include "ui/terminal/KeyMapper.h"
 #include "ui/terminal/PainterRenderer.h"
 
@@ -47,7 +48,7 @@ bool isLocalChord(const QKeyEvent& e) {
     const bool ctrl = (m & Qt::ControlModifier) != 0;
     const bool shift = (m & Qt::ShiftModifier) != 0;
     const int k = e.key();
-    if (ctrl && shift && (k == Qt::Key_C || k == Qt::Key_V || k == Qt::Key_A)) {
+    if (st::ui::viewCommandFor(e)) {  // Copy / Paste / Select All / Find as currently bound (customisable)
         return true;
     }
     if (ctrl && !shift && k == Qt::Key_Insert) {
@@ -255,6 +256,10 @@ void TerminalView::openSearch() {
     if (!m_searchEdit->text().isEmpty()) startSearch(TerminalSearchProvider::Direction::Forward);
 }
 
+void TerminalView::findNext() { startSearch(TerminalSearchProvider::Direction::Forward); }
+void TerminalView::findPrevious() { startSearch(TerminalSearchProvider::Direction::Backward); }
+bool TerminalView::isSearchOpen() const { return m_searchBar != nullptr && m_searchBar->isVisible(); }
+
 void TerminalView::closeSearch() {
     m_searchTimer.stop();
     m_searchProvider.cancel();
@@ -453,6 +458,29 @@ void TerminalView::paintEvent(QPaintEvent* event) {
         frame.showCursor = term.cursor().visible && (!hasFocus() || !term.cursor().blinking || m_cursorPhaseOn);
     }
     m_renderer->paint(painter, QRectF(event->rect()), frame);
+    if (m_flashing) {
+        // Visual bell: a short translucent wash over the whole terminal.
+        const QRgb bg = m_renderer->palette().background;
+        const bool darkBackground = qGray(bg) < 128;
+        painter.fillRect(event->rect(), darkBackground ? QColor(255, 255, 255, 70) : QColor(0, 0, 0, 50));
+    }
+}
+
+void TerminalView::ringBell() {
+    if (m_bellMode == BellMode::None) return;
+    if (m_lastBell.isValid() && m_lastBell.elapsed() < 200) return;
+    m_lastBell.start();
+    ++m_bellsRung;
+    if (m_bellMode == BellMode::Audible) {
+        QApplication::beep();
+        return;
+    }
+    m_flashing = true;
+    viewport()->update();
+    QTimer::singleShot(150, this, [this] {
+        m_flashing = false;
+        viewport()->update();
+    });
 }
 
 bool TerminalView::event(QEvent* e) {
@@ -499,21 +527,27 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     const bool shift = (mods & Qt::ShiftModifier) != 0;
     const int key = event->key();
 
-    if (ctrl && !shift && key == Qt::Key_F) {
+    // The customisable bindings come first (ShortcutRegistry); the fixed conventions below (Ctrl+C with a selection,
+    // Ctrl+Insert, Ctrl+V, Shift+Insert) are not editable and always work.
+    const auto command = st::ui::viewCommandFor(*event);
+    if (command == st::ui::ActionId::Find) {
         openSearch();
+    } else if (command == st::ui::ActionId::Copy) {
+        copySelection();
+    } else if (command == st::ui::ActionId::Paste) {
+        paste();
+    } else if (command == st::ui::ActionId::SelectAll) {
+        selectAll();
     } else if (key == Qt::Key_Escape && m_searchBar->isVisible()) {
         closeSearch();
-    } else if ((ctrl && shift && key == Qt::Key_C) || (ctrl && !shift && key == Qt::Key_C && m_session->selection().active()) ||
-               (ctrl && !shift && key == Qt::Key_Insert)) {
+    } else if ((ctrl && !shift && key == Qt::Key_C && m_session->selection().active()) || (ctrl && !shift && key == Qt::Key_Insert)) {
         copySelection();
-    } else if ((ctrl && key == Qt::Key_V) || (shift && !ctrl && key == Qt::Key_Insert)) {
+    } else if ((ctrl && !shift && key == Qt::Key_V) || (shift && !ctrl && key == Qt::Key_Insert)) {
         paste();
     } else if (ctrl && key == Qt::Key_Home) {
         scrollLines(1 << 30);
     } else if (ctrl && key == Qt::Key_End) {
         scrollToBottom();
-    } else if (ctrl && shift && key == Qt::Key_A) {
-        selectAll();
     } else if (shift && !ctrl && key == Qt::Key_PageUp) {
         scrollLines(m_rows - 1);
     } else if (shift && !ctrl && key == Qt::Key_PageDown) {

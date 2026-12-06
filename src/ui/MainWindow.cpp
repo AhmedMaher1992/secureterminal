@@ -8,7 +8,9 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDialog>
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -32,12 +34,15 @@
 #include "common/Logger.h"
 #include "sessions/SessionLauncher.h"
 #include "sessions/SessionManager.h"
+#include "terminal/LogFileName.h"
 #include "terminal/TerminalSession.h"
 #include "terminal/core/Harness.h"
 #include "ui/ActiveTerminal.h"
+#include "ui/CommandPalette.h"
 #include "ui/ProfilesDialog.h"
 #include "ui/SessionBrowser.h"
 #include "ui/SessionEditorDialog.h"
+#include "ui/ShortcutEditorDialog.h"
 #ifdef ST_HAVE_SSH
 #include "ui/ForwardingController.h"
 #include "ui/ForwardingView.h"
@@ -164,6 +169,12 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     m_stressTimer.setInterval(0);
     connect(&m_stressTimer, &QTimer::timeout, this, &MainWindow::produceStressFrame);
 
+    {
+        // Customised shortcuts (settings.ini [shortcuts]). Invalid, reserved or conflicting entries fall back to defaults.
+        QStringList rejected;
+        setActiveShortcuts(ShortcutMap::fromOverrides(m_settings.shortcutOverrides(), &rejected));
+        for (const QString& r : rejected) ST_WARN("ui", "ignored shortcut setting: {}", r.toStdString());
+    }
     buildActions();
     buildMenus();
     connectController();
@@ -196,18 +207,37 @@ QAction* MainWindow::action(ActionId id) const {
 QAction* MainWindow::addAction(ActionId id, std::function<void()> handler) {
     const ActionDef& def = actionDef(id);
     auto* a = new QAction(tr(def.text), this);
-    if (def.installAsShortcut) {
-        a->setShortcuts(def.keys);
-        a->setShortcutContext(Qt::WindowShortcut);
-    } else if (!def.keys.isEmpty()) {
-        a->setText(tr(def.text) + QLatin1Char('\t') + def.keys.first().toString(QKeySequence::NativeText));
-    }
+    a->setShortcutContext(Qt::WindowShortcut);
     if (def.installAsShortcut) {
         QMainWindow::addAction(a);  // active even when the menu is not open
     }
     connect(a, &QAction::triggered, this, [h = std::move(handler)] { h(); });
     m_actions[static_cast<int>(id)] = a;
+    applyShortcut(id);
     return a;
+}
+
+void MainWindow::applyShortcut(ActionId id) {
+    QAction* a = action(id);
+    if (a == nullptr) return;
+    const ActionDef& def = actionDef(id);
+    const QList<QKeySequence> keys = activeShortcuts().keys(id);
+    if (def.installAsShortcut) {
+        a->setShortcuts(keys);
+    } else {
+        // Terminal-category chords are handled by the focused terminal view; the menu only shows them.
+        a->setText(keys.isEmpty() ? tr(def.text) : tr(def.text) + QLatin1Char('\t') + keys.first().toString(QKeySequence::NativeText));
+    }
+}
+
+void MainWindow::openShortcutEditor() {
+    ShortcutEditorDialog dialog(activeShortcuts(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    setActiveShortcuts(dialog.result());
+    m_settings.setShortcutOverrides(dialog.result().overrides());
+    m_settings.sync();
+    for (const ActionDef& d : actionDefs()) applyShortcut(d.id);
+    statusBar()->showMessage(tr("Keyboard shortcuts updated"), 5000);
 }
 
 void MainWindow::buildActions() {
@@ -262,46 +292,18 @@ void MainWindow::buildActions() {
     });
 }
 
-void MainWindow::openCommandPalette() {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Command Palette"));
-    dialog.setModal(true);
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* query = new QLineEdit(&dialog);
-    query->setPlaceholderText(tr("Search commands"));
-    auto* list = new QListWidget(&dialog);
-    layout->addWidget(query);
-    layout->addWidget(list);
-    for (const auto& [id, action] : m_actions) {
-        if (id == static_cast<int>(ActionId::CommandPalette) || action == nullptr || !action->isEnabled()) continue;
-        auto* item = new QListWidgetItem(action->text(), list);
-        item->setData(Qt::UserRole, id);
+QList<QAction*> MainWindow::paletteActions() const {
+    QList<QAction*> out;
+    for (const auto& [id, a] : m_actions) {
+        if (id != static_cast<int>(ActionId::CommandPalette) && a != nullptr) out.push_back(a);
     }
-    const auto filter = [query, list] {
-        const QString needle = query->text().trimmed();
-        int first = -1;
-        for (int i = 0; i < list->count(); ++i) {
-            auto* item = list->item(i);
-            const bool visible = item->text().contains(needle, Qt::CaseInsensitive);
-            item->setHidden(!visible);
-            if (visible && first < 0) first = i;
-        }
-        if (first >= 0) list->setCurrentRow(first);
-    };
-    connect(query, &QLineEdit::textChanged, &dialog, filter);
-    const auto invokeCurrent = [this, list, &dialog] {
-        auto* item = list->currentItem();
-        if (item == nullptr) return;
-        const int id = item->data(Qt::UserRole).toInt();
-        dialog.accept();
-        if (auto* selected = action(static_cast<ActionId>(id)); selected != nullptr && selected->isEnabled()) selected->trigger();
-    };
-    connect(query, &QLineEdit::returnPressed, &dialog, invokeCurrent);
-    connect(list, &QListWidget::itemActivated, &dialog, [invokeCurrent](QListWidgetItem*) { invokeCurrent(); });
-    filter();
-    dialog.resize(520, 420);
-    query->setFocus();
-    dialog.exec();
+    return out;
+}
+
+void MainWindow::openCommandPalette() {
+    updateActions();  // enabled states must be current: the palette lists enabled actions only
+    CommandPalette palette(paletteActions(), this);
+    palette.exec();
 }
 
 void MainWindow::buildMenus() {
@@ -330,6 +332,8 @@ void MainWindow::buildMenus() {
     editMenu->addAction(action(ActionId::Paste));
     editMenu->addAction(action(ActionId::SelectAll));
     editMenu->addAction(action(ActionId::Find));
+    editMenu->addSeparator();
+    editMenu->addAction(tr("&Keyboard Shortcuts..."), this, [this] { openShortcutEditor(); });
     editMenu->addSeparator();
     auto* copyOnSelect = editMenu->addAction(tr("Copy on S&elect"));
     copyOnSelect->setCheckable(true);
@@ -468,24 +472,73 @@ void MainWindow::updateActions() {
 void MainWindow::startLogging(st::terminal::TerminalSession* requestedSession) {
     auto* session = requestedSession != nullptr ? requestedSession : currentSession();
     if (session == nullptr) return;
-    QMessageBox warning(QMessageBox::Warning, tr("Start raw terminal logging"),
-                        tr("Raw logging records bytes received from the terminal server. These may include echoed passwords, tokens, API keys, private data, and server-generated secrets. The log is not encrypted.") ,
-                        QMessageBox::Ok | QMessageBox::Cancel, this);
-    if (warning.exec() != QMessageBox::Ok) return;
-    const QString title = m_controller->tabTitle(m_controller->workspace().activeTabId());
-    QString safeTitle;
-    for (QChar ch : title) safeTitle += (ch.isLetterOrNumber() || ch == QLatin1Char('-') || ch == QLatin1Char('_')) ? ch : QLatin1Char('_');
-    while (safeTitle.contains(QStringLiteral("__"))) safeTitle.replace(QStringLiteral("__"), QStringLiteral("_"));
-    if (safeTitle.isEmpty()) safeTitle = QStringLiteral("terminal");
+    // Defaults come from the pane's profile; the warning is always shown before a manual start.
+    const ActiveTerminal* owner = nullptr;
+    for (const auto& tab : m_controller->workspace().tabs()) {
+        for (PaneId p : m_controller->workspace().paneOrder(tab->id)) {
+            if (const ActiveTerminal* t = m_controller->terminal(p); t != nullptr && t->session() == session) owner = t;
+        }
+    }
+    const st::sessions::TerminalProfile profile = owner != nullptr ? owner->profile() : st::sessions::TerminalProfile{};
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Start terminal logging"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* warning = new QLabel(tr("<b>Logs can contain secrets.</b> Terminal logging records what the server sends: echoed passwords, "
+                                  "tokens, API keys, private data and server-generated secrets can end up in the file. The log is "
+                                  "not encrypted."),
+                               &dialog);
+    warning->setWordWrap(true);
+    layout->addWidget(warning);
+    auto* form = new QFormLayout();
+    auto* format = new QComboBox(&dialog);
+    format->addItem(tr("Plain-text transcript (rendered lines, no escape sequences)"), 1);
+    format->addItem(tr("Raw output (every byte, escape sequences included)"), 0);
+    format->setCurrentIndex(profile.logFormat == st::sessions::LogFormat::PlainText ? 0 : 1);
+    auto* timestamps = new QCheckBox(tr("Prefix each line with the local time"), &dialog);
+    timestamps->setChecked(profile.logTimestamps);
+    auto* pathEdit = new QLineEdit(&dialog);
+    auto* browse = new QPushButton(tr("Browse..."), &dialog);
+    auto* pathRow = new QHBoxLayout();
+    pathRow->addWidget(pathEdit, 1);
+    pathRow->addWidget(browse);
+    form->addRow(tr("Format"), format);
+    form->addRow(QString(), timestamps);
+    form->addRow(tr("File"), pathRow);
+    layout->addLayout(form);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Start Logging"));
+    layout->addWidget(buttons);
+
     QSettings settings;
-    QString directory = settings.value(QStringLiteral("logging/directory"),
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/SecureTerminalLogs")).toString();
-    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-    const QString suggested = QDir(directory).filePath(safeTitle + QLatin1Char('_') + stamp + QStringLiteral(".raw.log"));
-    const QString path = QFileDialog::getSaveFileName(this, tr("Save raw terminal log"), suggested,
-                                                       tr("Raw terminal logs (*.raw.log);;All files (*)"));
+    const QString directory = !profile.logDirectory.empty()
+        ? QString::fromStdString(profile.logDirectory)
+        : settings.value(QStringLiteral("logging/directory"),
+                         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/SecureTerminalLogs")).toString();
+    const QString name = st::terminal::expandLogFileName(QString::fromStdString(profile.logFileTemplate),
+                                                         owner != nullptr ? owner->logHost() : QString(),
+                                                         m_controller->tabTitle(m_controller->workspace().activeTabId()),
+                                                         QDateTime::currentDateTime());
+    pathEdit->setText(st::terminal::uniqueLogPath(directory, name));
+    const auto syncFormat = [format, timestamps] { timestamps->setEnabled(format->currentData().toInt() == 1); };
+    connect(format, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, syncFormat);
+    syncFormat();
+    connect(browse, &QPushButton::clicked, &dialog, [this, pathEdit] {
+        const QString chosen = QFileDialog::getSaveFileName(this, tr("Save terminal log"), pathEdit->text(),
+                                                            tr("Logs (*.log);;All files (*)"));
+        if (!chosen.isEmpty()) pathEdit->setText(chosen);
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString path = pathEdit->text().trimmed();
     if (path.isEmpty()) return;
-    if (!session->startRecording(path)) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    st::terminal::TerminalSession::RecordingOptions options;
+    options.format = format->currentData().toInt() == 1 ? st::terminal::TerminalSession::RecordingOptions::Format::PlainText
+                                                        : st::terminal::TerminalSession::RecordingOptions::Format::Raw;
+    options.timestamps = timestamps->isChecked();
+    if (!session->startRecording(path, options)) {
         QMessageBox::critical(this, tr("Logging failed"), tr("Could not start terminal logging. Check the destination and available disk space."));
         return;
     }

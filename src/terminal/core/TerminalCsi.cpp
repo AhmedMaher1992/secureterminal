@@ -167,7 +167,7 @@ void Terminal::eraseInDisplay(int how) {
 
 void Terminal::setCursorStyle(int style) {
     switch (style) {
-        case 0:
+        case 0: m_cursor.shape = m_defaultCursorShape; m_cursor.blinking = m_defaultCursorBlink; break;  // the profile's style
         case 1: m_cursor.shape = CursorShape::Block; m_cursor.blinking = true; break;
         case 2: m_cursor.shape = CursorShape::Block; m_cursor.blinking = false; break;
         case 3: m_cursor.shape = CursorShape::Underline; m_cursor.blinking = true; break;
@@ -354,6 +354,7 @@ void Terminal::csiScroll(const CsiParams& p, char f) {
     if (f == 'S') {
         const bool toHistory = !alternateScreenActive() && m_screen->scrollTop() == 0 &&
                                m_scrollback.maxLines() > 0;
+        notifyScrolledOut(std::min(n, m_screen->scrollBottom() + 1));
         m_screen->scrollUp(m_screen->scrollTop(), m_screen->scrollBottom(), n, blankCell(),
                            alternateScreenActive() ? nullptr : &m_scrollback);
         if (toHistory) {

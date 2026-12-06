@@ -127,6 +127,55 @@ private slots:
         QCOMPARE(h.term().cursor().col, 0);
     }
 
+    // Phase 8b: the profile's cursor style is what DECSCUSR 0 and RIS return to; explicit styles still win.
+    void profileDefaultCursorStyle() {
+        auto h = make();
+        h.term().setDefaultCursorStyle(CursorShape::Bar, false);
+        QVERIFY(h.term().cursor().shape == CursorShape::Bar);
+        QVERIFY(!h.term().cursor().blinking);
+        QVERIFY(!h.term().mode(Mode::CursorBlink));
+        h.feedScript(R"(\e[3 q)");
+        QVERIFY(h.term().cursor().shape == CursorShape::Underline);
+        QVERIFY(h.term().cursor().blinking);
+        h.feedScript(R"(\e[0 q)");
+        QVERIFY(h.term().cursor().shape == CursorShape::Bar);
+        QVERIFY(!h.term().cursor().blinking);
+        h.feedScript(R"(\e[1 q)");  // 1 is explicitly "blinking block", not the default
+        QVERIFY(h.term().cursor().shape == CursorShape::Block);
+        h.feedScript(R"(\ec)");  // RIS
+        QVERIFY(h.term().cursor().shape == CursorShape::Bar);
+        QVERIFY(!h.term().cursor().blinking);
+    }
+
+    // Phase 8b: rows leaving the top of the primary screen are reported (plain-text transcripts), with soft wraps.
+    void scrolledOutRowsAreReported() {
+        TerminalHarness h(10, 3, 0);  // no history at all: transcripts must not depend on scrollback size
+        std::vector<std::pair<std::string, bool>> out;
+        h.term().callbacks.lineScrolledOut = [&](std::span<const Cell> cells, bool wrapped) {
+            std::string t;
+            for (const Cell& c : cells) {
+                if (!c.isContinuation()) appendCellText(t, c, h.term().clusters());
+            }
+            while (!t.empty() && t.back() == ' ') t.pop_back();
+            out.emplace_back(t, wrapped);
+        };
+        h.feedScript(R"(one\r\ntwo\r\n0123456789ab\r\n)");
+        QCOMPARE(out.size(), std::size_t(2));
+        QCOMPARE(QString::fromStdString(out[0].first), QString("one"));
+        QVERIFY(!out[0].second);
+        QCOMPARE(QString::fromStdString(out[1].first), QString("two"));
+        h.feedScript(R"(\e[2S)");  // CSI S scrolls the soft-wrapped pair out
+        QCOMPARE(out.size(), std::size_t(4));
+        QCOMPARE(QString::fromStdString(out[2].first), QString("0123456789"));
+        QVERIFY(out[2].second);
+        QCOMPARE(QString::fromStdString(out[3].first), QString("ab"));
+        // A scroll region not at the top (vim, less) and the alternate screen report nothing.
+        h.feedScript(R"(\e[2;3r\e[3;1Hx\r\ny\r\nz\e[r)");
+        QCOMPARE(out.size(), std::size_t(4));
+        h.feedScript(R"(\e[?1049h\r\n\r\n\r\n\r\n\e[?1049l)");
+        QCOMPARE(out.size(), std::size_t(4));
+    }
+
     void cursorStyleAndVisibility() {
         auto h = make();
         h.feedScript(R"(\e[5 q)");

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,9 @@ struct TerminalCallbacks {
     std::function<void(std::string_view)> titleChanged;
     std::function<void()> bell;
     std::function<void(bool alternate)> screenSwitched;
+    // A primary-screen row leaving the top of the screen through scrolling (line feed at the bottom, CSI S), whether
+    // or not history keeps it. `wrapped` = the logical line continues on the next row. Used for plain-text transcripts.
+    std::function<void(std::span<const Cell> cells, bool wrapped)> lineScrolledOut;
 };
 
 // The terminal emulator core: parser sink, screen state, modes and scrollback.
@@ -105,6 +109,11 @@ public:
 
     // Full reset (RIS). Scrollback is kept.
     void reset();
+
+    // The cursor style a profile configures: what DECSCUSR 0 and a reset return to. Applies to the cursor at once.
+    void setDefaultCursorStyle(CursorShape shape, bool blink);
+    [[nodiscard]] CursorShape defaultCursorShape() const noexcept { return m_defaultCursorShape; }
+    [[nodiscard]] bool defaultCursorBlink() const noexcept { return m_defaultCursorBlink; }
 
 private:
     friend class TerminalTestAccess;
@@ -200,6 +209,10 @@ private:
     std::string m_title;
     bool m_allDirty = true;
     std::uint64_t m_scrollbackGen = 0;
+    CursorShape m_defaultCursorShape = CursorShape::Block;
+    bool m_defaultCursorBlink = true;
+
+    void notifyScrolledOut(int rows);
 };
 
 }  // namespace st::term

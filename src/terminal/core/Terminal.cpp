@@ -114,6 +114,9 @@ void Terminal::reset() {
     m_modes.set(Mode::CursorBlink, true);
     m_pen = Style{};
     m_cursor = CursorState{};
+    m_cursor.shape = m_defaultCursorShape;
+    m_cursor.blinking = m_defaultCursorBlink;
+    m_modes.set(Mode::CursorBlink, m_defaultCursorBlink);
     m_savedPrimary = SavedCursor{};
     m_savedAlt = SavedCursor{};
     m_gl = 0;
@@ -127,6 +130,24 @@ void Terminal::reset() {
     resetTabStops();
     m_allDirty = true;
     m_primary.markAllDirty();
+}
+
+void Terminal::setDefaultCursorStyle(CursorShape shape, bool blink) {
+    m_defaultCursorShape = shape;
+    m_defaultCursorBlink = blink;
+    m_cursor.shape = shape;
+    m_cursor.blinking = blink;
+    m_modes.set(Mode::CursorBlink, blink);
+}
+
+void Terminal::notifyScrolledOut(int rows) {
+    if (!callbacks.lineScrolledOut || alternateScreenActive() || m_screen->scrollTop() != 0) {
+        return;
+    }
+    for (int r = 0; r < rows && r < m_rows; ++r) {
+        const Row& row = m_screen->row(r);
+        callbacks.lineScrolledOut(std::span<const Cell>(row.cells.data(), row.cells.size()), row.wrapped);
+    }
 }
 
 void Terminal::resetTabStops() {
@@ -178,6 +199,7 @@ void Terminal::lineFeed() {
     if (m_cursor.row == m_screen->scrollBottom()) {
         const bool toHistory = !alternateScreenActive() && m_screen->scrollTop() == 0 &&
                                m_scrollback.maxLines() > 0;
+        notifyScrolledOut(1);
         m_screen->scrollUp(m_screen->scrollTop(), m_screen->scrollBottom(), 1, blankCell(),
                            alternateScreenActive() ? nullptr : &m_scrollback);
         if (toHistory) {

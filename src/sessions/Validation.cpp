@@ -82,6 +82,21 @@ std::vector<Issue> validate(const TerminalProfile& p) {
     if (p.scrollbackLines < 0 || p.scrollbackLines > 10'000'000) {
         error(out, "scrollbackLines", "Scrollback must be between 0 and 10,000,000 lines");
     }
+    if (p.colorScheme == ColorScheme::Custom && !parseCustomPalette(p.customPalette)) {
+        error(out, "customPalette", "A custom colour scheme needs 20 colours (#rrggbb): foreground, background, cursor, selection, ANSI 0-15");
+    } else if (!p.customPalette.empty() && !parseCustomPalette(p.customPalette)) {
+        error(out, "customPalette", "The saved custom palette is malformed");
+    }
+    if (!isSupportedTerminalType(p.terminalType)) {
+        error(out, "terminalType", "Unsupported terminal type (xterm-256color, xterm, vt220 or vt100)");
+    }
+    if (hasControl(p.logDirectory) || p.logDirectory.size() > 1024) {
+        error(out, "logDirectory", "Invalid log directory");
+    }
+    if (p.logFileTemplate.empty() || p.logFileTemplate.size() > 255 || hasControl(p.logFileTemplate) ||
+        p.logFileTemplate.find_first_of("/\\:*?\"<>|") != std::string::npos) {
+        error(out, "logFileTemplate", "The log file name template must be a file name (no folders or \\ / : * ? \" < > |)");
+    }
     return out;
 }
 

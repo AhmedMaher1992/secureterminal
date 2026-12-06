@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QMap>
 #include <QSettings>
 #include <QString>
 
@@ -22,6 +23,11 @@ public:
 
     [[nodiscard]] QByteArray windowState() const;
     void setWindowState(const QByteArray& state);
+
+    /// Keyboard shortcut overrides: stable action key -> portable key text (see st::ui::ShortcutMap::overrides()).
+    /// Only actions that differ from their defaults are stored; an empty value means "explicitly unbound".
+    [[nodiscard]] QMap<QString, QString> shortcutOverrides() const;
+    void setShortcutOverrides(const QMap<QString, QString>& overrides);
 
     void sync() { m_settings.sync(); }
     [[nodiscard]] QSettings::Status status() const { return m_settings.status(); }

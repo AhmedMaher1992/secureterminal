@@ -44,6 +44,53 @@ TerminalPalette TerminalPalette::light() {
     return p;
 }
 
+namespace {
+TerminalPalette withAnsi(QRgb fg, QRgb bg, QRgb cursor, QRgb selection, const QRgb (&ansi)[16]) {
+    TerminalPalette p = TerminalPalette::dark();
+    p.foreground = fg;
+    p.background = bg;
+    p.cursor = cursor;
+    p.selectionBackground = selection;
+    for (std::size_t i = 0; i < 16; ++i) p.indexed[i] = ansi[i];
+    return p;
+}
+
+// Solarized base and accent colours.
+constexpr QRgb kBase03 = 0xFF002B36, kBase02 = 0xFF073642, kBase01 = 0xFF586E75, kBase00 = 0xFF657B83, kBase0 = 0xFF839496,
+               kBase1 = 0xFF93A1A1, kBase2 = 0xFFEEE8D5, kBase3 = 0xFFFDF6E3, kYellow = 0xFFB58900, kOrange = 0xFFCB4B16,
+               kRed = 0xFFDC322F, kMagenta = 0xFFD33682, kViolet = 0xFF6C71C4, kBlue = 0xFF268BD2, kCyan = 0xFF2AA198,
+               kGreen = 0xFF859900;
+constexpr QRgb kSolarizedAnsi[16] = {kBase02, kRed,    kGreen, kYellow, kBlue,  kMagenta, kCyan,   kBase2,
+                                     kBase03, kOrange, kBase01, kBase00, kBase0, kViolet,  kBase1, kBase3};
+}  // namespace
+
+TerminalPalette TerminalPalette::solarizedDark() { return withAnsi(kBase0, kBase03, kBase1, kBase02, kSolarizedAnsi); }
+
+TerminalPalette TerminalPalette::solarizedLight() { return withAnsi(kBase00, kBase3, kBase01, kBase2, kSolarizedAnsi); }
+
+TerminalPalette TerminalPalette::highContrast() {
+    static constexpr QRgb ansi[16] = {0xFF000000, 0xFFFF5555, 0xFF55FF55, 0xFFFFFF55, 0xFF5C5CFF, 0xFFFF55FF, 0xFF55FFFF, 0xFFFFFFFF,
+                                      0xFF7F7F7F, 0xFFFF8080, 0xFF80FF80, 0xFFFFFF80, 0xFF8080FF, 0xFFFF80FF, 0xFF80FFFF, 0xFFFFFFFF};
+    return withAnsi(0xFFFFFFFF, 0xFF000000, 0xFFFFFF00, 0xFF1F4FBF, ansi);
+}
+
+TerminalPalette TerminalPalette::fromCustom(const std::array<std::uint32_t, 20>& c) {
+    QRgb ansi[16];
+    for (std::size_t i = 0; i < 16; ++i) ansi[i] = 0xFF000000u | (c[4 + i] & 0xFFFFFFu);
+    return withAnsi(0xFF000000u | (c[0] & 0xFFFFFFu), 0xFF000000u | (c[1] & 0xFFFFFFu), 0xFF000000u | (c[2] & 0xFFFFFFu),
+                    0xFF000000u | (c[3] & 0xFFFFFFu), ansi);
+}
+
+std::array<std::uint32_t, 20> TerminalPalette::customColors() const {
+    std::array<std::uint32_t, 20> c{};
+    c[0] = foreground & 0xFFFFFFu;
+    c[1] = background & 0xFFFFFFu;
+    c[2] = cursor & 0xFFFFFFu;
+    c[3] = selectionBackground & 0xFFFFFFu;
+    for (std::size_t i = 0; i < 16; ++i) c[4 + i] = indexed[i] & 0xFFFFFFu;
+    return c;
+}
+
 QRgb TerminalPalette::resolve(st::term::Color color, bool asForeground) const noexcept {
     switch (st::term::colorKind(color)) {
         case st::term::ColorKind::Indexed: return indexed[st::term::colorIndex(color)];

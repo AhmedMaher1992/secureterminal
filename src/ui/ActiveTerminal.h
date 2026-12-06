@@ -9,6 +9,7 @@
 #include "shell/LocalShellConfig.h"
 #include "sessions/Model.h"
 #include "ssh/SshConfig.h"
+#include "ui/terminal/TerminalPalette.h"
 #include "ui/terminal/TerminalView.h"
 #include "workspace/WorkspaceModel.h"
 
@@ -36,6 +37,9 @@ class TerminalView;
 /// It knows nothing about tabs, splits or saved sessions; the workspace controller owns it through a pane id.
 /// Its connection status is derived from the transport's own state machine (TransportState / SshState).
 ///
+/// The colours a profile selects (built-in scheme or its custom palette).
+[[nodiscard]] TerminalPalette paletteFor(const st::sessions::TerminalProfile& profile);
+
 /// Destruction is the only teardown path: requestShutdown() is the non-blocking "begin stopping" step (kill shell /
 /// ask the SSH worker to disconnect) and the destructor then releases view, transport and session in that order.
 class ActiveTerminal : public QObject {
@@ -70,17 +74,26 @@ public:
     /// Writes an application message into the terminal (not sent to the remote side).
     void note(const QString& text, int sgrColor);
 
+    [[nodiscard]] const st::sessions::TerminalProfile& profile() const noexcept { return m_profile; }
+    /// Name used for %S in automatic log file names (the saved session's name; else the pane title).
+    void setLogSessionName(const QString& name) { m_logSessionName = name; }
+    /// The host used for %H (set by startSsh / startLocal).
+    [[nodiscard]] const QString& logHost() const noexcept { return m_logHost; }
+
 signals:
     void statusChanged(st::workspace::PaneStatus status);
     void titleChanged(const QString& title);  // from the terminal (OSC 0/2), only when it really changed
     void focused();                            // the view received keyboard focus
     void cleanExit();                          // a local shell exited with code 0
+    void loggingStarted(const QString& path);  // the profile's automatic logging started
+    void loggingFailed(const QString& message);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void setStatus(st::workspace::PaneStatus status);
+    void startAutomaticLogging();
     void attach(std::unique_ptr<st::terminal::TerminalTransport> transport);
 
     st::workspace::PaneId m_pane;
@@ -96,6 +109,10 @@ private:
     QString m_lastMessage;
     bool m_ended = false;
     bool m_failed = false;
+    st::sessions::TerminalProfile m_profile;
+    QString m_logSessionName;
+    QString m_logHost;
+    bool m_autoLogDone = false;  // once per connection
 };
 
 }  // namespace st::ui

@@ -45,6 +45,7 @@ std::vector<Migration> chain(int upTo, bool breakLast = false) {
 }
 
 QString text(Database& db, const char* sql) { return QString::fromStdString(db.queryText(sql).value_or("<null>")); }
+QString text(Database& db, const std::string& sql) { return text(db, sql.c_str()); }
 
 template <class F>
 ErrorKind kindOf(F&& f) {
@@ -239,7 +240,7 @@ private slots:
         auto db = Database::open(path);
         const auto r = migrate(*db, st::sessions::sessionMigrations());
         QCOMPARE(r.fromVersion, 1);
-        QCOMPARE(r.toVersion, 5);
+        QCOMPARE(r.toVersion, 6);
         QVERIFY(!r.backup.empty());
         QCOMPARE(db->queryInt("SELECT count(*) FROM pragma_table_info('ssh_settings') WHERE name='sftp_start_path'").value_or(0), std::int64_t(1));  // a backup of the v1 file was taken first
         QCOMPARE(db->queryInt("SELECT count(*) FROM application_settings WHERE key='keep'").value_or(0), std::int64_t(1));
@@ -266,7 +267,7 @@ private slots:
         auto db = Database::open(path);
         const auto r = migrate(*db, st::sessions::sessionMigrations());
         QCOMPARE(r.fromVersion, 3);
-        QCOMPARE(r.toVersion, 5);
+        QCOMPARE(r.toVersion, 6);
         QVERIFY(!r.backup.empty());
         QCOMPARE(text(*db, "SELECT sftp_start_path FROM ssh_settings"), QString("/srv"));
         QCOMPARE(db->queryInt("SELECT favorite FROM sessions WHERE id='11111111-1111-1111-1111-111111111111'").value_or(-1), std::int64_t(0));
@@ -275,11 +276,53 @@ private slots:
         QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
     }
 
+    // Migration 6 rebuilds terminal_profiles (a CHECK constraint cannot be widened in SQLite). With foreign keys
+    // enforced, dropping the old table would set every sessions.profile_id to NULL; the migration must put them back.
+    void version6KeepsProfileAssignmentsAndAddsDefaults() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v5.db");
+        const std::string sessionId = "22222222-2222-4222-8222-222222222222";
+        const std::string profileId = "33333333-3333-4333-8333-333333333333";
+        {
+            auto db = Database::open(path);
+            auto all = st::sessions::sessionMigrations();
+            all.resize(5);  // exactly what Phase 8a created
+            migrate(*db, all);
+            db->exec("INSERT INTO terminal_profiles(id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, "
+                     "created_at, modified_at) VALUES ('" + profileId + "', 'Ops', 'Consolas', 13.5, 5000, 1, 'light', 1, 2)");
+            db->exec("INSERT INTO sessions(id, name, protocol, profile_id, created_at, modified_at) VALUES ('" + sessionId +
+                     "', 'uses ops', 'local', '" + profileId + "', 1, 1)");
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, st::sessions::sessionMigrations());
+        QCOMPARE(r.fromVersion, 5);
+        QCOMPARE(r.toVersion, 6);
+        QCOMPARE(text(*db, "SELECT profile_id FROM sessions WHERE id='" + sessionId + "'"), QString::fromStdString(profileId));
+        QCOMPARE(text(*db, "SELECT font_family || '/' || font_point_size || '/' || scrollback_lines || '/' || copy_on_select || '/' || "
+                           "color_scheme FROM terminal_profiles WHERE id='" + profileId + "'"),
+                 QString("Consolas/13.5/5000/1/light"));
+        QCOMPARE(text(*db, "SELECT cursor_shape || '/' || cursor_blink || '/' || bell_mode || '/' || terminal_type || '/' || "
+                           "log_auto_start || '/' || log_format || '/' || log_timestamps || '/' || log_file_template "
+                           "FROM terminal_profiles WHERE id='" + profileId + "'"),
+                 QString("block/1/visual/xterm-256color/0/raw/0/%S_%Y%M%D-%h%m%s.log"));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='uq_profiles_name'").value_or(0), std::int64_t(1));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sqlite_master WHERE name LIKE '%v6%'").value_or(-1), std::int64_t(0));
+        QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+        // The widened and the new CHECKs hold.
+        db->exec("UPDATE terminal_profiles SET color_scheme = 'solarized-dark', bell_mode = 'audible' WHERE id='" + profileId + "'");
+        QVERIFY_THROWS_EXCEPTION(StorageError, db->exec("UPDATE terminal_profiles SET color_scheme = 'neon' WHERE id='" + profileId + "'"));
+        QVERIFY_THROWS_EXCEPTION(StorageError, db->exec("UPDATE terminal_profiles SET terminal_type = 'linux' WHERE id='" + profileId + "'"));
+        QVERIFY_THROWS_EXCEPTION(StorageError, db->exec("UPDATE terminal_profiles SET log_file_template = '' WHERE id='" + profileId + "'"));
+        // Deleting the profile still releases the session (ON DELETE SET NULL survived the rebuild).
+        db->exec("DELETE FROM terminal_profiles WHERE id='" + profileId + "'");
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sessions WHERE id='" + sessionId + "' AND profile_id IS NULL").value_or(0), std::int64_t(1));
+    }
+
     void realSchemaBuildsAndHasItsIndexesAndDefaults() {
         QTemporaryDir dir;
         auto db = Database::open(pathIn(dir, "a.db"));
         const auto r = migrate(*db, st::sessions::sessionMigrations());
-        QCOMPARE(r.toVersion, 5);
+        QCOMPARE(r.toVersion, 6);
         for (const char* table : {"workspace_state", "folders", "sessions", "ssh_settings", "local_settings", "session_environment", "terminal_profiles",
                                   "credentials", "application_settings", "schema_version"}) {
             QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='") + table + "'").value_or(0),

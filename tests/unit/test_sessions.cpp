@@ -471,7 +471,7 @@ private slots:
         r.reopen();
         QCOMPARE(r.m().listFolders().value().size(), std::size_t(2));
         QCOMPARE(S(r.m().getSession(id).value().name), QString("srv"));
-        QCOMPARE(r.m().schemaVersion(), 5);
+        QCOMPARE(r.m().schemaVersion(), 6);
         QCOMPARE(S(r.m().journalMode()), QString("wal"));
     }
 
@@ -626,6 +626,71 @@ private slots:
         got.fontPointSize = 16;
         OK(r.m().updateProfile(got));
         QCOMPARE(r.m().getProfile(got.id).value().fontPointSize, 16.0);
+    }
+
+    // Phase 8b (migration 6): every new profile setting round-trips through SQLite.
+    void extendedProfileSettingsRoundTrip() {
+        Rig r;
+        TerminalProfile p;
+        p.name = "Everything";
+        p.colorScheme = ColorScheme::Custom;
+        CustomPalette colors{};
+        for (std::size_t i = 0; i < colors.size(); ++i) colors[i] = static_cast<std::uint32_t>(0x010203 * (i + 1));
+        p.customPalette = formatCustomPalette(colors);
+        p.cursorShape = CursorShape::Underline;
+        p.cursorBlink = false;
+        p.bell = BellMode::Audible;
+        p.terminalType = "vt220";
+        p.logAutoStart = true;
+        p.logFormat = LogFormat::PlainText;
+        p.logTimestamps = true;
+        p.logDirectory = "D:\\logs\\ops";
+        p.logFileTemplate = "%H-%Y%M%D.txt";
+        auto created = r.m().createProfile(p);
+        OK(created);
+        const auto got = r.m().getProfile(created.value().id).value();
+        QVERIFY(got.colorScheme == ColorScheme::Custom);
+        QCOMPARE(parseCustomPalette(got.customPalette).value(), colors);
+        QVERIFY(got.cursorShape == CursorShape::Underline);
+        QVERIFY(!got.cursorBlink);
+        QVERIFY(got.bell == BellMode::Audible);
+        QCOMPARE(S(got.terminalType), QString("vt220"));
+        QVERIFY(got.logAutoStart);
+        QVERIFY(got.logFormat == LogFormat::PlainText);
+        QVERIFY(got.logTimestamps);
+        QCOMPARE(S(got.logDirectory), QString("D:\\logs\\ops"));
+        QCOMPARE(S(got.logFileTemplate), QString("%H-%Y%M%D.txt"));
+        for (ColorScheme s : {ColorScheme::Dark, ColorScheme::Light, ColorScheme::SolarizedDark, ColorScheme::SolarizedLight,
+                              ColorScheme::HighContrast}) {
+            TerminalProfile edit = got;
+            edit.colorScheme = s;
+            OK(r.m().updateProfile(edit));
+            QVERIFY(r.m().getProfile(got.id).value().colorScheme == s);
+            QCOMPARE(r.m().getProfile(got.id).value().customPalette, got.customPalette);  // kept for switching back
+        }
+    }
+
+    void extendedProfileSettingsAreValidated() {
+        Rig r;
+        TerminalProfile p;
+        p.name = "bad";
+        p.colorScheme = ColorScheme::Custom;  // custom without a palette
+        FAILS(r.m().createProfile(p), ErrorCode::Validation);
+        p.customPalette = "#000000,#ffffff";  // too short
+        FAILS(r.m().createProfile(p), ErrorCode::Validation);
+        p.customPalette.clear();
+        p.colorScheme = ColorScheme::Dark;
+        p.terminalType = "linux";  // the engine does not claim to be a Linux console
+        FAILS(r.m().createProfile(p), ErrorCode::Validation);
+        p.terminalType = "xterm";
+        for (const char* bad : {"", "..\\evil.log", "logs/%S.log", "C:%S.log", "a|b.log", "x?.log"}) {
+            p.logFileTemplate = bad;
+            FAILS(r.m().createProfile(p), ErrorCode::Validation);
+        }
+        p.logFileTemplate = "%S.log";
+        OK(r.m().createProfile(p));
+        QVERIFY(!parseCustomPalette("#00000g" + std::string(",#000000").append(std::string(18 * 8, 'x'))));
+        QVERIFY(parseCustomPalette(formatCustomPalette(CustomPalette{})).has_value());
     }
 
     void profileValidationAndNameClashes() {
@@ -1276,7 +1341,7 @@ private slots:
         r.manager.reset();
         {
             auto raw = st::storage::Database::open(r.dbPath());
-            raw->exec("INSERT INTO schema_version(version, name, applied_at) VALUES (6, 'from the future', 0)");
+            raw->exec("INSERT INTO schema_version(version, name, applied_at) VALUES (7, 'from the future', 0)");
         }
         auto again = SessionManager::open(r.dbPath(), r.store, r.options());
         FAILS(again, ErrorCode::Incompatible);

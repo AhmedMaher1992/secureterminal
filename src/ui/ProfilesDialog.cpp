@@ -1,20 +1,27 @@
 #include "ui/ProfilesDialog.h"
 
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QFontComboBox>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 #include "sessions/SessionManager.h"
+#include "sessions/Validation.h"
+#include "ui/ActiveTerminal.h"
 
 namespace st::ui {
 
@@ -23,35 +30,128 @@ using namespace st::sessions;
 namespace {
 QString q(const std::string& s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 std::string u8(const QString& s) { return s.toUtf8().toStdString(); }
+
+const char* const kCustomNames[kCustomPaletteSize] = {
+    "Foreground", "Background", "Cursor", "Selection", "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
+    "Bright black", "Bright red", "Bright green", "Bright yellow", "Bright blue", "Bright magenta", "Bright cyan", "Bright white"};
 }  // namespace
 
 ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDialog(parent), m_manager(manager) {
     setWindowTitle(tr("Terminal Profiles"));
     m_list = new QListWidget(this);
-    m_name = new QLineEdit(this);
-    m_font = new QFontComboBox(this);
+    auto* tabs = new QTabWidget(this);
+
+    // ---------------------------------------------------------------- appearance
+    auto* appearance = new QWidget(tabs);
+    m_name = new QLineEdit(appearance);
+    m_font = new QFontComboBox(appearance);
     m_font->setFontFilters(QFontComboBox::MonospacedFonts);
-    m_useDefaultFont = new QCheckBox(tr("Use the best installed monospace font"), this);
-    m_size = new QDoubleSpinBox(this);
+    m_useDefaultFont = new QCheckBox(tr("Use the best installed monospace font"), appearance);
+    m_size = new QDoubleSpinBox(appearance);
     m_size->setRange(4, 96);
     m_size->setSuffix(tr(" pt"));
-    m_scrollback = new QSpinBox(this);
+    m_scheme = new QComboBox(appearance);
+    m_scheme->setObjectName(QStringLiteral("scheme"));
+    m_scheme->addItem(tr("Dark"), static_cast<int>(ColorScheme::Dark));
+    m_scheme->addItem(tr("Light"), static_cast<int>(ColorScheme::Light));
+    m_scheme->addItem(tr("Solarized Dark"), static_cast<int>(ColorScheme::SolarizedDark));
+    m_scheme->addItem(tr("Solarized Light"), static_cast<int>(ColorScheme::SolarizedLight));
+    m_scheme->addItem(tr("High Contrast"), static_cast<int>(ColorScheme::HighContrast));
+    m_scheme->addItem(tr("Custom"), static_cast<int>(ColorScheme::Custom));
+    m_customBox = new QWidget(appearance);
+    auto* grid = new QGridLayout(m_customBox);
+    grid->setContentsMargins(0, 0, 0, 0);
+    for (int i = 0; i < kCustomPaletteSize; ++i) {
+        auto* b = new QPushButton(m_customBox);
+        b->setToolTip(tr(kCustomNames[i]));
+        b->setFixedSize(28, 22);
+        grid->addWidget(b, i < 4 ? 0 : (i < 12 ? 1 : 2), i < 4 ? i : (i - 4) % 8);
+        connect(b, &QPushButton::clicked, this, [this, i] {
+            const QColor chosen = QColorDialog::getColor(QColor::fromRgb(m_custom[static_cast<std::size_t>(i)]), this, tr(kCustomNames[i]));
+            if (chosen.isValid()) {
+                m_custom[static_cast<std::size_t>(i)] = chosen.rgb() & 0xFFFFFFu;
+                refreshCustomButtons();
+            }
+        });
+        m_customButtons[static_cast<std::size_t>(i)] = b;
+    }
+    m_cursorShape = new QComboBox(appearance);
+    m_cursorShape->setObjectName(QStringLiteral("cursorShape"));
+    m_cursorShape->addItem(tr("Block"), static_cast<int>(CursorShape::Block));
+    m_cursorShape->addItem(tr("Underline"), static_cast<int>(CursorShape::Underline));
+    m_cursorShape->addItem(tr("Bar"), static_cast<int>(CursorShape::Bar));
+    m_cursorBlink = new QCheckBox(tr("Blink"), appearance);
+    m_cursorBlink->setObjectName(QStringLiteral("cursorBlink"));
+    auto* cursorRow = new QHBoxLayout;
+    cursorRow->addWidget(m_cursorShape, 1);
+    cursorRow->addWidget(m_cursorBlink);
+    auto* appearanceForm = new QFormLayout(appearance);
+    appearanceForm->addRow(tr("Name"), m_name);
+    appearanceForm->addRow(QString(), m_useDefaultFont);
+    appearanceForm->addRow(tr("Font"), m_font);
+    appearanceForm->addRow(tr("Size"), m_size);
+    appearanceForm->addRow(tr("Colors"), m_scheme);
+    appearanceForm->addRow(tr("Custom colors"), m_customBox);
+    appearanceForm->addRow(tr("Cursor"), cursorRow);
+    auto* cursorNote = new QLabel(tr("Programs can still change the cursor (DECSCUSR); this is the style a reset returns to."), appearance);
+    cursorNote->setWordWrap(true);
+    appearanceForm->addRow(QString(), cursorNote);
+    tabs->addTab(appearance, tr("Appearance"));
+
+    // ---------------------------------------------------------------- terminal
+    auto* terminal = new QWidget(tabs);
+    m_scrollback = new QSpinBox(terminal);
     m_scrollback->setRange(0, 10'000'000);
     m_scrollback->setSingleStep(10000);
     m_scrollback->setSuffix(tr(" lines"));
-    m_copyOnSelect = new QCheckBox(tr("Copy text to the clipboard when it is selected"), this);
-    m_scheme = new QComboBox(this);
-    m_scheme->addItem(tr("Dark"), static_cast<int>(ColorScheme::Dark));
-    m_scheme->addItem(tr("Light"), static_cast<int>(ColorScheme::Light));
+    m_copyOnSelect = new QCheckBox(tr("Copy text to the clipboard when it is selected"), terminal);
+    m_bell = new QComboBox(terminal);
+    m_bell->setObjectName(QStringLiteral("bell"));
+    m_bell->addItem(tr("Flash the terminal (visual)"), static_cast<int>(BellMode::Visual));
+    m_bell->addItem(tr("System sound (audible)"), static_cast<int>(BellMode::Audible));
+    m_bell->addItem(tr("Ignore"), static_cast<int>(BellMode::None));
+    m_terminalType = new QComboBox(terminal);
+    m_terminalType->setObjectName(QStringLiteral("terminalType"));
+    for (const char* t : kTerminalTypes) m_terminalType->addItem(QString::fromLatin1(t), QString::fromLatin1(t));
+    auto* terminalForm = new QFormLayout(terminal);
+    terminalForm->addRow(tr("Scrollback"), m_scrollback);
+    terminalForm->addRow(QString(), m_copyOnSelect);
+    terminalForm->addRow(tr("Bell"), m_bell);
+    terminalForm->addRow(tr("Terminal type (TERM)"), m_terminalType);
+    auto* termNote = new QLabel(tr("Used for local shells and Quick Connect. Saved SSH sessions keep their own terminal type."), terminal);
+    termNote->setWordWrap(true);
+    terminalForm->addRow(QString(), termNote);
+    tabs->addTab(terminal, tr("Terminal"));
 
-    auto* form = new QFormLayout;
-    form->addRow(tr("Name"), m_name);
-    form->addRow(QString(), m_useDefaultFont);
-    form->addRow(tr("Font"), m_font);
-    form->addRow(tr("Size"), m_size);
-    form->addRow(tr("Colors"), m_scheme);
-    form->addRow(tr("Scrollback"), m_scrollback);
-    form->addRow(QString(), m_copyOnSelect);
+    // ---------------------------------------------------------------- logging
+    auto* logging = new QWidget(tabs);
+    m_logAuto = new QCheckBox(tr("Start logging automatically when the connection opens"), logging);
+    m_logFormat = new QComboBox(logging);
+    m_logFormat->setObjectName(QStringLiteral("logFormat"));
+    m_logFormat->addItem(tr("Raw output (escape sequences included)"), static_cast<int>(LogFormat::Raw));
+    m_logFormat->addItem(tr("Plain-text transcript"), static_cast<int>(LogFormat::PlainText));
+    m_logTimestamps = new QCheckBox(tr("Prefix each line with the local time (plain text)"), logging);
+    m_logTimestamps->setObjectName(QStringLiteral("logTimestamps"));
+    m_logDirectory = new QLineEdit(logging);
+    m_logDirectory->setPlaceholderText(tr("Documents\\SecureTerminalLogs"));
+    auto* browse = new QPushButton(tr("Browse..."), logging);
+    auto* dirRow = new QHBoxLayout;
+    dirRow->addWidget(m_logDirectory, 1);
+    dirRow->addWidget(browse);
+    m_logTemplate = new QLineEdit(logging);
+    m_logTemplate->setObjectName(QStringLiteral("logTemplate"));
+    auto* logForm = new QFormLayout(logging);
+    logForm->addRow(QString(), m_logAuto);
+    logForm->addRow(tr("Format"), m_logFormat);
+    logForm->addRow(QString(), m_logTimestamps);
+    logForm->addRow(tr("Folder"), dirRow);
+    logForm->addRow(tr("File name"), m_logTemplate);
+    auto* templateHelp = new QLabel(tr("%S session, %H host, %Y year, %M month, %D day, %h hour, %m minute, %s second. "
+                                       "Existing files are never overwritten."),
+                                    logging);
+    templateHelp->setWordWrap(true);
+    logForm->addRow(QString(), templateHelp);
+    tabs->addTab(logging, tr("Logging"));
 
     m_save = new QPushButton(tr("Save"), this);
     auto* add = new QPushButton(tr("New"), this);
@@ -62,15 +162,14 @@ ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDial
     actions->addWidget(m_makeDefault);
     actions->addWidget(m_delete);
     auto* right = new QVBoxLayout;
-    right->addLayout(form);
+    right->addWidget(tabs);
     right->addLayout(actions);
-    right->addStretch();
     auto* listColumn = new QVBoxLayout;
     listColumn->addWidget(m_list);
     listColumn->addWidget(add);
     auto* main = new QHBoxLayout;
     main->addLayout(listColumn, 1);
-    main->addLayout(right, 2);
+    main->addLayout(right, 3);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::accept);
     auto* layout = new QVBoxLayout(this);
@@ -80,12 +179,20 @@ ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDial
     connect(m_list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
         if (item != nullptr) showProfile(u8(item->data(Qt::UserRole).toString()));
     });
-    connect(m_save, &QPushButton::clicked, this, &ProfilesDialog::saveCurrent);
+    connect(m_save, &QPushButton::clicked, this, [this] { saveCurrent(); });
     connect(add, &QPushButton::clicked, this, &ProfilesDialog::addProfile);
     connect(m_delete, &QPushButton::clicked, this, &ProfilesDialog::deleteCurrent);
     connect(m_makeDefault, &QPushButton::clicked, this, &ProfilesDialog::makeDefault);
     connect(m_useDefaultFont, &QCheckBox::toggled, m_font, &QWidget::setDisabled);
-    resize(640, 360);
+    connect(m_scheme, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { onSchemeChanged(); });
+    connect(m_logAuto, &QCheckBox::toggled, this, &ProfilesDialog::onAutoLogToggled);
+    connect(m_logFormat, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { m_logTimestamps->setEnabled(m_logFormat->currentData().toInt() == static_cast<int>(LogFormat::PlainText)); });
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Log folder"), m_logDirectory->text());
+        if (!dir.isEmpty()) m_logDirectory->setText(dir);
+    });
+    resize(820, 480);
     reload();
 }
 
@@ -110,42 +217,102 @@ void ProfilesDialog::reload(const Id& select) {
     }
     block.unblock();
     m_list->setCurrentRow(wanted);
+    if (m_list->currentItem() != nullptr) showProfile(u8(m_list->currentItem()->data(Qt::UserRole).toString()));
 }
 
 void ProfilesDialog::showProfile(const Id& id) {
     auto p = m_manager.getProfile(id);
     if (!p.ok()) return;
+    m_loading = true;
     m_current = id;
-    const auto& v = p.value();
+    m_loaded = p.value();
+    const auto& v = m_loaded;
     m_name->setText(q(v.name));
     m_useDefaultFont->setChecked(v.fontFamily.empty());
     if (!v.fontFamily.empty()) m_font->setCurrentFont(QFont(q(v.fontFamily)));
     m_size->setValue(v.fontPointSize);
     m_scrollback->setValue(static_cast<int>(v.scrollbackLines));
     m_copyOnSelect->setChecked(v.copyOnSelect);
+    m_custom = parseCustomPalette(v.customPalette).value_or(paletteFor(v).customColors());
     m_scheme->setCurrentIndex(m_scheme->findData(static_cast<int>(v.colorScheme)));
+    m_cursorShape->setCurrentIndex(m_cursorShape->findData(static_cast<int>(v.cursorShape)));
+    m_cursorBlink->setChecked(v.cursorBlink);
+    m_bell->setCurrentIndex(m_bell->findData(static_cast<int>(v.bell)));
+    m_terminalType->setCurrentIndex(m_terminalType->findData(q(v.terminalType)));
+    m_logAuto->setChecked(v.logAutoStart);
+    m_logFormat->setCurrentIndex(m_logFormat->findData(static_cast<int>(v.logFormat)));
+    m_logTimestamps->setChecked(v.logTimestamps);
+    m_logTimestamps->setEnabled(v.logFormat == LogFormat::PlainText);
+    m_logDirectory->setText(q(v.logDirectory));
+    m_logTemplate->setText(q(v.logFileTemplate));
     m_delete->setEnabled(id != m_default && id != kDefaultProfileId);
     m_makeDefault->setEnabled(id != m_default);
+    onSchemeChanged();
+    m_loading = false;
 }
 
-void ProfilesDialog::saveCurrent() {
-    auto existing = m_manager.getProfile(m_current);
-    if (!existing.ok()) {
-        report(existing.error().message);
-        return;
+void ProfilesDialog::onSchemeChanged() {
+    const auto scheme = static_cast<ColorScheme>(m_scheme->currentData().toInt());
+    m_customBox->setEnabled(scheme == ColorScheme::Custom);
+    if (!m_loading && scheme == ColorScheme::Custom && !parseCustomPalette(m_loaded.customPalette)) {
+        // Start a new custom palette from the colours shown before the switch.
+        TerminalProfile previous = m_loaded;
+        m_custom = paletteFor(previous).customColors();
     }
-    TerminalProfile p = existing.value();
+    refreshCustomButtons();
+}
+
+void ProfilesDialog::refreshCustomButtons() {
+    for (std::size_t i = 0; i < m_customButtons.size(); ++i) {
+        const QColor c = QColor::fromRgb(m_custom[i]);
+        m_customButtons[i]->setStyleSheet(QStringLiteral("background-color: %1; border: 1px solid #808080;").arg(c.name()));
+    }
+}
+
+void ProfilesDialog::onAutoLogToggled(bool on) {
+    if (m_loading || !on) return;
+    const auto answer = QMessageBox::warning(
+        this, tr("Automatic terminal logging"),
+        tr("Every connection that uses this profile will be logged to disk without asking. Logs record what the server "
+           "sends: echoed passwords, tokens, API keys, private data and server-generated secrets can end up in the files, "
+           "which are not encrypted.\n\nEnable automatic logging for this profile?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) {
+        QSignalBlocker block(m_logAuto);
+        m_logAuto->setChecked(false);
+    }
+}
+
+TerminalProfile ProfilesDialog::editedProfile() const {
+    TerminalProfile p = m_loaded;
     p.name = u8(m_name->text());
     p.fontFamily = m_useDefaultFont->isChecked() ? std::string() : u8(m_font->currentFont().family());
     p.fontPointSize = m_size->value();
     p.scrollbackLines = m_scrollback->value();
     p.copyOnSelect = m_copyOnSelect->isChecked();
     p.colorScheme = static_cast<ColorScheme>(m_scheme->currentData().toInt());
+    if (p.colorScheme == ColorScheme::Custom) p.customPalette = formatCustomPalette(m_custom);
+    p.cursorShape = static_cast<CursorShape>(m_cursorShape->currentData().toInt());
+    p.cursorBlink = m_cursorBlink->isChecked();
+    p.bell = static_cast<BellMode>(m_bell->currentData().toInt());
+    p.terminalType = u8(m_terminalType->currentData().toString());
+    p.logAutoStart = m_logAuto->isChecked();
+    p.logFormat = static_cast<LogFormat>(m_logFormat->currentData().toInt());
+    p.logTimestamps = m_logTimestamps->isChecked();
+    p.logDirectory = u8(m_logDirectory->text().trimmed());
+    p.logFileTemplate = u8(m_logTemplate->text().trimmed());
+    return p;
+}
+
+bool ProfilesDialog::saveCurrent() {
+    if (m_current.empty()) return false;
+    const TerminalProfile p = editedProfile();
     if (auto st = m_manager.updateProfile(p); !st.ok()) {
         report(st.error().message);
-        return;
+        return false;
     }
     reload(m_current);
+    return true;
 }
 
 void ProfilesDialog::addProfile() {

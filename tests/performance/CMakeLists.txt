@@ -6,6 +6,10 @@ add_executable(bench_workspace bench_workspace.cpp)
 target_link_libraries(bench_workspace PRIVATE st_ui st_sessions st_workspace Qt6::Widgets psapi)
 st_apply_compiler_settings(bench_workspace)
 
+add_executable(bench_productivity bench_productivity.cpp)
+target_link_libraries(bench_productivity PRIVATE st_ui st_sessions st_workspace Qt6::Widgets psapi)
+st_apply_compiler_settings(bench_productivity)
+
 add_executable(bench_sessions bench_sessions.cpp)
 target_link_libraries(bench_sessions PRIVATE st_ui st_sessions Qt6::Widgets)
 st_apply_compiler_settings(bench_sessions)

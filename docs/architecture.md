@@ -31,7 +31,7 @@ SSH-independent `st_forwarding_core` and `st_sshimport` parser/model targets.
 
 ## Terminal pipeline
 
-Terminal search is a UI service over the engine's `LineSource`: `TerminalSearchProvider` scans bounded line batches and returns cell coordinates for the renderer to highlight. It does not take ownership of the session or copy the full scrollback. Raw terminal recording observes `TerminalSession::enqueue` / `feedNow` before parsing and appends to a bounded asynchronous `TerminalRecorder` queue. Keyboard and paste input may be routed through `WorkspaceController` to broadcast targets; mouse reporting remains scoped to the source session.
+Terminal search is a UI service over the engine's `LineSource`: `TerminalSearchProvider` scans bounded line batches and returns cell coordinates for the renderer to highlight. It does not take ownership of the session or copy the full scrollback. Terminal logging has two formats: raw recording observes `TerminalSession::enqueue` / `feedNow` before parsing; the plain-text transcript receives rows from the engine's `TerminalCallbacks::lineScrolledOut` (a std::function, the engine stays Qt-free) as they leave the top of the primary screen, and the session formats them once per parse slice. Both append to the same bounded asynchronous `TerminalRecorder` queue. Keyboard and paste input may be routed through `WorkspaceController` to broadcast targets; mouse reporting remains scoped to the source session. Application shortcuts come from one `ShortcutMap` (defaults in `ShortcutRegistry`, user overrides in settings.ini) that both the main window and the terminal view consult.
 
 ```
  Transport (SSH / ConPTY / Telnet / Serial / Loopback)
