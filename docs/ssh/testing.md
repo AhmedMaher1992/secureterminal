@@ -8,22 +8,27 @@
 | `test_hostkeys` | nothing | In-memory and OpenSSH-format `known_hosts` stores: unknown / match / changed / revoked, no silent overwrite, atomic writes, preservation of foreign lines, concurrency |
 | `test_sshlib` | `ssh.dll`, `ssh-keygen` | Winsock layer (IPv4/IPv6, `localhost`, refused, DNS failure, timeout, cancellation, socket options), waiter wake-ups, fingerprints equal to `ssh-keygen -l` output, encrypted-key detection |
 | `test_ssh_integration` | Python + `asyncssh`, `ssh-keygen` | Full client against a scriptable server: every state, host-key policies, passwords, keyboard-interactive, ed25519/RSA/ECDSA keys, encrypted keys, errors, PTY size and `TERM`, Unicode, resize coalescing, Ctrl+C, exit status, network loss, disconnect, reconnect, destruction races, flow control, recorder, log scan for secrets |
-| `test_ssh_realworld` | Git for Windows `sshd.exe` + `ssh-keygen` | A genuine OpenSSH server with a real login shell and real programs (vim, less, nano, `yes`, `seq`). **Skips itself** when the server cannot allocate a PTY (see below) |
+| `test_ssh_realworld` | Docker (preferred) or Git for Windows `sshd.exe`; `ssh-keygen` | A genuine OpenSSH server with a real login shell and real programs: vim, less, nano, tmux (split, detach, attach, resize), htop, `yes`, `seq`, Ctrl+C, exit status, host-key fingerprint. **Skips** only when neither server exists |
+| `test_ssh_docker` | Docker | Linux OpenSSH: SFTP upload/download/rename/chmod round trips (checked with `sha256sum`/`stat` inside the container), local/remote/dynamic forwarding to services inside the container, a two-container ProxyJump chain to a target with no published port |
 | `test_public_sftp` | opt-in; credentials in environment | Read-only SSH/SFTP smoke against a selected public endpoint; optionally opens a terminal channel |
 
 Tests that need an external program skip with a message when it is missing, so the suite never depends on a particular
-server. All servers are started per run on `127.0.0.1` with random ports, and all keys are generated into a temporary
+server. A suite whose `initTestCase()` skips is reported by CTest as **Skipped** (not Passed) through
+`SKIP_REGULAR_EXPRESSION`, CTest lists it under "The following tests did not run", and the `skip_summary` test writes every
+QtTest `SKIP` line with its reason to `build/Testing/skip-summary.txt` (visible with `ctest -V`). Each QtTest also writes
+its plain-text log to `build/Testing/qtest/<test>.txt`. All servers are started per run on `127.0.0.1` with random ports, and all keys are generated into a temporary
 directory; no credential is stored in the repository. The test passwords in `test_ssh_integration.cpp` only protect
 throw-away servers on the loopback interface.
 
 ## Running
 
 ```bat
-ctest --preset debug -R "ssh|hostkeys"
+ctest --preset debug -R "ssh|hostkeys|corpus"
 ```
 
 Environment variables: `ST_TEST_PYTHON` (Python with asyncssh), `ST_TEST_SSH_KEYGEN`, `ST_TEST_SSHD`,
-`ST_TEST_KEEP_DIR=1` (keep the temporary directory with `sshd.log`), `ST_SSH_LIBLOG=1..3` (libssh logs to stderr).
+`ST_TEST_KEEP_DIR=1` (keep the temporary directory with `sshd.log`), `ST_SSH_LIBLOG=1..3` (libssh logs to stderr),
+`ST_TEST_DOCKER_OFFLINE`, `ST_TEST_NO_DOCKER`, `ST_TEST_DOCKER`, `ST_TEST_CAPTURE_DIR` (see below).
 
 ## Setting up the scriptable server
 
@@ -37,16 +42,63 @@ set ST_TEST_PYTHON=%CD%\.venv\Scripts\python.exe
 commands (`size`, `term`, `exit N`, `flood N`, `bytes N`, `drop`; other lines are echoed as `GOT:`). It is a test double,
 not a shell. asyncssh needs a `cryptography` version it supports (2.23.x works with cryptography 46).
 
-## Real OpenSSH
+## Linux OpenSSH in Docker (preferred)
+
+`tests/ssh/docker` builds a small Alpine 3.20 image: OpenSSH with one user `tester`, public-key authentication only
+(`AuthenticationMethods publickey`), TCP forwarding allowed (`GatewayPorts no`, no agent/X11/tunnel forwarding),
+`internal-sftp`, and bash, vim, less, nano, tmux, htop, coreutils. The image contains no key: `DockerSshd`
+(`tests/unit/ssh_fixture.h`) generates an ed25519 key per run, passes the public half in `ST_AUTHORIZED_KEY`, and the
+entrypoint regenerates host keys on every start. Each container is started with `-p 127.0.0.1::22` (Docker picks a free
+port; the fixture refuses any mapping that is not on 127.0.0.1), the fixture waits for sshd's "Server listening" line,
+and the container is removed with `docker rm -f` on teardown (`--rm` and the `securet-test=1` label as a safety net).
+The ProxyJump case puts the target on an `--internal` Docker network without a published port; only the jump container,
+attached to both networks, can reach it.
+
+The image tag is a hash of the three context files, so it is built once and rebuilt only when they change.
+`ST_TEST_DOCKER_OFFLINE=1` points the package manager at a dead proxy during the build: the build then succeeds only from
+Docker's layer cache and never downloads packages (useful on restricted networks). `ST_TEST_NO_DOCKER=1` disables the
+Docker path; `ST_TEST_DOCKER` names the docker executable.
+
+Docker Desktop's Resource Saver pauses its VM when no container has run for 5 minutes; on this machine the resume took
+~90 s, during which every API call fails with "Internal Server Error". `DockerSshd::available()` waits up to 3 minutes
+for a resume. Keeping any container running (for example
+`docker run -d --rm --name securet-keepalive --label securet-test=1 --entrypoint sleep securet-sshd-test:dev infinity`)
+avoids the pause during long test sessions.
+
+### Results (2026-12-06, Docker Desktop 25.0.3, OpenSSH on Alpine 3.20)
+
+`test_ssh_realworld` 16/16 and `test_ssh_docker` 8/8 passed in Debug and Release. Recorded numbers:
+
+| Check | Debug | Release |
+|---|---|---|
+| Ctrl+C on `sleep 120` takes effect | 31-48 ms | - |
+| `yes` for 4 s: received / max parse backlog / worst event-loop gap | 6 MB / 4.9 MB / 545 ms | 27 MB / 384 KB / 35 ms |
+| Ctrl+C after that flood until the shell answers | 50.7 s (drains ~5 MB already received at ~155 KB/s) | 25 ms |
+| `seq 1 500000` (history capped at 200,000 lines) | 12.3-13.4 s, +15-16 MB working set | - |
+
+The Debug drain time is the unoptimised engine parsing a scroll flood (each 64 KB parse step overruns the 8 ms slice),
+not a lost interrupt: no further bytes arrive after Ctrl+C, and the test asserts that in both builds. The 15 s answer bound
+is enforced in Release only.
+
+### Captured streams
+
+With `ST_TEST_CAPTURE_DIR` set, the vim, less, nano, tmux and htop cases record the raw bytes the program sent
+(`<program>_<cols>x<rows>.bin`) and the screen the live session showed when the capture ended (`.screen`; captures end
+before any resize). They are checked in under `tests/corpus/real`, and `test_corpus` replays each one into a fresh
+terminal (whole, and split into 1/3/4093-byte pieces) and requires the identical screen text, alternate-screen state and
+cursor. The streams exercise mode 1049, scroll regions, DECKPAM, bracketed paste, mouse and focus reporting (vim), OSC
+titles and UTF-8 box drawing (tmux). No engine defect was found: all five replays matched the live screens.
+
+## Git for Windows OpenSSH (fallback)
 
 Git for Windows ships an MSYS `sshd.exe` that runs unprivileged: `test_ssh_realworld` generates host and user keys,
 writes a minimal `sshd_config` (public-key only, `StrictModes no`, MSYS paths such as `/c/Users/...`), and listens on a
-random loopback port. For a Linux server, WSL (`sudo apt install openssh-server`), Docker (`linuxserver/openssh-server`)
-or a VM all work with the Quick Connect dialog; the automated tests do not require them.
+random loopback port. It is used only when Docker is unavailable.
 
 Known environment issue: in this development environment the MSYS `sshd` could allocate a PTY in one run but failed
-afterwards with `openpty: No such file or directory` (also with Git's own `ssh -tt`), so the suite skips. The client
-reports that case correctly as a PTY failure.
+afterwards with `openpty: No such file or directory` (also with Git's own `ssh -tt`), so that path skips. The client
+reports that case correctly as a PTY failure. Git for Windows' sshd is not installed on this machine; the Docker server
+is what validated the real-world cases above.
 
 ## Public-server smoke test
 

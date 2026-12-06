@@ -46,6 +46,9 @@ The initial shell did not expose the prior user-level toolchain. It was restored
   public smoke target passed public-key SSH, PTY-channel, and SFTP checks against it.
 * No separate Linux OpenSSH server was available. `test_ssh_realworld` still skips because the Git for Windows MSYS
   `sshd`/POSIX shell fixture is not installed; its full-screen shell/program checks therefore remain unvalidated.
+  *Superseded 2026-12-06 (Phase 8b):* a Linux OpenSSH container (`tests/ssh/docker`, Docker Desktop 25.0.3) now runs
+  `test_ssh_realworld` and `test_ssh_docker`; see [ssh/testing.md](ssh/testing.md). The Alpine packages were taken from
+  Docker's layer cache of an earlier build; no package download happened in Phase 8b.
 
 ## Decisions
 
@@ -94,9 +97,15 @@ and the static mbedTLS needs `bcrypt.lib` at link time.
 
 1. ~~Terminal rendering throughput~~ Measured in Phase 1: parse 100-130 MB/s, full software repaint 1.3 ms (80x24)
    to 8.7 ms (200x60), see performance.md. Remaining risk: real window compositing at 4K/high DPI with many panes.
-2. Correct VT emulation: the engine passes unit, corpus and fuzz tests, but has not yet been run against real
-   vim/tmux/htop sessions or vttest. Next step: record real sessions into the corpus once SSH/ConPTY exist.
-3. libssh non-blocking behaviour: validated in Phase 3 (see ssh/architecture.md); jump-host nesting still open.
+2. Correct VT emulation: validated in Phase 8b against real vim, less, nano, tmux (split/detach/attach/resize) and htop on
+   a Linux OpenSSH server (Docker); their raw streams are in `tests/corpus/real` and replay to the live screens exactly.
+   Still not run: vttest, mc, emacs, and programs using sixel/kitty graphics (unsupported by design).
+3. libssh non-blocking behaviour: validated in Phase 3 (see ssh/architecture.md). SFTP, local/remote/dynamic forwarding
+   and a one-hop ProxyJump chain are validated against real OpenSSH in Docker (Phase 8b); chains of two or more real
+   OpenSSH hops are covered only by the asyncssh test double.
+8. Debug-build flood latency: an unoptimised build parses scroll floods at ~155 KB/s, so Ctrl+C after a `yes` flood is
+   answered only after the received backlog drains (~50 s in Debug, 25 ms in Release). Flow control bounds bytes, not
+   time; a throughput-aware high-water mark would bound latency on slow machines too.
 4. Dependency acquisition on restricted networks (Qt mirrors blocked here; mitigated by vcpkg/source builds and documentation).
 5. ConPTY behavior differences across Windows 10 builds (version-gate and feature-detect).
 6. Unicode: `charWidth` is a compact hand-written table and there is no grapheme-cluster segmentation or bidi/shaping,

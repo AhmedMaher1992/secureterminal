@@ -209,6 +209,59 @@ private slots:
         split.feedChunked(stream, 1);
         QCOMPARE(tt::qs(split.screenText()), tt::qs(whole.screenText()));
     }
+
+    // Raw byte streams recorded from real programs (vim, less, nano, tmux, htop) on a Linux OpenSSH server by
+    // test_ssh_realworld (ST_TEST_CAPTURE_DIR). Each .bin comes with the .screen the live session displayed when the
+    // capture ended; replaying the bytes into a fresh terminal of the same size must reproduce it exactly, whole and
+    // split at awkward boundaries.
+    void realProgramCaptures_data() {
+        QTest::addColumn<QString>("base");
+        const QDir dir(QStringLiteral(ST_CORPUS_DIR) + "/real");
+        for (const QString& f : dir.entryList({"*.bin"}, QDir::Files, QDir::Name)) {
+            QTest::newRow(qPrintable(f)) << dir.filePath(f.chopped(4));
+        }
+        if (dir.entryList({"*.bin"}, QDir::Files).isEmpty()) {
+            QTest::newRow("none") << QString();
+        }
+    }
+    void realProgramCaptures() {
+        QFETCH(QString, base);
+        if (base.isEmpty()) QSKIP("no captures in tests/corpus/real");
+        QFile binFile(base + ".bin");
+        QFile screenFile(base + ".screen");
+        QVERIFY(binFile.open(QIODevice::ReadOnly));
+        QVERIFY(screenFile.open(QIODevice::ReadOnly));
+        const QByteArray bytes = binFile.readAll();
+        const QList<QByteArray> lines = screenFile.readAll().split('\n');
+        QVERIFY(lines.size() > 5);
+        QCOMPARE(lines[0], QByteArray("securet-screen 1"));
+        const QList<QByteArray> size = lines[1].mid(5).split('x');
+        const int cols = size.value(0).toInt(), rows = size.value(1).toInt();
+        QVERIFY(cols > 0 && rows > 0);
+        const bool alternate = lines[2] == "alternate 1";
+        const QList<QByteArray> cursor = lines[3].split(' ');
+        QCOMPARE(lines[4], QByteArray("---"));
+
+        const std::string stream(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+        for (const std::size_t chunk : {std::size_t(0), std::size_t(1), std::size_t(3), std::size_t(4093)}) {
+            TerminalHarness h(cols, rows, 1000);
+            if (chunk == 0) {
+                h.feed(stream);
+            } else {
+                h.feedChunked(stream, chunk);
+            }
+            VERIFY_INVARIANTS(h.term());
+            QCOMPARE(h.term().alternateScreenActive(), alternate);
+            for (int r = 0; r < rows; ++r) {
+                const QString expected = QString::fromUtf8(lines.value(5 + r));
+                QVERIFY2(tt::qs(h.rowText(r)) == expected,
+                         qPrintable(QString("chunk %1, row %2:\n  replay: [%3]\n  live:   [%4]").arg(chunk).arg(r).arg(tt::qs(h.rowText(r)), expected)));
+            }
+            QCOMPARE(h.term().cursor().row, cursor.value(1).toInt());
+            QCOMPARE(h.term().cursor().col, cursor.value(2).toInt());
+            QCOMPARE(h.term().cursor().visible, cursor.value(3) == "1");
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestCorpus)

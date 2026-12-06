@@ -1,6 +1,9 @@
-// Real-world SSH validation: libssh client against a genuine OpenSSH server (Git for Windows' sshd, run
-// unprivileged on 127.0.0.1) with the real login shell and real full-screen programs. This is the check
-// the Phase 1 terminal engine could not do before: bytes produced by vim/less/nano over a real PTY.
+// Real-world SSH validation: libssh client against a genuine OpenSSH server with the real login shell and real
+// full-screen programs (bash, vim, less, nano, tmux, htop). The server is a Linux OpenSSH container
+// (tests/ssh/docker, bound to 127.0.0.1) when Docker is running, otherwise Git for Windows' MSYS sshd run unprivileged
+// on 127.0.0.1; the suite skips only when neither exists.
+//
+// Set ST_TEST_CAPTURE_DIR to record the raw bytes each full-screen program sent (input to tests/corpus/real).
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -51,11 +54,54 @@ class TestSshRealWorld : public QObject {
     Q_OBJECT
 private:
     QTemporaryDir m_dir;
+    DockerSshd m_docker;
     GitSshd m_sshd;
+    bool m_useDocker = false;
     std::optional<KeyPair> m_key;
 
+    [[nodiscard]] quint16 port() const { return m_useDocker ? m_docker.port() : m_sshd.port(); }
+    [[nodiscard]] QString user() const { return m_useDocker ? DockerSshd::userName() : GitSshd::userName(); }
+
+    // Records the raw output of a full-screen program when ST_TEST_CAPTURE_DIR is set. The file name carries the
+    // terminal size the bytes were produced for; endCapture() writes the screen the live session showed at that point,
+    // which test_corpus requires a replay of the bytes to reproduce exactly (tests/corpus/real).
+    QString m_capturePath;
+    void capture(SshRig& rig, const char* name) {
+        const QString dir = qEnvironmentVariable("ST_TEST_CAPTURE_DIR");
+        if (dir.isEmpty()) return;
+        QDir().mkpath(dir);
+        m_capturePath = QDir(dir).filePath(QString("%1_%2x%3").arg(name).arg(rig.term().cols()).arg(rig.term().rows()));
+        QFile::remove(m_capturePath + ".bin");
+        if (!rig.session.startRecording(m_capturePath + ".bin")) qWarning() << "capture failed:" << m_capturePath;
+    }
+    void endCapture(SshRig& rig) {
+        if (m_capturePath.isEmpty()) return;
+        // Let the output settle (no new bytes for 500 ms, everything parsed) so the snapshot matches the recording.
+        quint64 last = rig.transport.bytesReceived();
+        QElapsedTimer quiet;
+        quiet.start();
+        waitFor([&] {
+            if (rig.transport.bytesReceived() != last) {
+                last = rig.transport.bytesReceived();
+                quiet.restart();
+            }
+            return quiet.elapsed() > 500 && rig.session.pendingBytes() == 0;
+        });
+        rig.session.stopRecording();
+        QFile snap(m_capturePath + ".screen");
+        if (snap.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            const auto& t = rig.term();
+            const auto& c = t.cursor();
+            snap.write(QString("securet-screen 1\nsize %1x%2\nalternate %3\ncursor %4 %5 %6\n---\n")
+                           .arg(t.cols()).arg(t.rows()).arg(t.alternateScreenActive() ? 1 : 0).arg(c.row).arg(c.col)
+                           .arg(c.visible ? 1 : 0).toUtf8());
+            snap.write(QByteArray::fromStdString(screenText(t)));
+        }
+        m_capturePath.clear();
+    }
+
     std::unique_ptr<SshRig> login(int cols = 100, int rows = 30, int scrollback = 200000) {
-        auto c = localConfig(m_sshd.port(), GitSshd::userName(), {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}});
+        auto c = localConfig(port(), user(), {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}});
         c.hostKeyPolicy = HostKeyPolicy::AcceptNew;
         auto rig = std::make_unique<SshRig>(c, std::make_shared<InMemoryHostKeyStore>(), cols, rows, scrollback);
         rig->transport.open();
@@ -85,31 +131,41 @@ private slots:
             m_dir.setAutoRemove(false);  // keep sshd.log for diagnostics
             qInfo() << "test directory:" << m_dir.path();
         }
-        if (gitSshdPath().isEmpty() || keygenPath().isEmpty()) {
-            QSKIP("Git for Windows' sshd / ssh-keygen not found");
+        if (keygenPath().isEmpty()) {
+            QSKIP("ssh-keygen not found: neither the Docker nor the Git for Windows OpenSSH server can be used");
         }
         m_key = generateKey(m_dir.path(), "user_ed25519", "ed25519");
         QVERIFY(m_key);
+
+        QString dockerWhy;
+        if (DockerSshd::available(&dockerWhy)) {
+            QVERIFY2(m_docker.start(*m_key), "Docker is running but the OpenSSH container did not start");
+            m_useDocker = true;
+            qInfo() << "server: Linux OpenSSH container" << m_docker.name() << "on 127.0.0.1 port" << m_docker.port();
+            return;
+        }
+        qInfo().noquote() << "Docker unavailable (" + dockerWhy + "); trying Git for Windows' sshd";
+        if (gitSshdPath().isEmpty()) {
+            QSKIP(qPrintable("no OpenSSH server: Docker unavailable (" + dockerWhy + ") and Git for Windows' sshd not found"));
+        }
         if (!m_sshd.start(m_dir.path(), {*m_key})) {
             QSKIP("could not start the local OpenSSH server");
         }
-        qInfo() << "OpenSSH test server on port" << m_sshd.port();
+        qInfo() << "server: Git for Windows sshd on port" << m_sshd.port();
 
         // Git for Windows' MSYS sshd cannot always allocate a PTY (openpty fails with ENOENT in some
         // Windows sessions). That is an environment limitation, not a client bug: skip instead of failing.
-        auto c = localConfig(m_sshd.port(), GitSshd::userName(), {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}});
+        auto c = localConfig(port(), user(), {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}});
         c.hostKeyPolicy = HostKeyPolicy::AcceptNew;
         SshRig probe(c, std::make_shared<InMemoryHostKeyStore>());
         probe.transport.open();
         waitFor([&] { return probe.running() || probe.failed(); }, 30000);
         if (probe.failed() && probe.failure && probe.failure->kind == SshErrorKind::PtyFailed) {
-            QSKIP("the local OpenSSH server cannot allocate a PTY in this Windows session (MSYS openpty failed)");
-        }
+            QSKIP("the local OpenSSH server cannot allocate a PTY in this Windows session (MSYS openpty failed)");
+        }
 
-        // Phase 5 diagnostics. A PTY can be allocated while Git's MSYS shell still never executes what it is typed
-        // (the pty echoes the input, nothing else happens). The stock Windows `ssh.exe -tt` behaves identically against
-        // this server, so it is the server environment, not the client. Detect it once, up front, instead of letting
-        // every test burn its 30 s timeouts (this made the suite exceed 20 minutes), and skip with the evidence.
+        // A PTY can be allocated while Git's MSYS shell still never executes what it is typed (the pty echoes the
+        // input, nothing else happens; Windows ssh.exe -tt behaves identically). Detect it once and skip with evidence.
         if (probe.running()) {
             probe.type("echo READY_$((40+2))\r");
             if (!waitFor([&] { return hasRow(probe.term(), "READY_42"); }, 15000)) {
@@ -120,7 +176,10 @@ private slots:
         }
     }
 
-    void cleanupTestCase() { m_sshd.stop(); }
+    void cleanupTestCase() {
+        m_docker.stop();
+        m_sshd.stop();
+    }
 
     void realOpenSshServerLoginAndShell() {
         auto rig = login();
@@ -175,6 +234,7 @@ private slots:
         auto rig = login(100, 30);
         QVERIFY(rig);
         QVERIFY(run(*rig, "echo BEFORE_$((7*6))", "BEFORE_42"));
+        capture(*rig, "vim");
         rig->type("vim -u NONE -N /tmp/securet_vim_test.txt\r");
         QVERIFY2(waitFor([&] { return rig->term().alternateScreenActive(); }, 20000), screenText(rig->term()).c_str());
         QVERIFY2(waitFor([&] { return rowText(rig->term(), 1) == "~" && rowText(rig->term(), 28) == "~"; }), screenText(rig->term()).c_str());
@@ -190,6 +250,7 @@ private slots:
         QVERIFY(waitFor([&] { return rowText(rig->term(), 1) == "second line"; }));
 
         // Resize while the full-screen program runs: vim must redraw for the new geometry.
+        endCapture(*rig);  // replays need a fixed size: the capture ends before the resize
         rig->session.resize(80, 24);
         QVERIFY2(waitFor([&] { return rowText(rig->term(), 22) == "~" && rowText(rig->term(), 23).find("~") == std::string::npos; }),
                  screenText(rig->term()).c_str());
@@ -205,7 +266,8 @@ private slots:
         auto rig = login(100, 30);
         QVERIFY(rig);
         QVERIFY(run(*rig, "seq 1 300 | sed 's/^/Line /' > /tmp/securet_less.txt; echo FILE_$((6*7))", "FILE_42"));
-        rig->type("less /tmp/securet_less.txt\r");
+        capture(*rig, "less");
+        rig->type("clear; echo FILE_$((6*7)); less /tmp/securet_less.txt\r");  // clear: the capture starts from a known screen
         QVERIFY2(waitFor([&] { return rig->term().alternateScreenActive() && rowText(rig->term(), 0) == "Line 1"; }), screenText(rig->term()).c_str());
         rig->type(" ");  // page down
         QVERIFY2(waitFor([&] { return rowText(rig->term(), 0) != "Line 1" && rowText(rig->term(), 0).rfind("Line ", 0) == 0; }),
@@ -217,13 +279,15 @@ private slots:
         QVERIFY(waitFor([&] { return rowText(rig->term(), 0) == "Line 1"; }));
         rig->type("q");
         QVERIFY(waitFor([&] { return !rig->term().alternateScreenActive(); }));
+        endCapture(*rig);
         QVERIFY(hasRow(rig->term(), "FILE_42"));
     }
 
     void nanoEditorStartsAndExits() {
         auto rig = login(100, 30);
         QVERIFY(rig);
-        rig->type("TERM=xterm-256color nano /tmp/securet_nano.txt\r");
+        capture(*rig, "nano");
+        rig->type("clear; TERM=xterm-256color nano /tmp/securet_nano.txt\r");  // clear: the capture starts from a known screen
         QVERIFY2(waitFor([&] { return rig->term().alternateScreenActive() && screenContains(rig->term(), "GNU nano"); }),
                  screenText(rig->term()).c_str());
         rig->type("typed in nano");
@@ -232,7 +296,83 @@ private slots:
         QVERIFY(waitFor([&] { return screenContains(rig->term(), "Save modified buffer"); }));
         rig->type("n");
         QVERIFY(waitFor([&] { return !rig->term().alternateScreenActive(); }));
+        endCapture(*rig);
         QVERIFY(run(*rig, "echo NANO_DONE_$((3*3))", "NANO_DONE_9"));
+    }
+
+    void tmuxSplitDetachAndAttach() {
+        auto rig = login(100, 30);
+        QVERIFY(rig);
+        if (!run(*rig, "command -v tmux >/dev/null && echo HAS_TMUX_$((1+1)) || echo NO_TMUX_$((1+1))", "HAS_TMUX_2", 10000)) {
+            QSKIP("tmux is not installed on this server");
+        }
+        rig->type("tmux kill-server 2>/dev/null; clear\r");
+        capture(*rig, "tmux");
+        rig->type("tmux -f /dev/null new-session -s st\r");
+        // tmux owns the alternate screen and draws its status line on the last row.
+        QVERIFY2(waitFor([&] { return rig->term().alternateScreenActive() && rowText(rig->term(), 29).find("[st]") != std::string::npos; }),
+                 screenText(rig->term()).c_str());
+        QVERIFY(run(*rig, "echo PANE_ONE_$((1+1))", "PANE_ONE_2"));
+
+        rig->session.sendBytes("\x02\"");  // prefix + " : split into top and bottom panes
+        // The border is drawn with DEC line drawing (ESC ( 0 q) or UTF-8 box characters; both must end up as U+2500.
+        const std::string rule = "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80";
+        QVERIFY2(waitFor([&] { return findRowContaining(rig->term(), rule) >= 0; }), screenText(rig->term()).c_str());
+        const int border = findRowContaining(rig->term(), rule);
+        QVERIFY(run(*rig, "echo PANE_TWO_$((2+2))", "PANE_TWO_4"));
+        QVERIFY2(findRowContaining(rig->term(), "PANE_TWO_4") > border, "the new pane is below the border");
+        QVERIFY2(findRowContaining(rig->term(), "PANE_ONE_2") < border, "the first pane kept its content");
+
+        rig->session.sendBytes("\x02" "d");  // detach
+        QVERIFY2(waitFor([&] { return !rig->term().alternateScreenActive() && screenContains(rig->term(), "[detached"); }),
+                 screenText(rig->term()).c_str());
+        QVERIFY(run(*rig, "tmux ls | grep -c '^st:' | sed 's/^/SESSIONS_/'", "SESSIONS_1"));
+
+        rig->type("tmux attach -t st\r");
+        QVERIFY2(waitFor([&] {
+                     return rig->term().alternateScreenActive() && screenContains(rig->term(), "PANE_ONE_2") &&
+                            screenContains(rig->term(), "PANE_TWO_4");
+                 }),
+                 screenText(rig->term()).c_str());
+        // Resize while attached: tmux redraws both panes and its status line for the new size.
+        endCapture(*rig);  // replays need a fixed size: the capture ends before the resize
+        rig->session.resize(80, 24);
+        QVERIFY2(waitFor([&] { return rowText(rig->term(), 23).find("[st]") != std::string::npos; }), screenText(rig->term()).c_str());
+
+        rig->type("tmux kill-server\r");
+        QVERIFY2(waitFor([&] { return !rig->term().alternateScreenActive(); }), screenText(rig->term()).c_str());
+        QVERIFY(run(*rig, "echo TMUX_GONE_$((5*5))", "TMUX_GONE_25"));
+    }
+
+    void htopRendersMetersAndProcessList() {
+        auto rig = login(120, 35);
+        QVERIFY(rig);
+        if (!run(*rig, "command -v htop >/dev/null && echo HAS_HTOP_$((1+1)) || echo NO_HTOP_$((1+1))", "HAS_HTOP_2", 10000)) {
+            QSKIP("htop is not installed on this server");
+        }
+        capture(*rig, "htop");
+        rig->type("htop -d 50\r");  // 5 s refresh: the output goes quiet long enough for a capture snapshot
+        auto headerRow = [&] {
+            for (int r = 0; r < rig->term().rows(); ++r) {
+                const std::string t = rowText(rig->term(), r);
+                if (t.find("PID") != std::string::npos && t.find("Command") != std::string::npos) return r;
+            }
+            return -1;
+        };
+        QVERIFY2(waitFor([&] { return rig->term().alternateScreenActive() && headerRow() >= 0 && screenContains(rig->term(), "Mem["); }),
+                 screenText(rig->term()).c_str());
+        // The column header is drawn with a background colour (or reverse video) across the full width.
+        const auto& header = rig->term().screen().row(headerRow()).cells;
+        QVERIFY(header[0].bg != st::term::kDefaultColor || (header[0].attrs & st::term::attr::Inverse) != 0);
+        // htop lists itself.
+        QVERIFY2(waitFor([&] { return screenContains(rig->term(), "htop -d 50"); }), screenText(rig->term()).c_str());
+        endCapture(*rig);  // replays need a fixed size: the capture ends before the resize
+        rig->session.resize(100, 30);
+        QVERIFY2(waitFor([&] { return headerRow() >= 0 && rowText(rig->term(), 29).find("F10") != std::string::npos; }),
+                 screenText(rig->term()).c_str());
+        rig->type("q");
+        QVERIFY2(waitFor([&] { return !rig->term().alternateScreenActive(); }), screenText(rig->term()).c_str());
+        QVERIFY(run(*rig, "echo HTOP_DONE_$((4*4))", "HTOP_DONE_16"));
     }
 
     void yesFloodIsThrottledAndTerminatedPromptly() {
@@ -251,9 +391,24 @@ private slots:
         }
         const auto received = rig->transport.bytesReceived();
         rig->session.sendBytes(QByteArray(1, '\x03'));
-        QVERIFY(run(*rig, "echo YES_STOPPED_$((5+5))", "YES_STOPPED_10", 15000));
+        QElapsedTimer stop;
+        stop.start();
+        // The shell answers only after everything already received (parse backlog, transport staging, the SSH window in
+        // flight) has been parsed. Release parses this flood at network speed and answers within ~25 ms (2026-12-06).
+        // An unoptimised Debug engine parses `y\r\n` floods at ~155 KB/s and needs ~45 s to drain the same few MB, so
+        // the latency bound is a Release guarantee; both builds must prove that `yes` itself was terminated.
+        const bool recovered = run(*rig, "echo YES_STOPPED_$((5+5))", "YES_STOPPED_10", 120000);
+        const qint64 answerMs = stop.elapsed();
+        const auto afterCtrlC = rig->transport.bytesReceived() - received;
         qInfo() << "yes for 4 s:" << received / (1024 * 1024) << "MB received, max parse backlog" << maxPending / 1024
-                << "KB, worst event-loop gap" << maxGap << "ms";
+                << "KB, worst event-loop gap" << maxGap << "ms; after Ctrl+C:" << answerMs << "ms and" << afterCtrlC / 1024
+                << "KB more until the shell answered";
+        QVERIFY2(recovered, screenText(rig->term()).c_str());
+        // Had Ctrl+C not reached `yes`, it would have kept streaming for the whole wait.
+        QVERIFY2(afterCtrlC < 8u * 1024 * 1024, "output continued after Ctrl+C: the remote program was not interrupted");
+#ifdef NDEBUG
+        QVERIFY2(answerMs < 15000, "the shell answered too late after Ctrl+C");
+#endif
         QVERIFY(received > 1024 * 1024);
         QVERIFY2(maxPending < 16 * 1024 * 1024, "the parse backlog was not bounded");
         QVERIFY2(maxGap < 1500, "the UI stalled during a flood");
@@ -287,7 +442,7 @@ private slots:
     }
 
     void serverKeyPresentedMatchesSshKeygen() {
-        auto c = localConfig(m_sshd.port(), GitSshd::userName(), {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}});
+        auto c = localConfig(port(), user(), {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}});
         c.hostKeyPolicy = HostKeyPolicy::Ask;
         SshRig rig(c, std::make_shared<InMemoryHostKeyStore>());
         rig.answers.hostKey = HostKeyDecision::AcceptOnce;
@@ -296,14 +451,16 @@ private slots:
         QVERIFY(rig.running());
         // The negotiated host key type is ed25519 (preferred); compare with the server's own key file.
         QCOMPARE(QString::fromStdString(rig.answers.lastHostKeyPrompt.keyType), QString("ssh-ed25519"));
-        QCOMPARE(QString::fromStdString(rig.answers.lastHostKeyPrompt.sha256),
-                 keygenFingerprint(QDir(m_dir.path()).filePath("sshd_host_ed25519.pub")));
+        const QString expected = m_useDocker ? m_docker.hostKeyFingerprint("ed25519")
+                                             : keygenFingerprint(QDir(m_dir.path()).filePath("sshd_host_ed25519.pub"));
+        QVERIFY(!expected.isEmpty());
+        QCOMPARE(QString::fromStdString(rig.answers.lastHostKeyPrompt.sha256), expected);
     }
 
     void wrongKeyIsRefusedByTheRealServer() {
         auto other = generateKey(m_dir.path(), "not_authorized", "ed25519");
         QVERIFY(other);
-        auto c = localConfig(m_sshd.port(), GitSshd::userName(), {{AuthMethodKind::PublicKey, other->privatePath.toStdString()}});
+        auto c = localConfig(port(), user(), {{AuthMethodKind::PublicKey, other->privatePath.toStdString()}});
         c.hostKeyPolicy = HostKeyPolicy::AcceptNew;
         SshRig rig(c, std::make_shared<InMemoryHostKeyStore>());
         rig.transport.open();

@@ -6,7 +6,13 @@ function(st_add_test name)
     target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test)
     target_include_directories(${name} PRIVATE unit)
     st_apply_compiler_settings(${name})
-    add_test(NAME ${name} COMMAND ${name})
+    # Results go to the console (for ctest and its regexes) and to Testing/qtest/<name>.txt (for the skip summary).
+    add_test(NAME ${name} COMMAND ${name} -o -,txt -o "${CMAKE_BINARY_DIR}/Testing/qtest/${name}.txt,txt")
+    # A QtTest whose initTestCase() skips ran nothing: report it as Skipped, not Passed. The summary test below
+    # lists every skip with its reason at the end of the run.
+    set_tests_properties(${name} PROPERTIES
+        SKIP_REGULAR_EXPRESSION "SKIP   : [A-Za-z0-9_]+::initTestCase\\(\\)"
+        FIXTURES_REQUIRED st_skip_summary)
     if(WIN32)
         # Resolve Qt DLLs without deploying them next to each test binary.
         get_target_property(_qt_core_loc Qt6::Core IMPORTED_LOCATION_RELEASE)
@@ -60,7 +66,8 @@ if(ST_HAVE_SSH)
     foreach(t IN ITEMS sshlib ssh_integration ssh_realworld sshdialogs)
         st_add_test(test_${t} st_ssh st_ui)
         target_compile_definitions(test_${t} PRIVATE
-            ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+            ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+            ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
         set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
     endforeach()
@@ -92,6 +99,17 @@ if(ST_HAVE_SSH)
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
     set_tests_properties(test_sftp_ui PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
     # Forwarding and jump hosts (Phase 7): ForwardingService / JumpTunnel against local asyncssh servers.
+    # Real Linux OpenSSH in Docker (tests/ssh/docker): SFTP, forwarding and a two-container ProxyJump chain.
+    # Skips itself when Docker is not running.
+    st_add_test(test_ssh_docker st_forwarding st_sftp st_ssh st_ui)
+    target_compile_definitions(test_ssh_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_ssh_docker PRIVATE psapi ws2_32)
+    set_property(TEST test_ssh_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+    set_tests_properties(test_ssh_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+
     foreach(t IN ITEMS forwarding_service jump_hosts forwarding_ui)
         st_add_test(test_${t} st_forwarding st_sftp st_ssh st_ui)
         target_compile_definitions(test_${t} PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
@@ -106,6 +124,8 @@ endif()
 foreach(t IN ITEMS parser terminal unicode altscreen scrollback resize selection input corpus fuzz)
     st_add_test(test_${t} st_termcore)
 endforeach()
+# Real-program captures (tests/corpus/real) replayed by test_corpus.
+target_compile_definitions(test_corpus PRIVATE ST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
 
 # Qt-layer tests (session, key mapping, rendering). Rendering runs on the
 # offscreen platform so it needs no desktop.
@@ -133,3 +153,12 @@ endif()
 
 add_subdirectory(performance)
 add_subdirectory(fuzz)
+
+# Skip summary: clears the record before the first test and prints every QtTest SKIP line (test, function, reason)
+# after the last one. ctest itself lists skipped tests under "The following tests did not run".
+add_test(NAME skip_summary_reset COMMAND ${CMAKE_COMMAND} -DMODE=reset -DLOG_DIR=${CMAKE_BINARY_DIR}/Testing
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/skip_summary.cmake)
+add_test(NAME skip_summary COMMAND ${CMAKE_COMMAND} -DMODE=report -DLOG_DIR=${CMAKE_BINARY_DIR}/Testing
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/skip_summary.cmake)
+set_tests_properties(skip_summary_reset PROPERTIES FIXTURES_SETUP st_skip_summary)
+set_tests_properties(skip_summary PROPERTIES FIXTURES_CLEANUP st_skip_summary)

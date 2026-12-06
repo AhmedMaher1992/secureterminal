@@ -298,6 +298,247 @@ private:
     quint16 m_port = 0;
 };
 
+// ----------------------------------------------------------------------------------- Docker OpenSSH
+
+// Runs `docker <args>` and returns {exit code, stdout}. -1 = docker missing, could not start or timed out.
+struct DockerResult {
+    int exitCode = -1;
+    QByteArray out;
+    QByteArray err;
+    [[nodiscard]] bool ok() const { return exitCode == 0; }
+};
+
+inline QString dockerPath() {
+    static const QString cached = [] {
+        const QString env = qEnvironmentVariable("ST_TEST_DOCKER");
+        if (!env.isEmpty()) return QFileInfo::exists(env) ? env : QString();
+        QString p = QStandardPaths::findExecutable("docker");
+        if (p.isEmpty()) p = firstExisting({"C:/Program Files/Docker/Docker/resources/bin/docker.exe"});
+        return p;
+    }();
+    return cached;
+}
+
+inline DockerResult docker(const QStringList& args, int timeoutMs = 60000) {
+    DockerResult r;
+    if (dockerPath().isEmpty()) return r;
+    QProcess p;
+    p.start(dockerPath(), args);
+    if (!p.waitForStarted(10000)) return r;
+    if (!p.waitForFinished(timeoutMs)) {
+        p.kill();
+        p.waitForFinished(5000);
+        return r;
+    }
+    r.exitCode = p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1;
+    r.out = p.readAllStandardOutput();
+    r.err = p.readAllStandardError();
+    return r;
+}
+
+#ifdef ST_SSH_DOCKER_DIR
+inline QString dockerContextDir() { return QStringLiteral(ST_SSH_DOCKER_DIR); }
+#else
+inline QString dockerContextDir() { return {}; }
+#endif
+
+/// A throw-away Linux OpenSSH server in a Docker container (tests/ssh/docker): user `tester`, public-key only,
+/// TCP forwarding, internal-sftp, bash/vim/less/nano/tmux/htop. The published port is always bound to 127.0.0.1;
+/// a container started without publishing is reachable only from other containers on the same Docker network.
+class DockerSshd {
+public:
+    DockerSshd() = default;
+    DockerSshd(const DockerSshd&) = delete;
+    DockerSshd& operator=(const DockerSshd&) = delete;
+    ~DockerSshd() { stop(); }
+
+    /// Docker CLI present, daemon answering and the build context compiled in. Cached per process.
+    static bool available(QString* why = nullptr) {
+        static const QString reason = [] {
+            if (dockerContextDir().isEmpty()) return QString("the Docker build context is not compiled into this test");
+            if (dockerPath().isEmpty()) return QString("docker CLI not found (set ST_TEST_DOCKER)");
+            if (qEnvironmentVariableIsSet("ST_TEST_NO_DOCKER")) return QString("ST_TEST_NO_DOCKER is set");
+            DockerResult info = docker({"info", "--format", "{{.OSType}}"}, 30000);
+            if (info.exitCode == -1) return QString("docker did not answer");
+            // Docker Desktop's Resource Saver pauses the VM when no container runs; while it resumes, API calls fail
+            // with "Internal Server Error". Give it up to 3 minutes before deciding the daemon is unusable.
+            QElapsedTimer resume;
+            resume.start();
+            auto usable = [&] { return info.ok() && docker({"ps", "-q"}, 30000).ok(); };
+            while (!usable() && resume.elapsed() < 180000) {
+                if (!info.err.contains("Internal Server Error") && !info.err.contains("_ping") && info.exitCode != 0 &&
+                    resume.elapsed() > 5000) {
+                    break;  // not a resume: the daemon is simply not running
+                }
+                QThread::msleep(3000);
+                info = docker({"info", "--format", "{{.OSType}}"}, 30000);
+            }
+            if (!usable()) return QString("the Docker daemon is not usable: ") + QString::fromUtf8(info.err.left(200)).trimmed();
+            if (info.out.trimmed() != "linux") return QString("Docker is not running Linux containers");
+            return QString();
+        }();
+        if (why) *why = reason;
+        return reason.isEmpty();
+    }
+
+    /// Image tag derived from the build context contents, so edits rebuild and unchanged contexts never rebuild.
+    static QString imageTag() {
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        for (const char* name : {"Dockerfile", "sshd_config", "entrypoint.sh"}) {
+            QFile f(QDir(dockerContextDir()).filePath(name));
+            if (f.open(QIODevice::ReadOnly)) h.addData(f.readAll());
+        }
+        return "securet-sshd-test:" + QString::fromLatin1(h.result().toHex().left(16));
+    }
+
+    /// Builds the image if it is not present. ST_TEST_DOCKER_OFFLINE=1 points the package manager at a dead proxy,
+    /// so the build succeeds only from Docker's layer cache and never downloads packages.
+    static bool ensureImage(QString* error) {
+        static int state = 0;  // 0 unknown, 1 ready, 2 failed
+        static QString lastError;
+        if (state == 0) {
+            const QString tag = imageTag();
+            if (docker({"image", "inspect", "--format", "{{.Id}}", tag}).ok()) {
+                state = 1;
+            } else {
+                QStringList args = {"build", "--quiet", "-t", tag};
+                if (qEnvironmentVariable("ST_TEST_DOCKER_OFFLINE") == "1") {
+                    for (const char* v : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"}) {
+                        args << "--build-arg" << QString("%1=http://127.0.0.1:9").arg(v);
+                    }
+                }
+                args << dockerContextDir();
+                const DockerResult b = docker(args, 600000);
+                state = b.ok() ? 1 : 2;
+                lastError = QString::fromUtf8(b.err.right(800));
+            }
+        }
+        if (error) *error = lastError;
+        return state == 1;
+    }
+
+    /// Starts a container that authorizes `key`. publish: bind port 22 to a free 127.0.0.1 port.
+    /// network/alias: also attach to that user-defined Docker network under that name.
+    bool start(const KeyPair& key, bool publish = true, const QString& network = {}, const QString& alias = {}) {
+        stop();
+        QString error;
+        if (!ensureImage(&error)) {
+            qWarning().noquote() << "docker image build failed:" << error;
+            return false;
+        }
+        m_name = QString("securet-sshd-%1-%2").arg(QCoreApplication::applicationPid()).arg(QRandomGenerator::global()->generate(), 8, 16, QChar('0'));
+        QStringList args = {"run", "-d", "--rm", "--name", m_name, "--label", "securet-test=1",
+                            "-e", "ST_AUTHORIZED_KEY=" + key.type + " " + key.base64 + " securet-test"};
+        if (publish) {
+            args << "-p" << "127.0.0.1::22";  // loopback only, Docker picks a free port
+        } else if (!network.isEmpty()) {
+            args << "--network" << network;  // internal network only: unreachable from the host
+            if (!alias.isEmpty()) args << "--network-alias" << alias;
+        }
+        args << imageTag();
+        const DockerResult run = docker(args, 120000);
+        if (!run.ok()) {
+            qWarning().noquote() << "docker run failed:" << QString::fromUtf8(run.err);
+            m_name.clear();
+            return false;
+        }
+        m_started = true;
+        if (publish && !network.isEmpty()) {
+            // A published container stays on the default bridge (internal networks cannot publish ports) and is
+            // additionally attached to the internal network, which makes it a jump host into that network.
+            QStringList connect = {"network", "connect"};
+            if (!alias.isEmpty()) connect << "--alias" << alias;
+            connect << network << m_name;
+            if (!docker(connect).ok()) {
+                stop();
+                return false;
+            }
+        }
+        if (publish) {
+            const DockerResult port = docker({"port", m_name, "22/tcp"});
+            // e.g. "127.0.0.1:49153". Anything not on loopback is refused outright.
+            const QString mapping = QString::fromUtf8(port.out).trimmed().section('\n', 0, 0);
+            if (!port.ok() || !mapping.startsWith("127.0.0.1:")) {
+                qWarning() << "unexpected port mapping" << mapping;
+                stop();
+                return false;
+            }
+            m_port = static_cast<quint16>(mapping.section(':', -1).toUInt());
+        }
+        // Ready when sshd says it is listening (the Docker port proxy accepts TCP before that).
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 30000) {
+            const DockerResult logs = docker({"logs", m_name}, 10000);
+            if ((logs.out + logs.err).contains("Server listening on")) {
+                return !publish || tcpPortAccepts(m_port, 2000);
+            }
+            QThread::msleep(150);
+        }
+        qWarning() << "sshd in" << m_name << "did not become ready";
+        stop();
+        return false;
+    }
+
+    void stop() {
+        if (m_started && !m_name.isEmpty()) docker({"rm", "-f", m_name}, 60000);
+        m_started = false;
+        m_name.clear();
+        m_port = 0;
+    }
+
+    /// Runs a command inside the container as `tester` (or root) without going through SSH.
+    DockerResult exec(const QString& command, bool asRoot = false) const {
+        QStringList args = {"exec"};
+        if (!asRoot) args << "-u" << "tester";
+        args << m_name << "sh" << "-c" << command;
+        return docker(args, 60000);
+    }
+
+    /// The server's own SHA256 host-key fingerprint, computed inside the container by ssh-keygen.
+    QString hostKeyFingerprint(const QString& type = "ed25519") const {
+        const DockerResult r = exec(QString("ssh-keygen -lf /etc/ssh/ssh_host_%1_key.pub").arg(type), true);
+        const QStringList parts = QString::fromUtf8(r.out).trimmed().split(' ');
+        return parts.size() >= 2 ? parts[1] : QString();
+    }
+
+    [[nodiscard]] quint16 port() const { return m_port; }
+    [[nodiscard]] const QString& name() const { return m_name; }
+    [[nodiscard]] bool running() const { return m_started; }
+    [[nodiscard]] static QString userName() { return QStringLiteral("tester"); }
+
+private:
+    QString m_name;
+    quint16 m_port = 0;
+    bool m_started = false;
+};
+
+/// A user-defined Docker network for multi-container topologies (ProxyJump chains). Removed on destruction.
+class DockerNetwork {
+public:
+    DockerNetwork() = default;
+    DockerNetwork(const DockerNetwork&) = delete;
+    DockerNetwork& operator=(const DockerNetwork&) = delete;
+    ~DockerNetwork() { remove(); }
+    bool create() {
+        m_name = QString("securet-net-%1-%2").arg(QCoreApplication::applicationPid()).arg(QRandomGenerator::global()->generate(), 8, 16, QChar('0'));
+        // --internal: containers on it cannot reach anything outside the network.
+        if (!docker({"network", "create", "--internal", "--label", "securet-test=1", m_name}).ok()) {
+            m_name.clear();
+            return false;
+        }
+        return true;
+    }
+    void remove() {
+        if (!m_name.isEmpty()) docker({"network", "rm", m_name});
+        m_name.clear();
+    }
+    [[nodiscard]] const QString& name() const { return m_name; }
+
+private:
+    QString m_name;
+};
+
 // ----------------------------------------------------------------------------------- terminal rig
 
 inline std::string rowText(const st::term::Terminal& t, int row) {
