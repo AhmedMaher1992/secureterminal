@@ -140,6 +140,9 @@ private:
 
     mutable std::mutex m_mutex;  // commands + snapshot
     std::deque<Command> m_commands;
+    // Set (under m_mutex) once the worker takes its last look at m_commands: later commands are refused instead of
+    // being accepted and never processed.
+    bool m_commandsClosed = false;
     std::map<std::string, std::pair<ForwardRule, ForwardStatus>> m_snapshot;
     std::uint64_t m_nextRuleId = 1;
 

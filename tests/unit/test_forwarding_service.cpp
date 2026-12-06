@@ -1,5 +1,7 @@
 // Forwarding integration tests: a real ForwardingService against the asyncssh test server (no external machine).
 #include <QtTest>
+#include <atomic>
+#include <optional>
 
 #include "common/Logger.h"
 #include "fwd_fixture.h"
@@ -17,6 +19,18 @@ std::shared_ptr<sftptest::ScriptedInteraction> okInteraction(const char* passwor
     i->hostKey = st::ssh::HostKeyDecision::AcceptAndSave;
     return i;
 }
+
+// Holds the password answer until the test opens the gate, so "the start command is queued before authentication
+// fails" is a fact of the test, not a timing assumption.
+class GatedInteraction : public sftptest::ScriptedInteraction {
+public:
+    std::atomic<bool> open{false};
+    std::optional<st::security::SecureString> password(const std::string& user, const std::string& host, st::ssh::PasswordReason reason,
+                                                       std::stop_token stop) override {
+        for (int i = 0; i < 2000 && !open.load() && !stop.stop_requested(); ++i) Sleep(10);
+        return ScriptedInteraction::password(user, host, reason, stop);
+    }
+};
 
 quint16 freePort() {
     auto tmp = net::listenTcp("127.0.0.1", 0, 1);
@@ -76,16 +90,29 @@ private slots:
         QVERIFY(std::find(rig->states.begin(), rig->states.end(), ServiceState::Connecting) != rig->states.end());
     }
     void wrongPasswordFailsTheServiceAndQueuedRules() {
-        FwdRig rig(sftptest::passwordConfig(m_srv.port()), std::make_shared<st::security::InMemoryHostKeyStore>(), okInteraction("wrong"));
+        auto gated = std::make_shared<GatedInteraction>();
+        gated->passwordValue = "wrong";
+        gated->hostKey = st::ssh::HostKeyDecision::AcceptAndSave;
+        FwdRig rig(sftptest::passwordConfig(m_srv.port()), std::make_shared<st::security::InMemoryHostKeyStore>(), gated);
         QVERIFY(!rig.service->addRule(localRule("early", m_echo.port())));
         const auto id = rig.service->rules().front().id;
         QVERIFY(rig.service->startRule(id));
+        gated->open = true;  // only now may authentication (and therefore the connection) fail
         QVERIFY(rig.waitFor([&] { return rig.finished(); }, 60000));
         QCOMPARE(rig.error().kind, SshErrorKind::AuthenticationFailed);
         const auto st = rig.service->status(id);
         QVERIFY(st);
         QCOMPARE(st->state, ForwardState::Failed);
         QCOMPARE(rig.service->state(), ServiceState::Closed);
+    }
+    // Regression (Phase 8b): a command that arrives after the worker stopped reading its queue used to be accepted
+    // (true) and silently never processed, leaving the rule "Disabled". It must be refused instead.
+    void commandsAfterTheServiceFinishedAreRefusedNotDropped() {
+        FwdRig rig(sftptest::passwordConfig(m_srv.port()), std::make_shared<st::security::InMemoryHostKeyStore>(), okInteraction("wrong"));
+        QVERIFY(rig.waitFor([&] { return rig.finished(); }, 60000));
+        QVERIFY(rig.service->addRule(localRule("too-late", m_echo.port())).has_value());
+        QVERIFY(!rig.service->startRule("rule-1"));
+        QVERIFY(!rig.service->stopRule("rule-1"));
     }
     void strictPolicyRejectsUnknownHostKeysAndSharesTheStore() {
         auto cfg = sftptest::passwordConfig(m_srv.port());

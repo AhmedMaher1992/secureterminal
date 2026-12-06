@@ -167,7 +167,7 @@ void ForwardingService::setState(ServiceState next) {
 bool ForwardingService::enqueue(Command command) {
     {
         std::lock_guard lock(m_mutex);
-        if (m_commands.size() >= m_limits.maxPendingCommands) {
+        if (m_commandsClosed || m_commands.size() >= m_limits.maxPendingCommands) {
             return false;
         }
         m_commands.push_back(std::move(command));
@@ -185,6 +185,9 @@ std::optional<std::string> ForwardingService::addRule(ForwardRule rule) {
     }
     {
         std::lock_guard lock(m_mutex);
+        if (m_commandsClosed) {
+            return "The forwarding connection is closed";
+        }
         if (m_snapshot.size() >= m_limits.maxRules) {
             return "Too many forwarding rules (maximum " + std::to_string(m_limits.maxRules) + ")";
         }
@@ -256,6 +259,7 @@ void ForwardingService::run(std::stop_token stop) {
             {
                 std::lock_guard lock(m_mutex);
                 pending.swap(m_commands);
+                m_commandsClosed = true;  // anything after this point is refused, never silently dropped
             }
             for (const Command& c : pending) {
                 if (c.kind == Command::Kind::Add) {
@@ -283,6 +287,28 @@ void ForwardingService::run(std::stop_token stop) {
             setState(ServiceState::Ready);
             workerLoop(connection, stop, error);
             failed = static_cast<bool>(error) && error.kind != SshErrorKind::Cancelled;
+            // Commands that arrived after the loop's last look: close the queue and report starts that will never run.
+            std::deque<Command> late;
+            {
+                std::lock_guard lock(m_mutex);
+                late.swap(m_commands);
+                m_commandsClosed = true;
+            }
+            SshError closedError = error;
+            if (!closedError) {
+                closedError.kind = SshErrorKind::Cancelled;
+                closedError.message = "The forwarding connection was closed";
+            }
+            for (const Command& c : late) {
+                if (c.kind != Command::Kind::Start && c.kind != Command::Kind::StartAll) continue;
+                for (auto& [id, rt] : m_runtime) {
+                    if ((c.kind == Command::Kind::StartAll || id == c.id) &&
+                        (rt->status.state == ForwardState::Disabled || rt->status.state == ForwardState::Stopped)) {
+                        setRuleState(*rt, ForwardState::Starting);
+                        setRuleState(*rt, ForwardState::Failed, closedError);
+                    }
+                }
+            }
         }
         setState(failed ? ServiceState::Failed : ServiceState::Closing);
         // Streams, channels and listeners must go before the session they belong to.

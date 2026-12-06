@@ -140,6 +140,37 @@ inline bool tcpPortAccepts(quint16 port, int timeoutMs = 400) {
     return std::holds_alternative<st::ssh::net::UniqueSocket>(st::ssh::net::connectTcp(o, never.get_token()));
 }
 
+// A process (and everything it spawns) that dies when this object or the test process goes away, even if the test
+// crashes: otherwise orphaned servers keep ctest's output pipe open and the run hangs until the CTest timeout.
+class KillOnCloseJob {
+public:
+    KillOnCloseJob() = default;
+    KillOnCloseJob(const KillOnCloseJob&) = delete;
+    KillOnCloseJob& operator=(const KillOnCloseJob&) = delete;
+    ~KillOnCloseJob() { reset(); }
+    void adopt(qint64 pid) {
+        reset();
+        m_job = CreateJobObjectW(nullptr, nullptr);
+        if (m_job == nullptr) return;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(m_job, JobObjectExtendedLimitInformation, &info, sizeof info);
+        if (HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
+            AssignProcessToJobObject(m_job, h);
+            CloseHandle(h);
+        }
+    }
+    void reset() {
+        if (m_job != nullptr) {
+            CloseHandle(m_job);
+            m_job = nullptr;
+        }
+    }
+
+private:
+    HANDLE m_job = nullptr;
+};
+
 // The scriptable Python server (tests/ssh/test_server.py).
 class PyServer {
 public:
@@ -152,6 +183,7 @@ public:
         m_process = std::make_unique<QProcess>();
         m_process->setProcessChannelMode(QProcess::MergedChannels);
         m_process->start(py, QStringList{"-u", testServerScript(), "--port", "0"} + extraArgs);
+        if (m_process->waitForStarted(10000)) m_job.adopt(m_process->processId());
         QElapsedTimer t;
         t.start();
         QByteArray buf;
@@ -178,12 +210,14 @@ public:
             m_process->waitForFinished(5000);
         }
         m_process.reset();
+        m_job.reset();
         m_port = 0;
     }
     [[nodiscard]] quint16 port() const { return m_port; }
 
 private:
     std::unique_ptr<QProcess> m_process;
+    KillOnCloseJob m_job;
     quint16 m_port = 0;
 };
 
