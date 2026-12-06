@@ -1,4 +1,7 @@
 #include <windows.h>
+#include <winternl.h>
+
+#include <optional>
 
 #include <QSignalSpy>
 #include <QtTest>
@@ -89,6 +92,48 @@ LocalShellConfig powerShellConfig() {
 
 constexpr int kWait = 30000;
 
+// RTL_USER_PROCESS_PARAMETERS.ConsoleFlags bit 0 (CONSOLE_IGNORE_CTRL_C): set by SetConsoleCtrlHandler(nullptr, TRUE)
+// or CREATE_NEW_PROCESS_GROUP and inherited by child processes. Offsets are the x64 layout (PEB+0x20, params+0x18).
+constexpr std::size_t kPebProcessParameters = 0x20;
+constexpr std::size_t kParamsConsoleFlags = 0x18;
+
+bool ownIgnoresCtrlC() {
+    auto* params = NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
+    return (*reinterpret_cast<const ULONG*>(reinterpret_cast<const BYTE*>(params) + kParamsConsoleFlags) & 1u) != 0;
+}
+
+// The same flag read from another process (nullopt when it cannot be read).
+std::optional<bool> processIgnoresCtrlC(quint32 pid) {
+    using QueryFn = LONG(NTAPI*)(HANDLE, PROCESSINFOCLASS, PVOID, ULONG, PULONG);
+    static const auto query = reinterpret_cast<QueryFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+    HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (h == nullptr || query == nullptr) return std::nullopt;
+    PROCESS_BASIC_INFORMATION pbi{};
+    std::optional<bool> result;
+    void* params = nullptr;
+    ULONG flags = 0;
+    if (query(h, ProcessBasicInformation, &pbi, sizeof pbi, nullptr) >= 0 &&
+        ReadProcessMemory(h, reinterpret_cast<BYTE*>(pbi.PebBaseAddress) + kPebProcessParameters, &params, sizeof params, nullptr) &&
+        ReadProcessMemory(h, reinterpret_cast<BYTE*>(params) + kParamsConsoleFlags, &flags, sizeof flags, nullptr)) {
+        result = (flags & 1u) != 0;
+    }
+    CloseHandle(h);
+    return result;
+}
+
+// Puts this process into the state it inherits when started from Git Bash/MSYS (which create native programs with
+// Ctrl+C ignored) and restores the original state afterwards.
+class InheritedCtrlCIgnore {
+public:
+    InheritedCtrlCIgnore() : m_was(ownIgnoresCtrlC()) { SetConsoleCtrlHandler(nullptr, TRUE); }
+    ~InheritedCtrlCIgnore() { SetConsoleCtrlHandler(nullptr, m_was ? TRUE : FALSE); }
+    InheritedCtrlCIgnore(const InheritedCtrlCIgnore&) = delete;
+    InheritedCtrlCIgnore& operator=(const InheritedCtrlCIgnore&) = delete;
+
+private:
+    bool m_was;
+};
+
 }  // namespace
 
 class TestLocalShell : public QObject {
@@ -155,6 +200,30 @@ private slots:
                 return n >= 2;
             }(),
             kWait);
+    }
+
+    // Regression (Phase 8b): a test binary or app started from Git Bash inherits "ignore Ctrl+C"; ConPTY children
+    // inherited it too, so Ctrl+C typed into the terminal never interrupted anything. The shell must start with
+    // default Ctrl+C handling regardless of the state this process inherited.
+    void ctrlCWorksWhenThisProcessIgnoresCtrlC() {
+        InheritedCtrlCIgnore inherited;
+        QVERIFY(ownIgnoresCtrlC());
+        Rig rig(cmdConfig());
+        QTRY_VERIFY_WITH_TIMEOUT(rig.ready(), kWait);
+        const auto shellIgnores = processIgnoresCtrlC(rig.transport.processId());
+        QVERIFY2(shellIgnores.has_value(), "could not read the shell's process parameters");
+        QVERIFY2(!*shellIgnores, "the shell inherited 'ignore Ctrl+C' from this process");
+
+        rig.type("ping 127.0.0.1 -t\r");
+        QTRY_VERIFY_WITH_TIMEOUT(contains(rig.term(), "Reply from"), kWait);
+        KeyEvent ctrlC;
+        ctrlC.key = Key::Character;
+        ctrlC.ch = U'c';
+        ctrlC.modifiers = mod::Ctrl;
+        rig.session.sendKey(ctrlC);
+        QTRY_VERIFY_WITH_TIMEOUT(contains(rig.term(), "Control-C") || contains(rig.term(), "Ping statistics"), 10000);
+        rig.type("echo still-alive\r");
+        QTRY_VERIFY_WITH_TIMEOUT(hasRow(rig.term(), "still-alive"), kWait);
     }
 
     void ctrlCInterruptsARunningCommandWithoutKillingTheShell() {

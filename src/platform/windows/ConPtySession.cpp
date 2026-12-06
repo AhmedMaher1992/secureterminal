@@ -273,6 +273,18 @@ std::optional<WinError> ConPtySession::Impl::setup() {
 
     std::wstring commandLine = options.commandLine;  // CreateProcessW may modify the buffer
     commandLine.push_back(L'\0');
+
+    // "Ignore Ctrl+C" (RTL_USER_PROCESS_PARAMETERS.ConsoleFlags, set by SetConsoleCtrlHandler(nullptr, TRUE) or by a
+    // parent that used CREATE_NEW_PROCESS_GROUP, as Git Bash/MSYS does for native programs) is inherited by every
+    // child process, including a shell on a pseudoconsole. The shell and everything it starts would then ignore the
+    // CTRL_C_EVENT ConPTY raises for 0x03, so Ctrl+C typed into the terminal interrupted nothing. Restore default
+    // Ctrl+C processing before creating the child. This changes the state of this process too, which is intended:
+    // the GUI has no console, and a console host (tests) gets the standard behaviour. Process-wide and idempotent, so
+    // concurrent session starts need no lock.
+    if (!::SetConsoleCtrlHandler(nullptr, FALSE)) {
+        ST_WARN("conpty", "{}", makeWinErrorFromLastError("SetConsoleCtrlHandler(nullptr, FALSE)").describe());
+    }
+
     PROCESS_INFORMATION pi{};
     // bInheritHandles = FALSE: the child inherits none of our handles. The
     // pseudoconsole reaches it through the attribute, not through inheritance.

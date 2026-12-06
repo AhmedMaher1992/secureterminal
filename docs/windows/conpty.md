@@ -37,6 +37,13 @@ Files: `src/platform/windows/` (`WinHandle`, `WinError`, `ConPtyApi`, `ConPtySes
 5. Environment: inherited block plus per-session overrides (sorted, case-insensitive, validated); the global
    environment is never modified. Working directory: home / configured / inherit; an invalid configured directory
    falls back with a warning shown to the user.
+6. `SetConsoleCtrlHandler(nullptr, FALSE)` immediately before `CreateProcessW` (Phase 8b). "Ignore Ctrl+C" lives in the
+   process parameters (`ConsoleFlags` bit 0) and every child inherits it. Git Bash/MSYS starts native programs with it
+   set (the same as `CREATE_NEW_PROCESS_GROUP`), so a test binary or `securet.exe` launched from Git Bash passed it to the
+   shell on the pseudoconsole and from there to `ping`, `python` etc.: the CTRL_C_EVENT ConPTY raises for 0x03 was
+   ignored. Measured: `ConsoleFlags=0x1` in processes started from this machine's Git Bash, and the cmd shell's own
+   flag (read from its PEB) was 1 before the fix and 0 after. The call also clears the flag for our own process; the GUI
+   has no console, and console hosts such as test binaries get Windows' default Ctrl+C behaviour.
 
 ## Threading model
 
@@ -89,7 +96,10 @@ Minimum Windows 10 1809 (ConPTY), detected at runtime. Tested on Windows 11 buil
   (reproduced without our code). Tests allow that baseline.
 * **Startup latency**: about 1.3 s for `CreatePseudoConsole` and 1.5 s for `CreateProcess` here (conhost). It runs on
   the I/O thread, so the UI never blocks.
-* **Ctrl+C** (byte 0x03) becomes a console CTRL_C_EVENT and interrupts `ping -t` without killing the shell.
+* **Ctrl+C** (byte 0x03) becomes a console CTRL_C_EVENT and interrupts `ping -t` without killing the shell, also when
+  this process itself was started with Ctrl+C ignored (see step 6; regression test
+  `test_localshell ctrlCWorksWhenThisProcessIgnoresCtrlC`, which sets the inherited state with
+  `SetConsoleCtrlHandler(nullptr, TRUE)` and checks the shell's `ConsoleFlags` and the interrupt).
   **Ctrl+Break** is not supported (needs win32-input-mode).
 * MSYS programs (Git's vim) need `TERM` set; it is not set globally.
 * pwsh is not installed on the dev machine, so its test is skipped.
