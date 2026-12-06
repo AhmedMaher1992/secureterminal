@@ -3,17 +3,31 @@
   "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
   "configurePresets": [
     {
-      "name": "default",
-      "displayName": "Ninja Multi-Config (Debug + Release)",
+      "name": "base",
+      "hidden": true,
       "generator": "Ninja Multi-Config",
-      "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_PREFIX_PATH": "$env{QT_ROOT};$env{LIBSSH_ROOT}"
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT};$env{LIBSSH_ROOT}",
+        "CMAKE_TRY_COMPILE_CONFIGURATION": "Release",
+        "CMAKE_MSVC_DEBUG_INFORMATION_FORMAT": "Embedded"
       }
     },
     {
+      "name": "default",
+      "inherits": "base",
+      "displayName": "Ninja Multi-Config (Debug + Release)",
+      "binaryDir": "${sourceDir}/build"
+    },
+    {
+      "name": "werror",
+      "inherits": "base",
+      "displayName": "Warnings as errors (Debug + Release)",
+      "binaryDir": "${sourceDir}/build-werror",
+      "cacheVariables": { "ST_WARNINGS_AS_ERRORS": "ON" }
+    },
+    {
       "name": "asan",
-      "inherits": "default",
+      "inherits": "base",
       "displayName": "AddressSanitizer",
       "binaryDir": "${sourceDir}/build-asan",
       "cacheVariables": { "ST_ENABLE_ASAN": "ON" }
@@ -21,7 +35,10 @@
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "default", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "default", "configuration": "Release" }
+    { "name": "release", "configurePreset": "default", "configuration": "Release" },
+    { "name": "werror", "configurePreset": "werror", "configuration": "Debug" },
+    { "name": "werror-release", "configurePreset": "werror", "configuration": "Release" },
+    { "name": "asan", "configurePreset": "asan", "configuration": "Debug" }
   ],
   "testPresets": [
     {
@@ -34,6 +51,12 @@
       "name": "release",
       "configurePreset": "default",
       "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "configuration": "Debug",
       "output": { "outputOnFailure": true }
     }
   ]

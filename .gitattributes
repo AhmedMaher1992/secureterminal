@@ -2,3 +2,6 @@
 *.bat text eol=crlf
 *.png binary
 *.bin binary
+*.sh text eol=lf
+tests/ssh/docker/sshd_config text eol=lf
+tests/ssh/docker/Dockerfile text eol=lf
