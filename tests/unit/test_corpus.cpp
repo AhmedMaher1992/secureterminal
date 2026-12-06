@@ -232,7 +232,7 @@ private slots:
         QVERIFY(binFile.open(QIODevice::ReadOnly));
         QVERIFY(screenFile.open(QIODevice::ReadOnly));
         const QByteArray bytes = binFile.readAll();
-        const QList<QByteArray> lines = screenFile.readAll().split('\n');
+        const QList<QByteArray> lines = screenFile.readAll().replace("\r\n", "\n").split('\n');  // tolerate CRLF checkouts
         QVERIFY(lines.size() > 5);
         QCOMPARE(lines[0], QByteArray("securet-screen 1"));
         const QList<QByteArray> size = lines[1].mid(5).split('x');

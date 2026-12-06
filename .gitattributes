@@ -5,3 +5,4 @@
 *.sh text eol=lf
 tests/ssh/docker/sshd_config text eol=lf
 tests/ssh/docker/Dockerfile text eol=lf
+tests/corpus/** -text
