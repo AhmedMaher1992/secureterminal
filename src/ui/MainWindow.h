@@ -1,0 +1,148 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QMainWindow>
+#include <QPointer>
+#include <QTimer>
+#include <functional>
+#include <memory>
+#include <unordered_map>
+#include <array>
+#include <vector>
+
+#include "shell/ShellDiscovery.h"
+#include "ssh/SshConfig.h"
+#include "ui/ShortcutRegistry.h"
+#include "ui/WorkspaceController.h"
+#include "workspace/WorkspaceModel.h"
+
+namespace st::app {
+class Settings;
+}
+namespace st::terminal {
+class TerminalSession;
+}
+namespace st::sessions {
+class SessionManager;
+}
+class QAction;
+class QActionGroup;
+class QDockWidget;
+class QLabel;
+class QMenu;
+class QTabWidget;
+
+namespace st::ui {
+
+class SessionBrowser;
+class SftpBrowser;
+class SftpController;
+class ForwardingController;
+class ForwardingView;
+class TerminalView;
+class WorkspaceView;
+
+/// The application window: builds the UI, connects actions (see ShortcutRegistry) to the WorkspaceController and shows
+/// state. It owns no terminals and no workspace structure; the controller owns those and the WorkspaceView renders them.
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(app::Settings& settings, QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+    [[nodiscard]] const std::vector<st::shell::ShellInfo>& shells() const noexcept { return m_shells; }
+    [[nodiscard]] int tabCount() const;
+    [[nodiscard]] st::terminal::TerminalSession* currentSession() const;
+    [[nodiscard]] TerminalView* currentView() const;
+    [[nodiscard]] WorkspaceController& controller() noexcept { return *m_controller; }
+    [[nodiscard]] WorkspaceView* workspaceView() const noexcept { return m_view; }
+    #ifdef ST_HAVE_SSH
+    [[nodiscard]] SftpController& sftp() noexcept { return *m_sftp; }
+    [[nodiscard]] QTabWidget* sftpTabs() const noexcept { return m_sftpTabs; }
+    [[nodiscard]] QDockWidget* sftpDock() const noexcept { return m_sftpDock; }
+    [[nodiscard]] ForwardingController& forwarding() noexcept { return *m_forwarding; }
+    [[nodiscard]] QTabWidget* forwardingTabs() const noexcept { return m_fwdTabs; }
+    [[nodiscard]] QDockWidget* forwardingDock() const noexcept { return m_fwdDock; }
+#endif
+    [[nodiscard]] QAction* action(ActionId id) const;
+
+    // Convenience launchers (each is one controller call; placement is a new tab).
+    // spec is "cmd", "powershell", "pwsh" or a path; empty opens the configured default shell.
+    bool openLocalShell(const QString& spec, const QString& workingDirectory = {});
+    void openLoopbackDemo();
+    bool openSsh(const st::ssh::SshSessionConfig& config);
+    bool openSavedSession(const QString& sessionId, Placement placement = Placement::NewTab);
+    // SFTP browser for the active SSH pane (saved or Quick Connect); a separate SSH connection, independent of the terminal.
+    bool openSftpForActivePane();
+    // Quick Connect dialog, optionally pre-filled from an ssh:// URI or user@host text.
+    void quickConnect(const QString& prefill = {});
+
+    void setDataDirectory(const QString& dir);
+    // The manager is not owned and must outlive the window. nullptr leaves the application without persistence.
+    void setSessionManager(st::sessions::SessionManager* manager);
+    // Brings back the saved workspace (honours the startup setting); asks what to do about deleted saved sessions.
+    RestoreReport restoreWorkspace();
+
+    void runDemo(const QString& name);
+    void sendText(const QString& script);
+    void startLargeOutput(int lines);
+    void setStressEnabled(bool enabled);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
+private:
+    void buildActions();
+    void buildMenus();
+    void connectController();
+    void updateActions();
+    void updateStatus();
+    void updateWindowTitle();
+    void showTabMenu(st::workspace::TabId tab, const QPoint& globalPos);
+    void promptRename(st::workspace::TabId tab);
+    void openCommandPalette();
+    void startLogging(st::terminal::TerminalSession* session = nullptr);
+    void toggleLoggingPause(st::terminal::TerminalSession* session = nullptr);
+    void stopLogging(st::terminal::TerminalSession* session = nullptr);
+    void connectTerminalLoggingActions(st::workspace::TabId tab);
+    void setBroadcastModeFromUi(st::ui::BroadcastMode mode);
+    void chooseBroadcastPanes();
+    void produceLargeOutput();
+    void produceStressFrame();
+    QAction* addAction(ActionId id, std::function<void()> handler);
+
+    app::Settings& m_settings;
+    std::vector<st::shell::ShellInfo> m_shells;
+    WorkspaceController* m_controller = nullptr;
+    WorkspaceView* m_view = nullptr;
+    QLabel* m_status = nullptr;
+    QMenu* m_newShellMenu = nullptr;
+    st::sessions::SessionManager* m_manager = nullptr;
+    SessionBrowser* m_browser = nullptr;
+    QDockWidget* m_browserDock = nullptr;
+#ifdef ST_HAVE_SSH
+    SftpController* m_sftp = nullptr;
+    ForwardingController* m_forwarding = nullptr;
+    QDockWidget* m_fwdDock = nullptr;
+    QTabWidget* m_fwdTabs = nullptr;
+    QDockWidget* m_sftpDock = nullptr;
+    QTabWidget* m_sftpTabs = nullptr;
+#endif
+    std::unordered_map<int, QAction*> m_actions;
+    QActionGroup* m_broadcastGroup = nullptr;
+    std::array<QAction*, 4> m_broadcastActions{};
+    bool m_broadcastConfirmationShown = false;
+
+    QTimer m_statusTimer;
+    QTimer m_largeTimer;
+    QTimer m_stressTimer;
+    QPointer<st::terminal::TerminalSession> m_largeTarget;
+    int m_largeTotal = 0;
+    int m_largeDone = 0;
+    int m_stressFrame = 0;
+    qint64 m_lastPainted = 0;
+    QElapsedTimer m_fpsTimer;
+    double m_fps = 0;
+};
+
+}  // namespace st::ui

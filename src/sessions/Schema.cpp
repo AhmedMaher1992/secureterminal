@@ -1,0 +1,214 @@
+#include "sessions/Schema.h"
+
+#include <chrono>
+
+#include "sessions/Model.h"
+
+namespace st::sessions {
+
+namespace {
+
+// Version 1: the complete initial schema.
+//
+// Design notes (see docs/storage/schema.md):
+//  * Identity is a UUID text key. SQLite row ids are never used as application identity.
+//  * Foreign keys are enforced. Deleting a folder that still has contents is RESTRICTed so the application
+//    layer must decide explicitly (move or delete contents); deleting a profile or credential reference only
+//    detaches sessions (SET NULL); a session owns its protocol rows (CASCADE).
+//  * Names are unique per parent, case-insensitively (NOCASE folds ASCII only). The root is NULL, which a plain
+//    UNIQUE constraint would treat as distinct, hence the COALESCE() expression indexes.
+//  * Each protocol keeps its settings in its own 1:1 table so future features (forwarding rules, jump hosts, SFTP
+//    options, reconnect policy) add tables by migration instead of widening a blob.
+//  * No secret is stored. `credentials` only records that a secret with this opaque reference exists in the
+//    operating system's credential store, and what role it plays.
+void applyV1(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE folders (
+    id          TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    parent_id   TEXT REFERENCES folders(id) ON DELETE RESTRICT,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    modified_at INTEGER NOT NULL,
+    CHECK (parent_id IS NULL OR parent_id <> id)
+) WITHOUT ROWID;
+CREATE INDEX idx_folders_parent ON folders(parent_id);
+CREATE UNIQUE INDEX uq_folders_parent_name ON folders(COALESCE(parent_id, ''), name COLLATE NOCASE);
+
+CREATE TRIGGER trg_folders_no_cycle BEFORE UPDATE OF parent_id ON folders
+WHEN NEW.parent_id IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'folder cycle')
+    WHERE EXISTS (
+        WITH RECURSIVE ancestors(id) AS (
+            SELECT NEW.parent_id
+            UNION ALL
+            SELECT f.parent_id FROM folders f JOIN ancestors a ON f.id = a.id WHERE f.parent_id IS NOT NULL
+        )
+        SELECT 1 FROM ancestors WHERE id = NEW.id
+    );
+END;
+
+CREATE TABLE terminal_profiles (
+    id               TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name             TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    font_family      TEXT NOT NULL DEFAULT '',
+    font_point_size  REAL NOT NULL DEFAULT 11.0 CHECK (font_point_size BETWEEN 4.0 AND 96.0),
+    scrollback_lines INTEGER NOT NULL DEFAULT 100000 CHECK (scrollback_lines BETWEEN 0 AND 10000000),
+    copy_on_select   INTEGER NOT NULL DEFAULT 0 CHECK (copy_on_select IN (0, 1)),
+    color_scheme     TEXT NOT NULL DEFAULT 'dark' CHECK (color_scheme IN ('dark', 'light')),
+    created_at       INTEGER NOT NULL,
+    modified_at      INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX uq_profiles_name ON terminal_profiles(name COLLATE NOCASE);
+
+CREATE TABLE credentials (
+    ref        TEXT PRIMARY KEY NOT NULL CHECK (length(ref) = 36),
+    kind       TEXT NOT NULL CHECK (kind IN ('password', 'passphrase')),
+    created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE sessions (
+    id             TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name           TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    folder_id      TEXT REFERENCES folders(id) ON DELETE RESTRICT,
+    protocol       TEXT NOT NULL CHECK (protocol IN ('local', 'ssh')),
+    description    TEXT NOT NULL DEFAULT '',
+    profile_id     TEXT REFERENCES terminal_profiles(id) ON DELETE SET NULL,
+    enabled        INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    credential_ref TEXT REFERENCES credentials(ref) ON DELETE SET NULL,
+    created_at     INTEGER NOT NULL,
+    modified_at    INTEGER NOT NULL,
+    last_used_at   INTEGER
+) WITHOUT ROWID;
+CREATE INDEX idx_sessions_folder ON sessions(folder_id);
+CREATE INDEX idx_sessions_modified ON sessions(modified_at);
+CREATE INDEX idx_sessions_last_used ON sessions(last_used_at);
+CREATE INDEX idx_sessions_credential ON sessions(credential_ref);
+CREATE INDEX idx_sessions_profile ON sessions(profile_id);
+CREATE UNIQUE INDEX uq_sessions_folder_name ON sessions(COALESCE(folder_id, ''), name COLLATE NOCASE);
+
+CREATE TABLE ssh_settings (
+    session_id           TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    host                 TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 253),
+    port                 INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    username             TEXT NOT NULL CHECK (length(username) BETWEEN 1 AND 255),
+    auth_method          TEXT NOT NULL CHECK (auth_method IN ('automatic', 'password', 'publickey', 'keyboard-interactive', 'agent')),
+    private_key_path     TEXT NOT NULL DEFAULT '',
+    host_key_policy      TEXT NOT NULL CHECK (host_key_policy IN ('ask', 'accept-new', 'strict')),
+    terminal_type        TEXT NOT NULL CHECK (length(terminal_type) BETWEEN 1 AND 64),
+    connect_timeout_s    INTEGER NOT NULL CHECK (connect_timeout_s BETWEEN 1 AND 600),
+    keepalive_enabled    INTEGER NOT NULL CHECK (keepalive_enabled IN (0, 1)),
+    keepalive_interval_s INTEGER NOT NULL CHECK (keepalive_interval_s BETWEEN 1 AND 86400),
+    keepalive_count_max  INTEGER NOT NULL CHECK (keepalive_count_max BETWEEN 1 AND 100)
+) WITHOUT ROWID;
+
+CREATE TABLE local_settings (
+    session_id        TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    shell_kind        TEXT NOT NULL CHECK (shell_kind IN ('default', 'cmd', 'powershell', 'pwsh', 'custom')),
+    executable        TEXT NOT NULL DEFAULT '',
+    working_dir_mode  TEXT NOT NULL CHECK (working_dir_mode IN ('home', 'configured', 'inherit')),
+    working_directory TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;
+
+CREATE TABLE session_environment (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    position   INTEGER NOT NULL,
+    name       TEXT NOT NULL CHECK (length(name) > 0),
+    value      TEXT,
+    PRIMARY KEY (session_id, position)
+) WITHOUT ROWID;
+
+CREATE TABLE application_settings (
+    key         TEXT PRIMARY KEY NOT NULL,
+    value       TEXT NOT NULL,
+    modified_at INTEGER NOT NULL
+) WITHOUT ROWID;
+)sql");
+
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    storage::Statement profile = db.prepare(
+        "INSERT INTO terminal_profiles(id, name, created_at, modified_at) VALUES (?1, 'Default', ?2, ?2)");
+    profile.bind(1, kDefaultProfileId).bind(2, static_cast<std::int64_t>(now));
+    profile.run();
+    storage::Statement setting = db.prepare("INSERT INTO application_settings(key, value, modified_at) VALUES ('default_profile_id', ?1, ?2)");
+    setting.bind(1, kDefaultProfileId).bind(2, static_cast<std::int64_t>(now));
+    setting.run();
+}
+
+// Version 2: the workspace layout snapshot (Phase 5). One row, opaque versioned JSON owned by the workspace
+// layer; it holds saved-session ids and layout only, never secrets, scrollback or live state.
+void applyV2(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE workspace_state (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    json     TEXT NOT NULL,
+    saved_at INTEGER NOT NULL
+);
+)sql");
+}
+
+// Version 3: where the SFTP browser starts for an SSH session (an absolute remote path; empty = the login directory).
+void applyV3(storage::Database& db) {
+    db.exec("ALTER TABLE ssh_settings ADD COLUMN sftp_start_path TEXT NOT NULL DEFAULT '' CHECK (length(sftp_start_path) <= 4096)");
+}
+
+// Version 4: port forwarding rules and jump-host chains (Phase 7). Configuration only: no sockets, channels, runtime state,
+// passwords or key material. Credentials stay opaque references into the credential store.
+void applyV4(storage::Database& db) {
+    db.exec(R"sql(
+ALTER TABLE ssh_settings ADD COLUMN forwarding_autostart INTEGER NOT NULL DEFAULT 0 CHECK (forwarding_autostart IN (0, 1));
+
+CREATE TABLE forwarding_rules (
+    id                 TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    session_id         TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    name               TEXT NOT NULL DEFAULT '' CHECK (length(name) <= 200),
+    kind               TEXT NOT NULL CHECK (kind IN ('local', 'remote', 'dynamic')),
+    bind_address       TEXT NOT NULL DEFAULT '127.0.0.1' CHECK (length(bind_address) <= 64),
+    bind_port          INTEGER NOT NULL CHECK (bind_port BETWEEN 0 AND 65535),
+    dest_host          TEXT NOT NULL DEFAULT '' CHECK (length(dest_host) <= 253),
+    dest_port          INTEGER NOT NULL DEFAULT 0 CHECK (dest_port BETWEEN 0 AND 65535),
+    enabled            INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    allow_external_bind INTEGER NOT NULL DEFAULT 0 CHECK (allow_external_bind IN (0, 1)),
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    modified_at        INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX idx_forwarding_session ON forwarding_rules(session_id, sort_order);
+
+CREATE TABLE jump_hops (
+    session_id       TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    position         INTEGER NOT NULL CHECK (position BETWEEN 0 AND 7),
+    host             TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 253),
+    port             INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    username         TEXT NOT NULL DEFAULT '' CHECK (length(username) <= 255),
+    auth_methods     TEXT NOT NULL DEFAULT '' CHECK (length(auth_methods) <= 4096),
+    saved_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    credential_ref   TEXT REFERENCES credentials(ref) ON DELETE SET NULL,
+    PRIMARY KEY (session_id, position)
+) WITHOUT ROWID;
+CREATE INDEX idx_jump_hops_saved ON jump_hops(saved_session_id);
+)sql");
+}
+
+// Version 5: persisted favorite flag. Recent sessions continue to derive from last_used_at.
+void applyV5(storage::Database& db) {
+    db.exec("ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))");
+    db.exec("CREATE INDEX idx_sessions_favorite ON sessions(favorite, last_used_at)");
+}
+
+}  // namespace
+
+const std::vector<storage::Migration>& sessionMigrations() {
+    static const std::vector<storage::Migration> migrations = {
+        {1, "initial schema: folders, sessions, profiles, credentials, settings", applyV1},
+        {2, "workspace layout snapshot", applyV2},
+        {3, "SFTP start directory per SSH session", applyV3},
+        {4, "port forwarding rules and jump-host chains", applyV4},
+        {5, "session favorites", applyV5},
+    };
+    return migrations;
+}
+
+}  // namespace st::sessions

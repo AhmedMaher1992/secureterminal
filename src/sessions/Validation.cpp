@@ -1,0 +1,221 @@
+#include "sessions/Validation.h"
+
+#include <algorithm>
+#include <cctype>
+#include <set>
+
+#include "ssh/SshConfig.h"
+
+namespace st::sessions {
+
+namespace {
+
+bool hasControl(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
+
+void error(std::vector<Issue>& out, std::string field, std::string message) {
+    out.push_back({Issue::Severity::Error, std::move(field), std::move(message)});
+}
+
+void warning(std::vector<Issue>& out, std::string field, std::string message) {
+    out.push_back({Issue::Severity::Warning, std::move(field), std::move(message)});
+}
+
+void checkName(std::vector<Issue>& out, const std::string& field, const std::string& raw, const char* what) {
+    const std::string name = trimmed(raw);
+    if (name.empty()) {
+        error(out, field, std::string(what) + " name is required");
+    } else if (name.size() > 255) {
+        error(out, field, std::string(what) + " name is too long (255 bytes at most)");
+    } else if (hasControl(name)) {
+        error(out, field, std::string(what) + " name contains control characters");
+    }
+}
+
+}  // namespace
+
+std::string trimmed(const std::string& text) {
+    std::size_t b = 0;
+    std::size_t e = text.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(text[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(text[e - 1]))) --e;
+    return text.substr(b, e - b);
+}
+
+bool hasErrors(const std::vector<Issue>& issues) noexcept {
+    return std::any_of(issues.begin(), issues.end(), [](const Issue& i) { return i.severity == Issue::Severity::Error; });
+}
+
+std::string summarize(const std::vector<Issue>& issues) {
+    std::string out;
+    for (const auto& i : issues) {
+        out += (i.severity == Issue::Severity::Error ? "" : "(warning) ") + i.message + "\n";
+    }
+    if (!out.empty()) {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::vector<Issue> validateFolderName(const std::string& name) {
+    std::vector<Issue> out;
+    checkName(out, "name", name, "Folder");
+    return out;
+}
+
+std::vector<Issue> validateSessionName(const std::string& name) {
+    std::vector<Issue> out;
+    checkName(out, "name", name, "Session");
+    return out;
+}
+
+std::vector<Issue> validate(const TerminalProfile& p) {
+    std::vector<Issue> out;
+    checkName(out, "name", p.name, "Profile");
+    if (hasControl(p.fontFamily) || p.fontFamily.size() > 128) {
+        error(out, "fontFamily", "Invalid font family");
+    }
+    if (!(p.fontPointSize >= 4.0 && p.fontPointSize <= 96.0)) {
+        error(out, "fontPointSize", "Font size must be between 4 and 96 points");
+    }
+    if (p.scrollbackLines < 0 || p.scrollbackLines > 10'000'000) {
+        error(out, "scrollbackLines", "Scrollback must be between 0 and 10,000,000 lines");
+    }
+    return out;
+}
+
+std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx) {
+    std::vector<Issue> out;
+    checkName(out, "name", s.name, "Session");
+    if (s.description.size() > 4096) {
+        error(out, "description", "The description is too long (4096 bytes at most)");
+    }
+    if (s.folderId && !isValidId(*s.folderId)) {
+        error(out, "folderId", "Invalid folder reference");
+    }
+    if (s.profileId && !isValidId(*s.profileId)) {
+        error(out, "profileId", "Invalid terminal profile reference");
+    }
+
+    if (s.protocol == Protocol::Ssh) {
+        const SshSettings& c = s.ssh;
+        if (trimmed(c.host).empty()) {
+            error(out, "ssh.host", "Host is required");
+        } else if (!st::ssh::isValidHostName(c.host)) {
+            error(out, "ssh.host", "Invalid host name or address");
+        }
+        if (c.port < 1 || c.port > 65535) {
+            error(out, "ssh.port", "Port must be between 1 and 65535");
+        }
+        if (trimmed(c.username).empty()) {
+            error(out, "ssh.username", "User name is required");
+        } else if (!st::ssh::isValidUserName(c.username)) {
+            error(out, "ssh.username", "Invalid user name");
+        }
+        if (!st::ssh::isValidTerminalType(c.terminalType)) {
+            error(out, "ssh.terminalType", "Invalid terminal type");
+        }
+        if (c.connectTimeoutSeconds < 1 || c.connectTimeoutSeconds > 600) {
+            error(out, "ssh.connectTimeout", "Connection timeout must be between 1 and 600 seconds");
+        }
+        if (c.keepaliveIntervalSeconds < 1 || c.keepaliveIntervalSeconds > 86400) {
+            error(out, "ssh.keepaliveInterval", "Keepalive interval must be between 1 and 86400 seconds");
+        }
+        if (c.keepaliveCountMax < 1 || c.keepaliveCountMax > 100) {
+            error(out, "ssh.keepaliveCount", "Keepalive count must be between 1 and 100");
+        }
+        if (!c.sftpStartPath.empty() && (c.sftpStartPath.front() != '/' || c.sftpStartPath.size() > 4096 || hasControl(c.sftpStartPath))) {
+            error(out, "ssh.sftpStartPath", "The SFTP start directory must be an absolute path (starting with /) or empty");
+        }
+        if (c.forwards.size() > 64) {
+            error(out, "ssh.forwards", "A session can have at most 64 forwarding rules");
+        }
+        for (std::size_t i = 0; i < c.forwards.size(); ++i) {
+            if (const auto problem = st::forwarding::validate(c.forwards[i])) {
+                error(out, "ssh.forwards[" + std::to_string(i) + "]", *problem);
+            }
+        }
+        if (c.jumpChain.size() > st::ssh::kMaxJumpHops) {
+            error(out, "ssh.jumpChain", "Too many jump hosts");
+        }
+        for (std::size_t i = 0; i < c.jumpChain.size(); ++i) {
+            const auto& hop = c.jumpChain[i];
+            if (!st::ssh::isValidHostName(hop.host) || hop.port == 0) {
+                error(out, "ssh.jumpChain[" + std::to_string(i) + "]", "Invalid jump host address");
+            } else if (!st::ssh::isValidUserName(hop.username)) {
+                error(out, "ssh.jumpChain[" + std::to_string(i) + "]", "Every jump host needs a user name");
+            }
+        }
+        if (c.auth == SshAuthMethod::PublicKey) {
+            if (trimmed(c.privateKeyPath).empty()) {
+                error(out, "ssh.privateKeyPath", "A private key file is required for public key authentication");
+            } else if (hasControl(c.privateKeyPath) || c.privateKeyPath.size() > 1024) {
+                error(out, "ssh.privateKeyPath", "Invalid private key path");
+            } else if (ctx.fileExists && !ctx.fileExists(c.privateKeyPath)) {
+                warning(out, "ssh.privateKeyPath", "The private key file does not exist (yet): " + c.privateKeyPath);
+            }
+        } else if (!c.privateKeyPath.empty() && hasControl(c.privateKeyPath)) {
+            error(out, "ssh.privateKeyPath", "Invalid private key path");
+        }
+    } else {
+        const LocalSettings& l = s.local;
+        if (l.shell == LocalShellKind::Custom) {
+            if (trimmed(l.executable).empty()) {
+                error(out, "local.executable", "An executable is required for a custom shell");
+            } else if (hasControl(l.executable) || l.executable.find('"') != std::string::npos || l.executable.size() > 1024) {
+                error(out, "local.executable", "Invalid executable path (quotes and control characters are not allowed)");
+            }
+        }
+        if (l.workingDirMode == WorkingDirMode::Configured) {
+            if (trimmed(l.workingDirectory).empty()) {
+                error(out, "local.workingDirectory", "A working directory is required when 'configured directory' is selected");
+            } else if (hasControl(l.workingDirectory) || l.workingDirectory.size() > 1024) {
+                error(out, "local.workingDirectory", "Invalid working directory");
+            } else if (ctx.directoryExists && !ctx.directoryExists(l.workingDirectory)) {
+                warning(out, "local.workingDirectory", "The working directory does not exist: " + l.workingDirectory);
+            }
+        }
+        std::set<std::string> seen;
+        for (std::size_t i = 0; i < l.environment.size(); ++i) {
+            const auto& e = l.environment[i];
+            const std::string field = "local.environment[" + std::to_string(i) + "]";
+            if (e.name.empty() || e.name.size() > 255 || e.name.find('=') != std::string::npos || hasControl(e.name)) {
+                error(out, field, "Invalid environment variable name: '" + e.name + "'");
+            }
+            if (e.value && (e.value->find('\0') != std::string::npos || e.value->size() > 32767)) {
+                error(out, field, "Invalid value for environment variable '" + e.name + "'");
+            }
+            std::string lower = e.name;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!seen.insert(lower).second) {
+                error(out, field, "Environment variable '" + e.name + "' is defined twice");
+            }
+        }
+    }
+    return out;
+}
+
+bool wouldCreateCycle(const std::vector<Folder>& folders, const Id& folder, const std::optional<Id>& newParent) {
+    if (!newParent) {
+        return false;
+    }
+    if (*newParent == folder) {
+        return true;
+    }
+    // Walk up from the new parent; meeting `folder` means the new parent is inside its subtree.
+    Id current = *newParent;
+    for (std::size_t guard = 0; guard <= folders.size(); ++guard) {
+        const auto it = std::find_if(folders.begin(), folders.end(), [&](const Folder& f) { return f.id == current; });
+        if (it == folders.end() || !it->parentId) {
+            return false;
+        }
+        if (*it->parentId == folder) {
+            return true;
+        }
+        current = *it->parentId;
+    }
+    return true;  // a loop already exists in the data: refuse to extend it
+}
+
+}  // namespace st::sessions

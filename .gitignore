@@ -1,0 +1,18 @@
+build/
+build-*/
+out/
+.vs/
+.vscode/
+CMakeUserPresets.json
+CMakeLists.txt.user
+*.user
+*.log
+Testing/
+__pycache__/
+*.pyc
+*.pdb
+*.ilk
+*.obj
+.claude/settings.local.json
+# Generated SSH test keys and captured session data never belong in git
+tests/ssh/docker/keys/

@@ -1,0 +1,35 @@
+# Schema and migrations
+
+Authoritative DDL: `src/sessions/Schema.cpp` (migration 1). Identity is a UUID v4 string (`id`); SQLite rowids are
+never exposed.
+
+| Table | Purpose / key constraints |
+|---|---|
+| `schema_version` | applied migrations (version, name, applied_at) |
+| `folders` | `parent_id` FK (RESTRICT), unique name per parent (NOCASE, root = `COALESCE(parent,'')`), cycle-prevention trigger |
+| `terminal_profiles` | font family/size, scrollback, copy-on-select, colour scheme (only what the engine/view supports); seeded "Default" |
+| `credentials` | `ref` (opaque UUID), `kind` (password / passphrase), created_at - **no secret** |
+| `sessions` | common fields; `folder_id` SET NULL, `profile_id` RESTRICT, `credential_ref` FK; unique name per folder |
+| `ssh_settings` | 1:1 with `sessions` (CASCADE): host, port, user, auth, key path, host-key policy, TERM, timeout, keepalive; v3 adds `sftp_start_path`, v4 adds `forwarding_autostart` |
+| `local_settings` | 1:1 with `sessions` (CASCADE): shell kind, executable, working directory mode/path |
+| `session_environment` | environment overrides of a local session (CASCADE) |
+| `application_settings` | key/value global settings (default profile, default local shell, startup behaviour) |
+| `forwarding_rules` (v4) | Saved local, remote and dynamic rule configuration; runtime state and secrets are excluded |
+| `jump_hops` (v4) | Ordered per-session ProxyJump chain; hop credentials remain references into the credential store |
+
+Indexes: `folders(parent_id)`, `sessions(folder_id)`, `sessions(modified_at)`, `sessions(last_used_at)`,
+`sessions(credential_ref)`, `sessions(profile_id)`, plus unique name indexes for folders, sessions and profiles. `loadAll` is four batched queries, never one per node.
+
+Future features get their own tables in later migrations, referencing `sessions(id)`. No JSON blob and no placeholder columns exist for them.
+
+## Migration mechanism (`src/storage/Migrations.*`)
+
+* `Migration{version, name, apply}`: a list with consecutive versions starting at 1.
+* Every step runs in its own transaction together with its `schema_version` row; a failure rolls that step back.
+* `application_id` is `0x53545452`; a non-empty database without it, with a newer version than the code knows, or
+  with a gap in `schema_version` is **refused** (`IncompatibleSchema`), never altered.
+* Before upgrading a non-empty database a consistent backup `<db>.bak-v<N>-<stamp>` is written (last 3 kept).
+* Tests: `test_migrations` (fresh create, step-by-step upgrade, failure rollback, newer/foreign/gapped refusal,
+  backups and pruning) and `test_storage`.
+
+Adding a migration: append a `Migration` with the next version; never edit an applied one.

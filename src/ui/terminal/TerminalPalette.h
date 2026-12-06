@@ -1,0 +1,30 @@
+#pragma once
+
+#include <QColor>
+#include <array>
+
+#include "terminal/core/Cell.h"
+
+namespace st::ui {
+
+// Colors used to draw a terminal: the 256-entry indexed palette plus the
+// default foreground/background and cursor/selection colors. Colors are plain
+// QRgb values (no QColor objects per cell).
+struct TerminalPalette {
+    QRgb foreground = 0xFFCCCCCC;
+    QRgb background = 0xFF1E1E1E;
+    QRgb cursor = 0xFFAEAFAD;
+    QRgb selectionBackground = 0xFF264F78;
+    QRgb searchBackground = 0xFF665B20;
+    std::array<QRgb, 256> indexed{};
+
+    [[nodiscard]] static TerminalPalette dark();
+    [[nodiscard]] static TerminalPalette light();
+
+    [[nodiscard]] QRgb resolve(st::term::Color color, bool asForeground) const noexcept;
+};
+
+// Linear blend of two colors; t = 0 gives `a`, t = 1 gives `b`.
+[[nodiscard]] QRgb blend(QRgb a, QRgb b, int percentOfB) noexcept;
+
+}  // namespace st::ui

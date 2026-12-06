@@ -1,0 +1,61 @@
+# Threading and ownership rules
+
+1. **GUI thread** owns all widgets, `app::Settings`, every `st::terminal::TerminalSession`, and therefore
+   every `st::term::Terminal` (parser, screen, scrollback, selection). The engine is single-threaded and has no
+   locks: it must only be touched from the thread that owns its session. The GUI thread never performs
+   blocking network, disk, or database I/O.
+2. **No thread per terminal.** I/O is event-driven: sockets/ConPTY pipes use Qt event loops
+   (`QSocketNotifier`, `QWinEventNotifier`, overlapped I/O).
+3. **SSH worker threads** (SSH phase): a small fixed pool of worker threads, each running a Qt event loop and
+   multiplexing many non-blocking libssh2 sessions. A session lives on exactly one worker for its lifetime.
+   libssh2 sessions are not thread-safe, so they are only touched from their owning worker.
+4. **Cross-thread communication** is by queued signals/slots or posted events carrying value types
+   (`QByteArray`, `TerminalSize`). Transports on worker threads reach the GUI thread through
+   `TerminalSession::enqueue` (a queued call) and receive input through `outputReady` / `resized`.
+   Shared mutable state between threads is avoided; where unavoidable it is documented at the declaration and
+   protected by a mutex.
+5. **Output slicing (implemented)**: `TerminalSession::enqueue` appends to a queue and schedules a queued call
+   to `processQueue`, which parses in 64 KB steps until an 8 ms budget is spent, emits `updated()` once, and
+   re-schedules itself if data remains. A flood of output therefore cannot starve input handling or painting,
+   and repaints are bounded to roughly the slice rate. The queue itself is unbounded: flow control belongs to
+   the transport (stop reading from the socket/pipe while `pendingBytes()` is large). The demo generator does
+   exactly this. Moving parsing to a worker thread with snapshots handed to the GUI remains possible later
+   because the engine has no UI dependencies, but is not needed at the measured 100+ MB/s parse speed.
+6. **Storage thread** (Phase 2): one thread owns the SQLite connection; services use async request APIs.
+7. **Logger** is fully thread-safe: any thread may log; one internal writer thread does file I/O.
+   Logging never blocks on disk and drops (counted) when its queue is full.
+8. **Ownership**: `std::unique_ptr` by default; Qt parent/child ownership for QObjects; `std::shared_ptr`
+   only for genuinely shared immutable data. Transports are owned by their session object, which is
+   owned by the session manager.
+
+## Local shell (Phase 2)
+
+Each ConPtySession owns one I/O thread (overlapped pipe I/O, process wait, drain) plus a transient closer thread for ClosePseudoConsole. Callbacks arrive on the I/O thread; LocalShellTransport stages the bytes under a mutex and hands them to the GUI thread with at most one queued drain per burst. See windows/conpty.md.
+
+## SSH session (Phase 3)
+
+Each SshSession owns one worker thread that is the only user of its libssh session. It waits with WSAPoll on the SSH socket plus a private loopback UDP socket used for wake-ups, never on the GUI thread. SshTransport stages output (1 MB high water) exactly like LocalShellTransport and applies the session's setOutputPaused() backpressure. Prompts are posted to the GUI thread and answered through thread-safe answer calls; a stop token releases a waiting worker on disconnect. See ssh/architecture.md.
+
+## Session database (Phase 4)
+
+The SQLite connection and SessionManager belong to the GUI thread and throw `Misuse` if used from another. There is no database thread: operations are short, batched and indexed (1000 sessions load in about 3 ms, see storage/performance.md), and writes cost about 2 ms (fsync). Observers run synchronously after commit; the session browser coalesces them into one reload per event-loop turn. Credential Manager calls are made on the GUI thread, one per saved secret, and only when a secret is saved, removed or a session is launched. Any future worker that needs the database must open its own connection (WAL gives concurrent readers and one writer with a 5 s busy timeout). See storage/architecture.md.
+
+
+## Workspace (Phase 5)
+
+The workspace layer is GUI-thread only: `WorkspaceController` owns the model and every `ActiveTerminal`; transports keep their own threads exactly as in Phase 2/3 and talk to the controller through queued signals (status, title, exit). Opening, closing, reconnecting and restoring never block on network or database work (the only database calls are the short Phase 4 ones: reading a saved session, saving the debounced layout). Connection attempts are limited by `LaunchPolicy` (default 4 concurrent SSH connects, FIFO queue). Shutdown is `shutdown()` (non-blocking `kill()` / `close()` on every terminal) followed by destruction, which joins workers as before. See workspace/architecture.md.
+
+
+## SFTP (Phase 6)
+
+Each SFTP browser has its own libssh session and one worker thread (`SftpService`); blocking SFTP calls never run on the GUI or terminal threads. Shutdown is bounded by shutting the socket down. See [sftp/threading.md](sftp/threading.md).
+
+## SSH forwarding and jump hosts (Phase 7)
+
+Each forwarding service owns one non-blocking libssh connection on its worker and multiplexes forwarding channels for
+its rules. Listeners, accepted sockets and relayed data are owned by that worker. The GUI sends bounded queued commands;
+it never calls blocking libssh or socket operations. Jump hops independently use the shared host-key and authentication
+handshake, then a bridge thread owns their channels. See [forwarding/threading.md](forwarding/threading.md).
+# Phase 8 productivity work
+
+Search runs incrementally on the GUI event loop in bounded line batches. It reads terminal state directly through the line-source abstraction and does not create a whole-scrollback text copy. Terminal output parsing remains time-sliced in `TerminalSession`. When enabled by the user, raw output is copied into an 8 MiB bounded queue and written/rotated by a recorder worker. If that queue fills, the recorder reports failure and drains already queued data; transport reading and terminal parsing are not backpressured by log disk throughput. Broadcast input is routed synchronously by the GUI-thread-only `WorkspaceController` to each eligible `TerminalSession`; it performs no network calls or blocking I/O.

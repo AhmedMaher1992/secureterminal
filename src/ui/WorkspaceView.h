@@ -1,0 +1,80 @@
+#pragma once
+
+#include <QFrame>
+#include <QPointer>
+#include <QWidget>
+#include <unordered_map>
+
+#include "workspace/WorkspaceModel.h"
+
+class QTabWidget;
+class QSplitter;
+
+namespace st::ui {
+
+class WorkspaceController;
+class TerminalView;
+
+/// Hosts one terminal view inside a split and draws the active-pane highlight.
+class PaneFrame : public QFrame {
+    Q_OBJECT
+public:
+    PaneFrame(st::workspace::PaneId pane, st::workspace::TabId tab, QWidget* parent);
+    [[nodiscard]] st::workspace::PaneId paneId() const noexcept { return m_pane; }
+    [[nodiscard]] st::workspace::TabId tabId() const noexcept { return m_tab; }
+    [[nodiscard]] bool isActive() const noexcept { return m_active; }
+    [[nodiscard]] TerminalView* terminalView() const noexcept { return m_view; }
+    void setTerminalView(TerminalView* view);
+    void setActive(bool active, bool showBorder);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    st::workspace::PaneId m_pane;
+    st::workspace::TabId m_tab;
+    QPointer<TerminalView> m_view;
+    bool m_active = false;
+    bool m_border = false;
+};
+
+/// Renders the workspace model: a QTabWidget with one page per tab and, inside it, nested QSplitters that mirror the
+/// tab's split tree. It holds no workspace state of its own: widgets are rebuilt from the model, and the only things
+/// flowing back are user gestures (tab selected/moved/closed, splitter dragged), which it reports to the controller.
+/// Terminal views are never recreated; a rebuild only re-parents them into a new splitter tree.
+class WorkspaceView : public QWidget {
+    Q_OBJECT
+public:
+    explicit WorkspaceView(WorkspaceController& controller, QWidget* parent = nullptr);
+    ~WorkspaceView() override;
+
+    [[nodiscard]] QTabWidget* tabWidget() const noexcept { return m_tabs; }
+    [[nodiscard]] st::workspace::TabId tabAt(int index) const;
+    [[nodiscard]] QWidget* pageFor(st::workspace::TabId tab) const;
+    [[nodiscard]] PaneFrame* frameFor(st::workspace::PaneId pane) const;
+    [[nodiscard]] TerminalView* viewFor(st::workspace::PaneId pane) const;
+    [[nodiscard]] QSplitter* rootSplitter(st::workspace::TabId tab) const;
+
+signals:
+    void tabContextMenuRequested(st::workspace::TabId tab, const QPoint& globalPos);
+    void tabRenameRequested(st::workspace::TabId tab);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void onTabAdded(st::workspace::TabId tab);
+    void onTabRemoved(st::workspace::TabId tab);
+    void rebuild(st::workspace::TabId tab);
+    void updateAppearance(st::workspace::TabId tab);
+    void updateActiveFlags(st::workspace::TabId tab);
+    QWidget* build(const st::workspace::LayoutNode& node, st::workspace::TabId tab);
+
+    WorkspaceController& m_controller;
+    QTabWidget* m_tabs = nullptr;
+    std::unordered_map<st::workspace::TabId, QPointer<QWidget>> m_pages;
+    std::unordered_map<st::workspace::PaneId, QPointer<PaneFrame>> m_frames;
+    bool m_syncing = false;
+};
+
+}  // namespace st::ui

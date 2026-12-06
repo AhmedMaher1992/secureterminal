@@ -1,0 +1,119 @@
+# Architecture
+
+SecureTerminal is a native C++20 / Qt 6 terminal and SSH client for Windows 10/11 x64.
+Linux and macOS remain future targets, so everything outside `src/platform` and the Windows
+credential/ConPTY implementations is portable.
+
+## Layers
+
+```
+UI (Qt Widgets)            src/ui        MainWindow, TerminalDemos; src/ui/terminal: TerminalView, TerminalRenderer
+                                         (interface), PainterRenderer, TerminalFont, TerminalPalette, KeyMapper
+Application services       src/app       Settings, AppPaths
+Terminal session (Qt)      src/terminal  TerminalSession (queue, time-sliced parsing, input), TerminalTransport,
+                                         LoopbackTransport
+Terminal engine (no Qt)    src/terminal/core  Parser, Terminal (state), Screen, Scrollback, Selection, Input,
+                                         Unicode, Harness
+Protocols                  src/ssh, src/shell  SSH and local-shell transports
+Security                   src/security  CredentialStore, HostKeyStore
+Storage                    src/storage   SQLite database, migrations, repositories
+SSH networking             src/forwarding, src/ssh  forwarding service, jump tunnels, SSH channels
+Platform                   src/platform  ProcessHardening, ConPTY, Credential Manager
+Common                     src/common    Logger, Redaction (std-only, no Qt)
+```
+
+Directories are created only when they contain code. Dependencies point downward only:
+`ui -> terminal (session) -> terminal/core -> (nothing)`, `ui -> app -> common`. The engine
+(`terminal/core`) depends on nothing but the C++ standard library: no Qt, no transport, no UI.
+
+CMake targets mirror these layers, including optional SSH transport/SFTP/forwarding targets and the
+SSH-independent `st_forwarding_core` and `st_sshimport` parser/model targets.
+
+## Terminal pipeline
+
+Terminal search is a UI service over the engine's `LineSource`: `TerminalSearchProvider` scans bounded line batches and returns cell coordinates for the renderer to highlight. It does not take ownership of the session or copy the full scrollback. Raw terminal recording observes `TerminalSession::enqueue` / `feedNow` before parsing and appends to a bounded asynchronous `TerminalRecorder` queue. Keyboard and paste input may be routed through `WorkspaceController` to broadcast targets; mouse reporting remains scoped to the source session.
+
+```
+ Transport (SSH / ConPTY / Telnet / Serial / Loopback)
+    |  bytes                                                        ^ bytes (keys, paste, mouse, replies)
+    v                                                               |
+ TerminalSession (Qt, GUI thread) -- queue + time-sliced feed        |
+    |                                                               |
+    v                                                               |
+ +--------------------------- st::term::Terminal (no Qt) -----------+--+
+ | Parser (VT500 state machine + UTF-8) -> Terminal (modes, cursor,    |
+ | charsets, regions) -> Screen (rows of 16-byte Cells) + Scrollback   |
+ | (packed history) ;  Selection ;  encodeKey/encodeMouse/encodePaste |
+ +--------------------------------+------------------------------------+
+                                  | read-only LineSource (stable line ids), damage info
+                                  v
+                      TerminalRenderer (interface)  <-  TerminalView (widget: events, scrollbar, geometry)
+                        PainterRenderer (QPainter)
+```
+
+The full engine design (cell format, scrollback, resize, selection, modes, supported sequences, limits)
+is in [terminal-engine.md](terminal-engine.md). Measured performance is in
+[performance.md](performance.md).
+
+* `TerminalTransport` ([src/terminal/TerminalTransport.h](../src/terminal/TerminalTransport.h)) is
+  the only thing the session knows about a data source. The engine never sees it; it reports replies
+  through a `std::function` callback. Phase 1 uses `LoopbackTransport`, which echoes typed keys.
+* The renderer receives a read-only view (`LineSource`) plus per-row damage flags. It is an interface, so the
+  QPainter implementation can later be replaced by a Qt RHI glyph-atlas renderer without touching the
+  engine. One widget paints the whole grid; there is never a widget per cell.
+
+## Rendering strategy
+
+`PainterRenderer` draws per row: merged background runs, then text (consecutive ASCII cells with the same
+style become one `drawText`), then underline/strike, then the cursor. Fonts use absolute letter spacing so a
+run stays on the cell grid even when the font advance is fractional; cell size is snapped to whole device
+pixels for crisp edges at any DPI. `TerminalView` invalidates only the rows the engine marked dirty (plus the
+old and new cursor rows). Measured software-raster cost is 1.3 ms for a full 80x24 repaint and 3.3 ms for
+120x40 (see performance.md), so a GPU renderer is not justified yet. Direct2D is not chosen: it would tie
+the renderer to Windows and bypass Qt's widget compositing for no proven gain.
+
+## Security design (summary)
+
+* Passwords and key passphrases only go through `CredentialStore` (Windows Credential Manager first,
+  DPAPI for any blob that must live on disk). SQLite never holds secrets.
+* Host keys: explicit verification. Unknown key -> prompt with fingerprint; changed key -> blocking
+  warning, never silently accepted. Stored in the app's own known-hosts store, importable from OpenSSH `known_hosts`.
+* Logging redacts secrets and PEM key blocks before queuing ([Redaction.cpp](../src/common/Redaction.cpp)),
+  forbids newline injection, and never records terminal input by default.
+* `hardenProcess()` restricts DLL search paths at startup. Future: secure temp files (exclusive create,
+  user-only ACL), canonical-path checks for file/log/macro paths, macros treated as data (no shell interpolation).
+
+## Persistence
+
+SQLite via a `UI -> SessionManager -> Repositories -> Database` stack (Phase 4), prepared statements only,
+transactional schema migrations tracked in a `schema_version` table, WAL when safe, and a thread-confined
+connection (the GUI thread; operations are short and measured, so no storage thread). Secrets never enter SQLite;
+they live in the Windows Credential Manager behind `CredentialStore`. Details: [storage](storage/architecture.md),
+[migrations](storage/migrations.md), [credentials](security/credentials.md), [sessions](sessions/sessions.md).
+`settings.ini` (`app::Settings`) still holds window/UI/log settings.
+
+## Logging
+
+`st::log::Logger` ([Logger.h](../src/common/Logger.h)): six levels, asynchronous (callers format+redact+enqueue,
+one writer thread does file I/O), bounded queue that drops-and-counts instead of blocking, size-based rotation.
+Qt messages are forwarded via `qInstallMessageHandler`. Level is configurable with `logging/level` in
+`settings.ini` or `SECURETERMINAL_LOG_LEVEL`.
+
+## Local shells (Phase 2)
+
+`LocalShellTransport` (src/shell) implements `TerminalTransport` on top of `ConPtySession` (src/platform/windows).
+The terminal engine is unchanged and unaware of ConPTY. Diagram, process creation, shutdown and limitations:
+[windows/conpty.md](windows/conpty.md).
+
+## Threading
+
+See [threading.md](threading.md).
+
+## Workspace (Phase 5)
+
+MainWindow -> WorkspaceController -> Workspace (pure model of tabs and split trees) -> ActiveTerminal (session + transport + view). Widgets (`WorkspaceView`) render the model; they are not the source of truth. Details: [workspace/architecture.md](workspace/architecture.md), [shortcuts](workspace/shortcuts.md), [persistence](workspace/persistence.md), [tests and performance](workspace/testing.md).
+
+
+## SFTP (Phase 6)
+
+A separate subsystem (`src/sftp`) with its own SSH connection per browser, sharing `SshHandshake` (host keys, auth) with the terminal. Not part of the workspace model. See [sftp/architecture.md](sftp/architecture.md).

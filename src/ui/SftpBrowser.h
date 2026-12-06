@@ -1,0 +1,151 @@
+#pragma once
+
+#include <QPointer>
+#include <QTimer>
+#include <QWidget>
+#include <functional>
+#include <map>
+#include <optional>
+#include <vector>
+
+#include "sftp/SftpConnection.h"
+#include "sftp/SftpDirectoryModel.h"
+#include "sftp/SftpTransferModel.h"
+
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QTableView;
+class QToolButton;
+class QSplitter;
+
+namespace st::ui {
+
+/// Every question the browser asks the user goes through one of these hooks, so tests (and future automation) never block on
+/// a modal box. The defaults show the usual Qt dialogs.
+struct SftpBrowserDialogs {
+    std::function<bool(const QString& title, const QString& text, bool destructive)> confirm;
+    std::function<std::optional<QString>(const QString& title, const QString& label, const QString& initial)> prompt;
+    std::function<void(const QString& title, const QString& text)> report;
+    std::function<QStringList()> pickUploadFiles;
+    std::function<QString()> pickUploadFolder;
+    std::function<QString(const QString& title)> pickDownloadFolder;
+    /// Called once for a whole batch when some destinations already exist. nullopt cancels the batch.
+    std::function<std::optional<st::sftp::ConflictPolicy>(const QStringList& names, bool upload)> resolveConflicts;
+};
+
+/// The SFTP browser: path bar, directory table (SftpDirectoryModel), toolbar, transfer table (SftpTransferModel).
+/// It owns no connection (the controller does) and knows nothing about SSH or libssh: it asks its SftpConnection to
+/// do things and renders what comes back. Everything here runs on the GUI thread and nothing blocks.
+class SftpBrowser : public QWidget {
+    Q_OBJECT
+public:
+    explicit SftpBrowser(QWidget* parent = nullptr);
+    ~SftpBrowser() override;
+
+    /// Non-owning. Replaces any previous connection (reconnect) and starts following the new one.
+    void setConnection(st::sftp::SftpConnection* connection);
+    [[nodiscard]] st::sftp::SftpConnection* connection() const noexcept { return m_connection; }
+    /// Directory shown first (absolute remote path); empty = the login directory.
+    void setStartPath(const QString& path) { m_startPath = path; }
+    void setTitle(const QString& title) { m_title = title; }
+    [[nodiscard]] const QString& title() const noexcept { return m_title; }
+
+    [[nodiscard]] SftpBrowserDialogs& dialogs() noexcept { return m_dialogs; }
+    [[nodiscard]] static SftpBrowserDialogs defaultDialogs(QWidget* parent);
+
+    [[nodiscard]] st::sftp::SftpDirectoryModel* directoryModel() const noexcept { return m_dir; }
+    [[nodiscard]] st::sftp::SftpTransferModel* transferModel() const noexcept { return m_transfers; }
+    [[nodiscard]] QTableView* directoryView() const noexcept { return m_view; }
+    [[nodiscard]] QTableView* transferView() const noexcept { return m_transferView; }
+    [[nodiscard]] QLineEdit* pathEdit() const noexcept { return m_path; }
+    [[nodiscard]] QString overlayText() const;
+    [[nodiscard]] QString statusText() const;
+    [[nodiscard]] bool isReady() const;
+    [[nodiscard]] const st::sftp::SftpPath& currentPath() const noexcept { return m_current; }
+
+    // ---- actions (also bound to buttons, context menu and keys)
+    void navigate(const st::sftp::SftpPath& path);
+    void navigateText(const QString& text);
+    void goUp();
+    void goHome();
+    void refresh();
+    void openItem(const QModelIndex& index);
+    void uploadFiles(const QStringList& files);
+    void uploadFolder(const QString& folder);
+    void downloadSelected(const QString& destinationFolder = {});
+    void createFolder();
+    void renameSelected();
+    void deleteSelected();
+    void editPermissions();
+    void cancelSelectedTransfers();
+    void cancelAllTransfers();
+    void clearFinishedTransfers();
+
+signals:
+    void reconnectRequested();
+    void statusMessage(const QString& text);
+
+private:
+    struct PendingOp {
+        QString verb;   // "delete", "rename", ... for messages
+        QString name;
+    };
+    void buildUi();
+    void bind(st::sftp::SftpConnection* c);
+    void onState(st::sftp::SftpState state);
+    void onFinished(const st::sftp::SftpError& error);
+    void onChunk(quint64 request, const st::sftp::SftpPath& path, const std::vector<st::sftp::SftpFileInfo>& entries, bool last,
+                 const st::sftp::SftpError& error);
+    void onResult(quint64 request, const st::sftp::SftpOperationResult& result);
+    void onTransfer(const st::sftp::TransferProgress& p);
+    void updateEnabled();
+    void updateOverlay();
+    void updateStatusLine();
+    void scheduleRefresh();
+    void showContextMenu(const QPoint& pos);
+    void report(const QString& title, const QString& text);
+    [[nodiscard]] std::vector<std::pair<st::sftp::SftpFileInfo, st::sftp::SftpPath>> selection() const;
+    [[nodiscard]] std::optional<st::sftp::ConflictPolicy> askConflicts(const QStringList& names, bool upload);
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+    QPointer<st::sftp::SftpConnection> m_connection;
+    st::sftp::SftpDirectoryModel* m_dir = nullptr;
+    st::sftp::SftpTransferModel* m_transfers = nullptr;
+    SftpBrowserDialogs m_dialogs;
+    QString m_title;
+    QString m_startPath;
+    st::sftp::SftpPath m_current;       // the directory being shown / loaded
+    st::sftp::SftpPath m_good;          // the last directory that listed successfully
+    bool m_haveGood = false;
+    quint64 m_homeRequest = 0;
+    std::map<quint64, PendingOp> m_ops;  // outstanding one-shot requests of user actions
+    st::sftp::SftpState m_state = st::sftp::SftpState::Created;
+    st::sftp::SftpError m_failure;
+    QString m_sshProgress;
+    bool m_enteredReady = false;
+    QTimer m_refreshTimer;
+
+    QLineEdit* m_path = nullptr;
+    QToolButton* m_up = nullptr;
+    QToolButton* m_refreshButton = nullptr;
+    QToolButton* m_home = nullptr;
+    QPushButton* m_upload = nullptr;
+    QPushButton* m_uploadFolder = nullptr;
+    QPushButton* m_download = nullptr;
+    QPushButton* m_newFolder = nullptr;
+    QPushButton* m_rename = nullptr;
+    QPushButton* m_delete = nullptr;
+    QPushButton* m_permissions = nullptr;
+    QPushButton* m_reconnect = nullptr;
+    QPushButton* m_cancelTransfer = nullptr;
+    QPushButton* m_cancelAll = nullptr;
+    QPushButton* m_clearFinished = nullptr;
+    QLabel* m_status = nullptr;
+    QLabel* m_overlay = nullptr;
+    QTableView* m_view = nullptr;
+    QTableView* m_transferView = nullptr;
+    QSplitter* m_splitter = nullptr;
+};
+
+}  // namespace st::ui

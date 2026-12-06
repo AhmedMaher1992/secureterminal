@@ -1,0 +1,297 @@
+set(ST_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_library(st_common STATIC common/Logger.cpp common/Redaction.cpp)
+target_include_directories(st_common PUBLIC ${ST_SRC_DIR})
+find_package(Threads REQUIRED)
+target_link_libraries(st_common PUBLIC Threads::Threads)
+st_apply_compiler_settings(st_common)
+
+add_library(st_security STATIC security/HostKeyStore.cpp security/HostKeyStore.h security/SecureString.h
+    security/CredentialStore.h security/CredentialStore.cpp security/InMemoryCredentialStore.cpp
+    security/InMemoryCredentialStore.h)
+target_include_directories(st_security PUBLIC ${ST_SRC_DIR})
+st_apply_compiler_settings(st_security)
+
+add_library(st_platform STATIC platform/ProcessHardening.cpp)
+target_include_directories(st_platform PUBLIC ${ST_SRC_DIR})
+st_apply_compiler_settings(st_platform)
+
+# Terminal engine: pure C++20, no Qt, no transport/UI dependencies.
+add_library(st_termcore STATIC
+    terminal/core/Cell.h
+    terminal/core/Harness.cpp
+    terminal/core/Harness.h
+    terminal/core/Input.cpp
+    terminal/core/Input.h
+    terminal/core/LineSource.h
+    terminal/core/Modes.h
+    terminal/core/Parser.cpp
+    terminal/core/Parser.h
+    terminal/core/Screen.cpp
+    terminal/core/Screen.h
+    terminal/core/Scrollback.cpp
+    terminal/core/Scrollback.h
+    terminal/core/Selection.cpp
+    terminal/core/Selection.h
+    terminal/core/Terminal.cpp
+    terminal/core/Terminal.h
+    terminal/core/TerminalCsi.cpp
+    terminal/core/TerminalReflow.cpp
+    terminal/core/Unicode.cpp
+    terminal/core/Unicode.h)
+target_include_directories(st_termcore PUBLIC ${ST_SRC_DIR})
+st_apply_compiler_settings(st_termcore)
+
+add_library(st_terminal STATIC
+    terminal/LoopbackTransport.cpp
+    terminal/LoopbackTransport.h
+    terminal/TerminalRecorder.cpp
+    terminal/TerminalRecorder.h
+    terminal/TerminalSession.cpp
+    terminal/TerminalSession.h
+    terminal/TerminalTransport.cpp
+    terminal/TerminalTransport.h
+    terminal/TerminalTypes.h)
+target_include_directories(st_terminal PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_terminal PUBLIC st_termcore st_common Qt6::Core)
+st_apply_compiler_settings(st_terminal)
+
+# Windows platform layer (no Qt): RAII handles, errors, ConPTY session.
+add_library(st_platform_windows STATIC
+    platform/windows/ConPtyApi.cpp
+    platform/windows/ConPtyApi.h
+    platform/windows/ConPtySession.cpp
+    platform/windows/ConPtySession.h
+    platform/windows/WinError.cpp
+    platform/windows/WindowsCredentialStore.cpp
+    platform/windows/WindowsCredentialStore.h
+    platform/windows/WinError.h
+    platform/windows/WinHandle.h)
+target_include_directories(st_platform_windows PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32)
+st_apply_compiler_settings(st_platform_windows)
+
+# Local shells: portable command-line/environment/discovery logic plus the Qt transport.
+add_library(st_shell STATIC
+    shell/CommandLine.cpp
+    shell/CommandLine.h
+    shell/EnvironmentBlock.cpp
+    shell/EnvironmentBlock.h
+    shell/LocalShellConfig.h
+    shell/LocalShellTransport.cpp
+    shell/LocalShellTransport.h
+    shell/ShellDiscovery.cpp
+    shell/ShellDiscovery.h
+    shell/WorkingDirectory.cpp
+    shell/WorkingDirectory.h)
+target_include_directories(st_shell PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_shell PUBLIC st_terminal st_platform_windows st_common Qt6::Core advapi32)
+st_apply_compiler_settings(st_shell)
+
+# SSH: configuration, URI parsing and error model have no external dependencies; the transport
+# itself needs libssh and Winsock.
+add_library(st_ssh_core STATIC
+    ssh/SshConfig.cpp
+    ssh/SshConfig.h
+    ssh/SshTypes.cpp
+    ssh/SshTypes.h
+    ssh/SshUri.cpp
+    ssh/SshUri.h)
+target_include_directories(st_ssh_core PUBLIC ${ST_SRC_DIR})
+st_apply_compiler_settings(st_ssh_core)
+
+if(ST_HAVE_SSH)
+    add_library(st_ssh STATIC
+        ssh/JumpTunnel.cpp
+        ssh/JumpTunnel.h
+        ssh/QtInteraction.cpp
+        ssh/QtInteraction.h
+        ssh/SshConnection.cpp
+        ssh/SshConnection.h
+        ssh/SshHandshake.cpp
+        ssh/SshHandshake.h
+        ssh/SshInteraction.h
+        ssh/SshSession.cpp
+        ssh/SshSession.h
+        ssh/SshTransport.cpp
+        ssh/SshTransport.h
+        ssh/net/Net.h
+        ssh/net/SocketWin.cpp)
+    target_include_directories(st_ssh PUBLIC ${ST_SRC_DIR})
+    target_link_libraries(st_ssh PUBLIC st_ssh_core st_security st_terminal st_common Qt6::Core ssh ws2_32)
+    st_apply_compiler_settings(st_ssh)
+endif()
+
+# SFTP (Phase 6). The pure part (paths, value types, transfer scheduling) has no libssh dependency.
+add_library(st_sftp_core STATIC
+    sftp/SftpPath.cpp
+    sftp/SftpPath.h
+    sftp/SftpTransferManager.cpp
+    sftp/SftpTransferManager.h
+    sftp/SftpTypes.cpp
+    sftp/SftpTypes.h)
+target_include_directories(st_sftp_core PUBLIC ${ST_SRC_DIR})
+st_apply_compiler_settings(st_sftp_core)
+
+if(ST_HAVE_SSH)
+    add_library(st_sftp STATIC
+        sftp/SftpConnection.cpp
+        sftp/SftpConnection.h
+        sftp/SftpDirectoryModel.cpp
+        sftp/SftpDirectoryModel.h
+        sftp/SftpService.cpp
+        sftp/SftpService.h
+        sftp/SftpSession.cpp
+        sftp/SftpSession.h
+        sftp/SftpTransferModel.cpp
+        sftp/SftpTransferModel.h)
+    target_include_directories(st_sftp PUBLIC ${ST_SRC_DIR})
+    target_link_libraries(st_sftp PUBLIC st_sftp_core st_ssh st_security st_common Qt6::Core ws2_32)
+    st_apply_compiler_settings(st_sftp)
+endif()
+# Forwarding (Phase 7). The pure part (rules, state machine, SOCKS5 parser) has no libssh dependency.
+add_library(st_forwarding_core STATIC
+    forwarding/ForwardTypes.cpp
+    forwarding/ForwardTypes.h
+    forwarding/Socks5.cpp
+    forwarding/Socks5.h)
+target_include_directories(st_forwarding_core PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_forwarding_core PUBLIC st_ssh_core)
+st_apply_compiler_settings(st_forwarding_core)
+
+if(ST_HAVE_SSH)
+    add_library(st_forwarding STATIC
+        forwarding/ForwardingConnection.cpp
+        forwarding/ForwardingConnection.h
+        forwarding/ForwardingService.cpp
+        forwarding/ForwardingService.h)
+    target_include_directories(st_forwarding PUBLIC ${ST_SRC_DIR})
+    target_link_libraries(st_forwarding PUBLIC st_forwarding_core st_ssh st_security st_common Qt6::Core ws2_32)
+    st_apply_compiler_settings(st_forwarding)
+endif()
+# OpenSSH configuration import (Phase 7): pure parser and import model, never executes anything.
+add_library(st_sshimport STATIC
+    sshimport/OpenSshConfig.cpp
+    sshimport/OpenSshConfig.h)
+target_include_directories(st_sshimport PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_sshimport PUBLIC st_forwarding_core st_ssh_core)
+st_apply_compiler_settings(st_sshimport)
+
+# Persistence: SQLite wrapper and migrations (no knowledge of sessions).
+add_library(st_storage STATIC
+    storage/Database.cpp
+    storage/Database.h
+    storage/Migrations.cpp
+    storage/Migrations.h)
+target_include_directories(st_storage PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_storage PUBLIC sqlite3)
+st_apply_compiler_settings(st_storage)
+
+# Saved sessions: domain model, validation, repositories, SessionManager and SessionLauncher (no widgets).
+add_library(st_sessions STATIC
+    sessions/Model.cpp
+    sessions/Model.h
+    sessions/Repositories.cpp
+    sessions/Repositories.h
+    sessions/Result.h
+    sessions/Schema.cpp
+    sessions/Schema.h
+    sessions/SessionLauncher.cpp
+    sessions/SessionLauncher.h
+    sessions/SshImport.cpp
+    sessions/SshImport.h
+    sessions/SessionManager.cpp
+    sessions/SessionManager.h
+    sessions/SessionRepository.cpp
+    sessions/Validation.cpp
+    sessions/Validation.h)
+target_include_directories(st_sessions PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_forwarding_core st_sshimport st_shell st_platform_windows st_common)
+st_apply_compiler_settings(st_sessions)
+
+add_library(st_app STATIC
+    app/AppPaths.cpp
+    app/AppPaths.h
+    app/Settings.cpp
+    app/Settings.h)
+target_include_directories(st_app PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_app PUBLIC st_common Qt6::Core)
+st_apply_compiler_settings(st_app)
+
+add_library(st_workspace STATIC
+    workspace/WorkspaceModel.cpp
+    workspace/WorkspaceModel.h
+    workspace/WorkspaceState.cpp
+    workspace/WorkspaceState.h)
+target_include_directories(st_workspace PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_workspace PUBLIC Qt6::Core)
+st_apply_compiler_settings(st_workspace)
+
+add_library(st_ui STATIC
+    ui/MainWindow.cpp
+    ui/MainWindow.h
+    ui/ActiveTerminal.cpp
+    ui/ActiveTerminal.h
+    ui/ShortcutRegistry.cpp
+    ui/ShortcutRegistry.h
+    ui/WorkspaceController.cpp
+    ui/WorkspaceController.h
+    ui/WorkspaceView.cpp
+    ui/WorkspaceView.h
+    ui/TerminalDemos.cpp
+    ui/TerminalDemos.h
+    ui/SessionBrowser.cpp
+    ui/SessionBrowser.h
+    ui/SessionEditorDialog.cpp
+    ui/SessionEditorDialog.h
+    ui/ProfilesDialog.cpp
+    ui/ProfilesDialog.h
+    ui/OpenSshImportDialog.cpp
+    ui/OpenSshImportDialog.h
+    ui/terminal/KeyMapper.cpp
+    ui/terminal/KeyMapper.h
+    ui/terminal/PainterRenderer.cpp
+    ui/terminal/PainterRenderer.h
+    ui/terminal/TerminalFont.cpp
+    ui/terminal/TerminalFont.h
+    ui/terminal/TerminalPalette.cpp
+    ui/terminal/TerminalPalette.h
+    ui/terminal/TerminalSearchProvider.cpp
+    ui/terminal/TerminalSearchProvider.h
+    ui/terminal/TerminalRenderer.h
+    ui/terminal/TerminalView.cpp
+    ui/terminal/TerminalView.h)
+target_include_directories(st_ui PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace Qt6::Widgets)
+if(ST_HAVE_SSH)
+    target_sources(st_ui PRIVATE ui/SshDialogs.cpp ui/SshDialogs.h ui/SftpBrowser.cpp ui/SftpBrowser.h ui/SftpController.cpp ui/SftpController.h
+        ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h)
+    target_link_libraries(st_ui PUBLIC st_sftp st_forwarding)
+    target_link_libraries(st_ui PUBLIC st_ssh)
+    target_compile_definitions(st_ui PUBLIC ST_HAVE_SSH)
+endif()
+st_apply_compiler_settings(st_ui)
+
+qt_add_executable(securet WIN32 app/main.cpp)
+target_compile_definitions(securet PRIVATE ST_VERSION="${PROJECT_VERSION}")
+target_link_libraries(securet PRIVATE st_ui st_app st_common st_platform st_ssh_core st_sessions st_platform_windows Qt6::Widgets)
+st_apply_compiler_settings(securet)
+
+if(ST_HAVE_SSH)
+    add_custom_command(TARGET securet POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:ssh>" "$<TARGET_FILE_DIR:securet>"
+        COMMENT "Copying ssh.dll next to securet")
+endif()
+
+# Copy Qt runtime DLLs/plugins next to the executable so it runs from the build tree.
+if(WIN32)
+    find_program(ST_WINDEPLOYQT windeployqt HINTS "${Qt6_DIR}/../../../bin")
+    if(ST_WINDEPLOYQT)
+        add_custom_command(TARGET securet POST_BUILD
+            COMMAND "${ST_WINDEPLOYQT}" --no-translations --no-system-d3d-compiler
+                    --no-opengl-sw "$<TARGET_FILE:securet>"
+            COMMENT "Deploying Qt runtime for $<CONFIG>")
+    else()
+        message(WARNING "windeployqt not found; the executable needs Qt on PATH to run")
+    endif()
+endif()

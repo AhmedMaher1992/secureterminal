@@ -1,0 +1,7 @@
+# Terminal search
+
+Use **Edit → Find in Terminal** or Ctrl+F to open the find bar. Enter searches forward; Shift+Enter searches backward. The arrows repeat the corresponding search, Escape closes the bar and returns focus to the terminal. Search can be case sensitive, whole word, limited to the currently visible screen, or applied to retained scrollback. Matches are highlighted and the view scrolls to the current result.
+
+Search reads terminal cells through `TerminalSearchProvider`; it does not copy a rendered image or materialize the entire scrollback. The UI advances in batches of 256 lines on timer turns. Matching respects stored cell text, ANSI styling, wide-cell continuations, and soft wrapped rows. Unicode matching is limited by the terminal engine's existing Unicode model: full grapheme segmentation, bidi reordering, and Arabic shaping are not implemented. Search is bounded to the retained history at the time the scan begins; restart the query to include later output.
+
+On the current Windows/MSVC Release build, a scan that found a match at the end of a 100,000-line retained buffer took 296 ms (about 330 ms for the whole QtTest case, including setup). This is slightly above the example 250 ms target; the UI still schedules 256-line batches on successive timer turns, so it does not perform that scan in one GUI call. No 1M-line measurement is claimed. Run `test_terminal_search` to repeat the measurement and correctness checks.

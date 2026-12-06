@@ -1,0 +1,211 @@
+#pragma once
+
+#include <QObject>
+#include <QByteArray>
+#include <QString>
+#include <QTimer>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "sessions/Model.h"
+#include "shell/ShellDiscovery.h"
+#include "ssh/SshConfig.h"
+#include "workspace/WorkspaceModel.h"
+
+class QWidget;
+
+namespace st::security {
+class HostKeyStore;
+}
+namespace st::sessions {
+class SessionManager;
+}
+
+namespace st::ui {
+
+class ActiveTerminal;
+
+/// Where a launch puts its terminal.
+enum class Placement {
+    NewTab,       // a new top-level tab (default)
+    CurrentPane,  // replaces the terminal of the active pane (the old one is closed)
+    NewPane       // splits the active pane; the new pane is active
+};
+
+enum class BroadcastMode { Disabled, ActivePane, SelectedPanes, EntireWorkspace };
+
+/// How many SSH connection attempts may be in flight at once; the rest wait in a FIFO queue (pane status "Queued").
+struct LaunchPolicy {
+    int maxConcurrentConnects = 4;
+    int restoreIntervalMs = 0;  // delay between launches while restoring (0 = one per event-loop turn)
+};
+
+struct RestoreReport {
+    bool attempted = false;
+    bool skipped = false;          // nothing to restore, or the stored layout was unusable
+    QString reason;
+    int tabs = 0;
+    int panes = 0;
+    int missingSessions = 0;       // panes whose saved session no longer exists
+    int removedPanes = 0;
+};
+
+struct MissingSession {
+    QString sessionId;
+    QString title;
+};
+/// What to do with panes whose saved session was deleted (asked once per missing session).
+enum class MissingAction { Remove, Keep, Rebind };
+struct MissingDecision {
+    MissingAction action = MissingAction::Keep;
+    QString newSessionId;  // Rebind: the replacement saved session
+};
+
+/// Application-level owner of the workspace: it holds the logical model (workspace::Workspace), owns every
+/// ActiveTerminal (one per pane id) and implements tab/pane creation, launch placement, closing, reconnect,
+/// restoration and shutdown. Widgets (WorkspaceView) only render what it announces; MainWindow only wires actions.
+/// GUI thread only. It never blocks on network or database work beyond the short SessionManager calls.
+class WorkspaceController : public QObject {
+    Q_OBJECT
+public:
+    explicit WorkspaceController(QObject* parent = nullptr);
+    ~WorkspaceController() override;
+
+    // ---- environment (not owned)
+    void setSessionManager(st::sessions::SessionManager* manager) noexcept { m_manager = manager; }
+    void setShells(std::vector<st::shell::ShellInfo> shells) { m_shells = std::move(shells); }
+    void setDataDirectory(const QString& dir);
+    void setDialogParent(QWidget* parent) noexcept { m_dialogParent = parent; }
+    void setLaunchPolicy(LaunchPolicy policy) noexcept { m_policy = policy; }
+    [[nodiscard]] const LaunchPolicy& launchPolicy() const noexcept { return m_policy; }
+    // Direction used when a launch is placed into a NewPane (default: the new pane goes to the right).
+    void setNewPaneDirection(st::workspace::SplitDirection direction) noexcept { m_newPaneDirection = direction; }
+
+    // ---- launching. Return the pane id, or nullopt (with errorOccurred) when nothing could be created.
+    std::optional<st::workspace::PaneId> openSaved(const QString& sessionId, Placement placement = Placement::NewTab);
+    std::optional<st::workspace::PaneId> openLocal(const QString& spec, Placement placement = Placement::NewTab,
+                                                   const QString& workingDirectory = {});
+    std::optional<st::workspace::PaneId> openSsh(const st::ssh::SshSessionConfig& config, Placement placement = Placement::NewTab);
+    std::optional<st::workspace::PaneId> openLoopback(Placement placement = Placement::NewTab);
+
+    // ---- tabs and panes
+    /// Splits the active pane; the new pane holds a new default local terminal.
+    std::optional<st::workspace::PaneId> splitActivePane(st::workspace::SplitDirection direction);
+    void closePane(st::workspace::PaneId pane);
+    void closeActivePane();
+    void closeTab(st::workspace::TabId tab);
+    void closeOtherTabs(st::workspace::TabId keep);
+    void closeTabsToLeft(st::workspace::TabId tab);
+    void closeTabsToRight(st::workspace::TabId tab);
+    void closeAllTabs();
+    bool reopenClosedTab();
+    [[nodiscard]] bool canReopenClosedTab() const noexcept { return !m_closedTabs.empty(); }
+    void activateTab(st::workspace::TabId tab);
+    void activateNextTab(bool forward);
+    void activateTabAt(int index);
+    bool moveTab(st::workspace::TabId tab, int newIndex);
+    void focusPane(st::workspace::PaneId pane);
+    void focusNextPane(bool forward);
+    void renameTab(st::workspace::TabId tab, const QString& title);
+    void setSplitRatio(st::workspace::TabId tab, st::workspace::SplitId split, double ratio);
+    /// Manual reconnect: a fresh runtime session in the same pane (the saved session is re-read and its secret reloaded).
+    bool reconnect(st::workspace::PaneId pane);
+    [[nodiscard]] bool canReconnect(st::workspace::PaneId pane) const;
+    void setBroadcastMode(BroadcastMode mode);
+    void setBroadcastPanes(std::vector<st::workspace::PaneId> panes);
+    [[nodiscard]] BroadcastMode broadcastMode() const noexcept { return m_broadcastMode; }
+    [[nodiscard]] std::vector<st::workspace::PaneId> broadcastPanes() const;
+    void routeKeyboardInput(st::workspace::PaneId source, const QByteArray& bytes);
+    void routePasteInput(st::workspace::PaneId source, const QString& text);
+
+    // ---- persistence and lifecycle
+    using MissingHandler = std::function<MissingDecision(const MissingSession&)>;
+    bool saveWorkspace();
+    RestoreReport restoreWorkspace(const MissingHandler& handler = {});
+    /// Stops accepting launches and asks every terminal to stop (non-blocking). Idempotent.
+    void shutdown();
+    /// Destroys every terminal (after shutdown()). The workspace becomes empty and no signals are emitted.
+    void destroyAllTerminals();
+    [[nodiscard]] bool isShuttingDown() const noexcept { return m_shuttingDown; }
+
+    // ---- queries
+    [[nodiscard]] const st::workspace::Workspace& workspace() const noexcept { return m_ws; }
+    [[nodiscard]] ActiveTerminal* terminal(st::workspace::PaneId pane) const;
+    [[nodiscard]] ActiveTerminal* activeTerminal() const;
+    [[nodiscard]] int terminalCount() const noexcept { return static_cast<int>(m_terminals.size()); }
+    [[nodiscard]] int queuedLaunches() const noexcept { return static_cast<int>(m_queue.size()); }
+    [[nodiscard]] int pendingRestoreLaunches() const noexcept { return static_cast<int>(m_restoreQueue.size()); }
+    [[nodiscard]] QString tabTitle(st::workspace::TabId tab) const;
+    /// The host-key store terminals use; SFTP browsers share it (one trust database, one policy).
+    [[nodiscard]] std::shared_ptr<st::security::HostKeyStore> hostKeyStore() { return hostKeys(); }
+    /// The unsaved SSH configuration of a Quick Connect pane (never contains secrets); nullopt for any other pane.
+    [[nodiscard]] std::optional<st::ssh::SshSessionConfig> unsavedSshConfig(st::workspace::PaneId pane) const;
+    /// Application-level default profile, or built-in defaults without a session manager.
+    [[nodiscard]] st::sessions::TerminalProfile defaultProfile() const;
+
+signals:
+    void tabAdded(st::workspace::TabId tab);
+    void tabRemoved(st::workspace::TabId tab);
+    void tabMoved(st::workspace::TabId tab, int index);
+    void layoutChanged(st::workspace::TabId tab);                      // split tree or pane set changed
+    void activeTabChanged(st::workspace::TabId tab);
+    void activePaneChanged(st::workspace::TabId tab, st::workspace::PaneId pane);
+    void tabAppearanceChanged(st::workspace::TabId tab);               // title or status
+    void paneStatusChanged(st::workspace::PaneId pane, st::workspace::PaneStatus status);
+    void message(const QString& text);                                  // short status-bar text
+    void errorOccurred(const QString& text);
+    void broadcastModeChanged(st::ui::BroadcastMode mode);
+    void broadcastInputSuppressed(const QString& reason);
+
+private:
+    struct Origin {
+        std::optional<st::ssh::SshSessionConfig> ssh;  // unsaved Quick Connect (no secrets)
+        QString workingDirectory;                       // local shell started with an explicit directory
+    };
+
+    std::optional<st::workspace::PaneId> place(st::workspace::Pane seed, Placement placement, Origin origin);
+    void createTerminalFor(st::workspace::PaneId pane);
+    void destroyTerminal(st::workspace::PaneId pane);
+    void launch(st::workspace::PaneId pane);
+    void launchNow(st::workspace::PaneId pane);
+    bool launchLocalPane(st::workspace::PaneId pane, ActiveTerminal& term, const QString& spec);
+    void pumpQueue();
+    void scheduleRestoreTick();
+    [[nodiscard]] int connectingCount() const;
+    void onStatusChanged(st::workspace::PaneId pane, st::workspace::PaneStatus status);
+    void onTitleChanged(st::workspace::PaneId pane, const QString& title);
+    void afterTabClosed(st::workspace::TabId tab, bool remember);
+    void rememberClosedTab(st::workspace::TabId tab);
+    void instantiate(const st::workspace::Workspace::Imported& imported, bool launchPanes);
+    [[nodiscard]] std::optional<st::shell::ShellInfo> resolveShell(const QString& spec) const;
+    [[nodiscard]] std::shared_ptr<st::security::HostKeyStore> hostKeys();
+    void markDirty();
+
+    st::workspace::Workspace m_ws;
+    std::unordered_map<st::workspace::PaneId, std::unique_ptr<ActiveTerminal>> m_terminals;
+    std::unordered_map<st::workspace::PaneId, Origin> m_origins;
+    std::deque<st::workspace::PaneId> m_queue;          // SSH launches waiting for a slot
+    std::deque<st::workspace::PaneId> m_restoreQueue;   // panes waiting to be started after a restore
+    std::deque<st::workspace::TabSnapshot> m_closedTabs;
+
+    st::sessions::SessionManager* m_manager = nullptr;
+    std::vector<st::shell::ShellInfo> m_shells;
+    QString m_dataDir;
+    QWidget* m_dialogParent = nullptr;
+    std::shared_ptr<st::security::HostKeyStore> m_hostKeys;
+    LaunchPolicy m_policy;
+    st::workspace::SplitDirection m_newPaneDirection = st::workspace::SplitDirection::Vertical;
+    QTimer m_saveTimer;
+    QTimer m_restoreTimer;
+    bool m_shuttingDown = false;
+    BroadcastMode m_broadcastMode = BroadcastMode::Disabled;
+    std::unordered_set<st::workspace::PaneId> m_broadcastPanes;
+    bool m_pumping = false;
+};
+
+}  // namespace st::ui

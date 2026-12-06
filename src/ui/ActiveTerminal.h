@@ -1,0 +1,101 @@
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <memory>
+
+#include "security/SecureString.h"
+#include "shell/LocalShellConfig.h"
+#include "sessions/Model.h"
+#include "ssh/SshConfig.h"
+#include "ui/terminal/TerminalView.h"
+#include "workspace/WorkspaceModel.h"
+
+class QWidget;
+
+namespace st::terminal {
+class TerminalSession;
+class TerminalTransport;
+}  // namespace st::terminal
+namespace st::security {
+class HostKeyStore;
+}
+namespace st::shell {
+class LocalShellTransport;
+}
+namespace st::ssh {
+class SshTransport;
+}
+
+namespace st::ui {
+
+class TerminalView;
+
+/// One running terminal: it owns the TerminalSession (engine), the transport and the TerminalView and nothing else.
+/// It knows nothing about tabs, splits or saved sessions; the workspace controller owns it through a pane id.
+/// Its connection status is derived from the transport's own state machine (TransportState / SshState).
+///
+/// Destruction is the only teardown path: requestShutdown() is the non-blocking "begin stopping" step (kill shell /
+/// ask the SSH worker to disconnect) and the destructor then releases view, transport and session in that order.
+class ActiveTerminal : public QObject {
+    Q_OBJECT
+public:
+    ActiveTerminal(st::workspace::PaneId pane, const st::sessions::TerminalProfile& profile, QObject* parent = nullptr);
+    ~ActiveTerminal() override;
+
+    [[nodiscard]] st::workspace::PaneId paneId() const noexcept { return m_pane; }
+    [[nodiscard]] TerminalView* view() const noexcept { return m_view; }
+    [[nodiscard]] st::terminal::TerminalSession* session() const noexcept { return m_session.get(); }
+    [[nodiscard]] st::terminal::TerminalTransport* transport() const noexcept { return m_transport.get(); }
+    [[nodiscard]] st::workspace::PaneStatus status() const noexcept { return m_status; }
+    [[nodiscard]] const QString& title() const noexcept { return m_title; }
+    [[nodiscard]] bool hasStarted() const noexcept { return m_transport != nullptr; }
+    /// Last human-readable reason for a failure / end of session (never contains secrets).
+    [[nodiscard]] const QString& lastMessage() const noexcept { return m_lastMessage; }
+
+    void startLocal(const st::shell::LocalShellConfig& config);
+    void startSsh(const st::ssh::SshSessionConfig& config, std::shared_ptr<st::security::HostKeyStore> hostKeys,
+                  st::security::SecureString password, st::security::SecureString passphrase, QWidget* dialogParent,
+                  std::vector<std::pair<st::security::SecureString, st::security::SecureString>> hopSecrets = {});
+    void startLoopback();
+    /// Marks the pane as waiting for a connection slot (the view shows a note).
+    void markQueued();
+    /// Shows a terminal-side failure without a transport (e.g. the saved session no longer exists).
+    void fail(const QString& message);
+
+    /// Non-blocking: begin stopping the transport. Safe to call repeatedly and before destruction.
+    void requestShutdown();
+
+    /// Writes an application message into the terminal (not sent to the remote side).
+    void note(const QString& text, int sgrColor);
+
+signals:
+    void statusChanged(st::workspace::PaneStatus status);
+    void titleChanged(const QString& title);  // from the terminal (OSC 0/2), only when it really changed
+    void focused();                            // the view received keyboard focus
+    void cleanExit();                          // a local shell exited with code 0
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void setStatus(st::workspace::PaneStatus status);
+    void attach(std::unique_ptr<st::terminal::TerminalTransport> transport);
+
+    st::workspace::PaneId m_pane;
+    std::unique_ptr<st::terminal::TerminalSession> m_session;
+    std::unique_ptr<st::terminal::TerminalTransport> m_transport;
+    QPointer<TerminalView> m_view;  // normally parented to the workspace view; deleted by us first
+    QPointer<st::shell::LocalShellTransport> m_local;
+#ifdef ST_HAVE_SSH
+    QPointer<st::ssh::SshTransport> m_ssh;
+#endif
+    st::workspace::PaneStatus m_status = st::workspace::PaneStatus::Idle;
+    QString m_title;
+    QString m_lastMessage;
+    bool m_ended = false;
+    bool m_failed = false;
+};
+
+}  // namespace st::ui

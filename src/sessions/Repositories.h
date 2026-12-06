@@ -1,0 +1,119 @@
+#pragma once
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "sessions/Model.h"
+#include "storage/Database.h"
+
+namespace st::sessions {
+
+// Repositories translate between domain objects and SQL. They contain all SQL of the application (all of it
+// parameterized), know nothing about the UI, credentials or business rules, and throw storage::StorageError.
+// They never open transactions themselves: SessionManager composes them inside one transaction per operation.
+
+class SessionRepository {
+public:
+    explicit SessionRepository(storage::Database& db) : m_db(db) {}
+
+    // Batched: four statements in total regardless of the number of sessions (no per-row queries).
+    [[nodiscard]] std::vector<SavedSession> loadAll();
+    [[nodiscard]] std::optional<SavedSession> get(const Id& id);
+    void insert(const SavedSession& session);
+    void update(const SavedSession& session);  // replaces all columns and protocol rows
+    bool remove(const Id& id);
+    void touchLastUsed(const Id& id, Timestamp when);
+    void setCredentialRef(const Id& id, const std::optional<std::string>& ref);
+    [[nodiscard]] std::int64_t nextSortOrder(const std::optional<Id>& folder);
+    [[nodiscard]] bool nameExists(const std::optional<Id>& folder, const std::string& name, const std::optional<Id>& excluding);
+    [[nodiscard]] std::vector<Id> idsInFolder(const Id& folder);
+    [[nodiscard]] std::int64_t countReferencing(const std::string& credentialRef);
+    [[nodiscard]] std::int64_t count();
+
+private:
+    [[nodiscard]] std::vector<SavedSession> query(const std::optional<Id>& only);
+    void insertProtocolRows(const SavedSession& session);
+    void insertForwarding(const SavedSession& session);
+    void loadForwarding(std::vector<SavedSession>& sessions, const std::map<Id, std::size_t>& index, const std::optional<Id>& only);
+    storage::Database& m_db;
+};
+
+class FolderRepository {
+public:
+    explicit FolderRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::vector<Folder> loadAll();
+    [[nodiscard]] std::optional<Folder> get(const Id& id);
+    void insert(const Folder& folder);
+    void update(const Folder& folder);  // name, parent, order, modified_at
+    bool remove(const Id& id);
+    [[nodiscard]] std::int64_t nextSortOrder(const std::optional<Id>& parent);
+    [[nodiscard]] bool nameExists(const std::optional<Id>& parent, const std::string& name, const std::optional<Id>& excluding);
+    [[nodiscard]] std::vector<Id> childIds(const Id& id);
+    // The folder and all its descendants with their depth (0 for the folder itself), deepest first.
+    [[nodiscard]] std::vector<std::pair<Id, int>> subtreeDeepestFirst(const Id& id);
+
+private:
+    storage::Database& m_db;
+};
+
+class ProfileRepository {
+public:
+    explicit ProfileRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::vector<TerminalProfile> loadAll();
+    [[nodiscard]] std::optional<TerminalProfile> get(const Id& id);
+    void insert(const TerminalProfile& profile);
+    void update(const TerminalProfile& profile);
+    bool remove(const Id& id);
+    [[nodiscard]] bool nameExists(const std::string& name, const std::optional<Id>& excluding);
+
+private:
+    storage::Database& m_db;
+};
+
+class SettingsRepository {
+public:
+    explicit SettingsRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::optional<std::string> get(const std::string& key);
+    void set(const std::string& key, const std::string& value, Timestamp when);
+    bool remove(const std::string& key);
+
+private:
+    storage::Database& m_db;
+};
+
+/// The single stored workspace layout (opaque text; the workspace layer owns its format).
+class WorkspaceStateRepository {
+public:
+    explicit WorkspaceStateRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::optional<std::string> load();
+    void save(const std::string& json, Timestamp when);
+    void clear();
+
+private:
+    storage::Database& m_db;
+};
+
+struct CredentialRecord {
+    std::string ref;
+    CredentialKind kind = CredentialKind::Password;
+    Timestamp createdAt = 0;
+};
+
+// Bookkeeping of which opaque credential references exist. The secrets themselves live only in the
+// operating system's credential store.
+class CredentialRepository {
+public:
+    explicit CredentialRepository(storage::Database& db) : m_db(db) {}
+    void insert(const CredentialRecord& record);
+    bool remove(const std::string& ref);
+    [[nodiscard]] std::optional<CredentialRecord> get(const std::string& ref);
+    [[nodiscard]] std::vector<CredentialRecord> all();
+    void setKind(const std::string& ref, CredentialKind kind);
+
+private:
+    storage::Database& m_db;
+};
+
+}  // namespace st::sessions

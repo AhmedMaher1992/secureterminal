@@ -1,0 +1,72 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "terminal/core/Cell.h"
+#include "terminal/core/Unicode.h"
+
+namespace st::term {
+
+// History of lines that scrolled off the top of the primary screen.
+//
+// Lines are stored packed, not as Cell arrays: trailing blanks are dropped,
+// text is kept as UTF-8, and styles are kept as sparse runs (a line in the
+// default style costs no style bytes at all). Packed lines live back-to-back in
+// fixed-size chunks, so appending is O(line length), there is no per-line heap
+// allocation, and evicting the oldest line frees whole chunks as they empty.
+// Typical cost is ~1 byte per character plus ~12 bytes of overhead per line.
+class Scrollback {
+public:
+    static constexpr std::size_t kChunkBytes = 256U * 1024U;
+
+    Scrollback(ClusterTable& clusters, std::size_t maxLines);
+
+    [[nodiscard]] std::size_t size() const noexcept { return m_lines.size(); }
+    [[nodiscard]] std::size_t maxLines() const noexcept { return m_maxLines; }
+    // Total number of lines ever dropped from the front (eviction or clear).
+    [[nodiscard]] std::uint64_t evicted() const noexcept { return m_evicted; }
+    [[nodiscard]] std::size_t memoryBytes() const noexcept;
+
+    void setMaxLines(std::size_t maxLines);
+    void push(std::span<const Cell> cells, bool wrapped);
+    void clear();
+
+    // Decodes line `index` (0 = oldest) into `out`. Returns false if out of range.
+    bool read(std::size_t index, std::vector<Cell>& out, bool& wrapped) const;
+    // Removes and decodes the newest line.
+    bool popBack(std::vector<Cell>& out, bool& wrapped);
+
+private:
+    struct LineRef {
+        std::uint32_t chunk;   // absolute chunk sequence number
+        std::uint32_t offset;  // byte offset inside the chunk
+    };
+    struct Chunk {
+        std::unique_ptr<std::uint8_t[]> data;
+        std::uint32_t used = 0;
+        std::uint32_t live = 0;
+    };
+
+    void evictFront();
+    void decode(const std::uint8_t* record, std::vector<Cell>& out, bool& wrapped) const;
+    static std::size_t recordSize(const std::uint8_t* record) noexcept;
+    Chunk newChunk();
+
+    ClusterTable& m_clusters;
+    std::size_t m_maxLines;
+    std::uint64_t m_evicted = 0;
+    std::uint32_t m_firstChunkSeq = 0;
+    std::deque<Chunk> m_chunks;
+    std::deque<LineRef> m_lines;
+    std::unique_ptr<std::uint8_t[]> m_spare;
+    std::vector<std::uint8_t> m_scratch;
+    std::vector<std::uint8_t> m_runs;
+    std::vector<std::uint8_t> m_text;
+};
+
+}  // namespace st::term

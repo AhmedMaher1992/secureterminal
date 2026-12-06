@@ -1,0 +1,137 @@
+# Environment analysis and technology decisions
+
+## Environment found (2026-10-27)
+
+| Item | Result |
+|---|---|
+| OS / arch | Windows 11 (10.0.22631) x64 |
+| Repository | Empty directory, not a Git repo (initialized as part of Phase 0) |
+| CMake / Ninja / Git / Python | 4.4.2 / 1.13.0 / 2.45.2 / 3.12 (all present) |
+| winget | present |
+| Compilers at start | **none** (no MSVC, MinGW, Clang) |
+| Windows SDK, Visual Studio, Qt, vcpkg, Conan | **none** |
+| OpenSSL, SQLite, libssh2, clang-tidy, cppcheck, debuggers | **none** |
+| Admin rights | **no** |
+| Network | GitHub, Microsoft CDNs, PyPI reachable; `download.qt.io` and its mirrors effectively unreachable (< 20 KB/s or timeouts) |
+
+### What was done about it (with user approval)
+
+* Visual Studio Build Tools via winget **failed** (needs elevation, exit code 5002).
+* Installed a user-level MSVC 14.44 toolchain + Windows SDK 10.0.26100 to `D:\toolchain\msvc`
+  using Microsoft's own VS channel manifests (no admin needed).
+* Qt binaries could not be downloaded (aqtinstall; mirrors unreachable), so **Qt 6.8.3 qtbase was built from
+  source** (GitHub tag `v6.8.3`, Debug+Release, Core/Gui/Widgets/Test; network, SQL, XML, printsupport,
+  DBus disabled) into `D:\toolchain\Qt-6.8.3`.
+* The project itself only needs `QT_ROOT` (or `CMAKE_PREFIX_PATH`) pointing at any Qt 6.5+ install, so a
+  regular Qt installer/aqt install works equally well.
+
+### Follow-up environment check (2026-11-01)
+
+The initial shell did not expose the prior user-level toolchain. It was restored and completed for Phase 7:
+
+* MSVC 14.44 and Windows SDK were installed under `D:\toolchain\VSBuildTools`; Qt 6.8.3 is at
+  `D:\toolchain\Qt-6.8.3\6.8.3\msvc2022_64`.
+* mbedTLS 3.6.2 and libssh 0.11.1 were built under `D:\toolchain\deps\install`. The earlier vcpkg libssh 0.10.6
+  package could not be staged because its obsolete pkgconf/MSYS2 download returned 404; Phase 7 requires libssh 0.11
+  APIs, so CMake now enforces 0.11 or newer.
+* SQLite 3.54.1 is vendored in `third_party/sqlite`; its CMake target is self-contained.
+* Debug and Release builds and their full suites pass. The warnings-as-errors build and selected Phase 7 tests pass;
+  forwarding, jump-host, OpenSSH-import, and migration tests also pass under MSVC AddressSanitizer. With this
+  user-level toolchain, use `CMAKE_TRY_COMPILE_CONFIGURATION=Release` and
+  `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` to avoid the installed PDB server mismatch. ASan uses `/Z7`
+  embedded symbols and its matching MSVC runtime directory must be on `PATH` when running tests.
+* The app's opt-in public smoke test passed against both listed SFTP services: Rebex SSH/SFTP (including its SSH
+  terminal channel) and Wing FTP SFTP. Only authentication and read-only directory listings were performed. A
+  downloaded portable Windows OpenSSH `sshd.exe` also ran as a temporary unprivileged loopback server; the app's
+  public smoke target passed public-key SSH, PTY-channel, and SFTP checks against it.
+* No separate Linux OpenSSH server was available. `test_ssh_realworld` still skips because the Git for Windows MSYS
+  `sshd`/POSIX shell fixture is not installed; its full-screen shell/program checks therefore remain unvalidated.
+
+## Decisions
+
+| Area | Decision | Why |
+|---|---|---|
+| Language | C++20 | `<format>`, concepts, designated init; supported by MSVC 19.44, GCC 11+, Clang 15+ |
+| GUI | Qt 6 Widgets | Native look, mature text/input handling, one custom-painted terminal widget, LGPL |
+| Build | CMake >= 3.25 + Ninja Multi-Config, presets | Single build dir for Debug+Release; reproducible |
+| Tests | QtTest + CTest | Already needed for Qt; no extra dependency |
+| Storage | SQLite (later phase) | Embedded, transactional; secrets never stored |
+| Settings (now) | QSettings INI | Zero dependencies for Phase 0 |
+| Logging | In-house async logger | Needed redaction + non-blocking guarantees; ~300 lines, std-only |
+| Secrets | `CredentialStore` -> Windows Credential Manager | OS-protected; DPAPI for on-disk blobs |
+| Dependency management | vcpkg manifest mode (when SSH/SQLite are introduced) | Reproducible pinned builds on Windows |
+
+## SSH library: libssh 0.11.1 (revised in Phase 3; Phase 0 had chosen libssh2)
+
+Phase 0 picked libssh2 on paper. Phase 3 re-evaluated both libraries against the real requirements and by building
+them on this machine; the decision changed. Details: [ssh/architecture.md](ssh/architecture.md).
+
+| Criterion | libssh2 1.11.1 | libssh 0.11.1 (chosen) |
+|---|---|---|
+| License | BSD-3-Clause | LGPL-2.1-or-later (dynamic `ssh.dll`, relink obligation satisfied by shipping the DLL; no static linking) |
+| Crypto backends | OpenSSL, mbedTLS, wincng, libgcrypt | OpenSSL, mbedTLS, libgcrypt |
+| Ed25519 keys | **Only with OpenSSL** (`LIBSSH2_ED25519` is 0 in the mbedTLS backend, wincng has none) | Built in (own reference implementation), works with every backend |
+| Build on this machine | OpenSSL needs Perl + NASM (NASM missing, no admin to install) | mbedTLS 3.6.2 built from source with CMake only |
+| Non-blocking | `EAGAIN` loops, caller owns the socket | `SSH_AGAIN`, caller supplies the descriptor (`SSH_OPTIONS_FD`) |
+| Auth | password, publickey, keyboard-interactive, agent | same, plus GSSAPI |
+| Host keys | fingerprint + known_hosts API | `ssh_get_server_publickey`, SHA-256/MD5 fingerprints, public-key import (we own the trust decision) |
+| PTY resize | `libssh2_channel_request_pty_size` | `ssh_channel_change_pty_size` |
+| SFTP, forwarding | yes | yes (incl. native jump-host/ProxyJump support for the later phase) |
+| Keepalive | `libssh2_keepalive_send` (request + reply) | only `SSH_MSG_IGNORE` (`ssh_send_ignore`); no request/reply API |
+| Windows agent | none (Pageant only through a separate helper) | AF_UNIX agent sockets (`SSH_AUTH_SOCK`); **not** the OpenSSH named pipe |
+| Maintenance | conservative | active; frequent algorithm updates |
+
+**Choice: libssh with the mbedTLS backend, linked as a DLL.** The deciding facts are measured, not assumed: Ed25519 is
+required for modern servers and libssh2 provides it only through OpenSSL, which cannot be built here without extra
+tooling; libssh provides it with any backend. Costs we accept: LGPL (dynamic linking only), no request/reply keepalive
+(TCP keepalive plus `SSH_MSG_IGNORE` instead), no named-pipe agent. All use is behind `st::ssh::SshConnection` /
+`SshChannel`, so the library can be swapped.
+
+Two build pitfalls found while integrating (scripted in `tools/libssh/build-libssh.bat`): libssh's mbedTLS backend
+needs `MBEDTLS_THREADING_ALT` (otherwise `ssh_init()` fails inside `DllMain` and `ssh.dll` cannot be loaded at all),
+and the static mbedTLS needs `bcrypt.lib` at link time.
+## Top technical risks
+
+1. ~~Terminal rendering throughput~~ Measured in Phase 1: parse 100-130 MB/s, full software repaint 1.3 ms (80x24)
+   to 8.7 ms (200x60), see performance.md. Remaining risk: real window compositing at 4K/high DPI with many panes.
+2. Correct VT emulation: the engine passes unit, corpus and fuzz tests, but has not yet been run against real
+   vim/tmux/htop sessions or vttest. Next step: record real sessions into the corpus once SSH/ConPTY exist.
+3. libssh non-blocking behaviour: validated in Phase 3 (see ssh/architecture.md); jump-host nesting still open.
+4. Dependency acquisition on restricted networks (Qt mirrors blocked here; mitigated by vcpkg/source builds and documentation).
+5. ConPTY behavior differences across Windows 10 builds (version-gate and feature-detect).
+6. Unicode: `charWidth` is a compact hand-written table and there is no grapheme-cluster segmentation or bidi/shaping,
+   so ZWJ emoji and Arabic shaping are approximate. A generated width table (and possibly a shaping-aware run
+   renderer) is the likely future work.
+7. The session queue is unbounded; every transport must implement flow control.
+
+# Phase 1 decisions (terminal engine)
+
+| Decision | Choice | Alternatives considered | Why |
+|---|---|---|---|
+| Engine dependencies | `st_termcore`: C++20 standard library only | Qt types in the engine | Testable without Qt, reusable for SSH/ConPTY/Telnet/Serial, fuzzable, no `emit`/macro collisions (one was hit: a method named `emit`). |
+| Live cell | 16-byte `Cell` with direct 32-bit colors | 8-byte cell + interned style table | Screen is 30 KB; simplicity and no style GC. Memory is addressed where it matters (history). |
+| History | Packed UTF-8 + style runs in 256 KB chunks | `vector<Cell>` per line (1,346 B/line measured) | 84-101 B/line, 15x smaller, faster to append, whole-chunk eviction. 1,000,000 lines = 80 MB. |
+| Combining marks | Interned cluster table, referenced from the cell | Per-row side table; storing marks inside the cell | Cells stay self-contained so scroll/insert/delete need no side-data maintenance; bounded table. |
+| Parser | Explicit VT500 state machine, streaming UTF-8, sink interface with an ASCII-run fast path | Regex/string search; callback per byte | Correct across read boundaries, bounded memory, 100+ MB/s. |
+| Resize | Reflow the visible primary screen; history keeps its wrapping | Reflow all history; no reflow | Reflowing 1M packed lines per resize is too slow; no reflow loses wrapped text. |
+| Line identity | Stable ids (`evicted + index`) behind `LineSource` | Indices | Selections and scrolled views survive scrolling and eviction without bookkeeping. |
+| Rendering | `QPainter` per-row runs with dirty-row invalidation behind `TerminalRenderer` | QOpenGLWidget / RHI / Direct2D now | Measured costs do not justify a GPU path; the interface keeps it possible. |
+| Threading | Engine single-threaded; `TerminalSession` parses on the GUI thread in 8 ms slices | Parser thread per terminal | Deterministic and simple; slicing keeps the UI live; no locks. |
+| Mouse/keys | Pure encode functions in the engine; Qt translation in `KeyMapper` | Encoding inside the widget | Testable, mode-dependent output in one place. |
+| OSC | Titles only; OSC 52/8 ignored | Implement clipboard/hyperlinks | Security: no application-controlled clipboard writes or links by default. |
+
+No Phase 0 component was rewritten. Phase 0 changes were limited to extending `MainWindow` (a placeholder
+label became the terminal view), `main.cpp` (new options), the CMake target list, and `Settings` use.
+
+# Phase 4 decisions (sessions and storage)
+
+| Topic | Decision | Why |
+|---|---|---|
+| SQLite | Vendored amalgamation 3.54.1 (SHA3-256 verified), static, in third_party/sqlite | Known WAL-fix level, no DLL, reproducible |
+| WAL | On for empty/own databases on local disks with a fixed SQLite; else DELETE | Safe default, foreign databases untouched |
+| Threading | Connection confined to the GUI thread, synchronous | Measured ms-level operations; simpler and safer than a DB thread |
+| Schema | Normalised tables, UUID identity, per-protocol 1:1 tables, no JSON blob, no placeholder columns | Future features add tables through migrations |
+| Secrets | Windows Credential Manager behind CredentialStore; SQLite holds an opaque reference | No hard-coded key, no secrets in files |
+| Profiles | Only font family/size, scrollback, copy-on-select, colour scheme | The engine/view support nothing else yet |
+| Default scrollback | 100,000 (was a fixed 1,000,000) | Lower memory per tab; configurable in the Default profile |
+

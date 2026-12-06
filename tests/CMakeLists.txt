@@ -1,0 +1,135 @@
+cmake_minimum_required(VERSION 3.25)
+
+# Each test is a standalone QtTest executable registered with CTest.
+function(st_add_test name)
+    add_executable(${name} unit/${name}.cpp)
+    target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test)
+    target_include_directories(${name} PRIVATE unit)
+    st_apply_compiler_settings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    if(WIN32)
+        # Resolve Qt DLLs without deploying them next to each test binary.
+        get_target_property(_qt_core_loc Qt6::Core IMPORTED_LOCATION_RELEASE)
+        if(_qt_core_loc)
+            get_filename_component(_qt_bin "${_qt_core_loc}" DIRECTORY)
+            set_tests_properties(${name} PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_qt_bin}")
+        endif()
+    endif()
+endfunction()
+
+st_add_test(test_redaction st_common)
+st_add_test(test_logger st_common)
+st_add_test(test_settings st_app)
+st_add_test(test_transport st_terminal)
+st_add_test(test_recorder st_terminal)
+st_add_test(test_sshconfig st_ssh_core st_security)
+st_add_test(test_hostkeys st_security)
+
+# Persistence (SQLite) and saved sessions. No network and no UI.
+st_add_test(test_storage st_storage)
+st_add_test(test_migrations st_sessions)
+st_add_test(test_sessions st_sessions)
+st_add_test(test_sessions_security st_sessions)
+if(WIN32)
+    st_add_test(test_credentials_windows st_sessions)
+endif()
+st_add_test(test_session_ui st_ui st_sessions)
+st_add_test(test_workspace_model st_workspace)
+st_add_test(test_sftp_pure st_sftp_core)
+st_add_test(test_forwarding_pure st_forwarding_core)
+st_add_test(test_openssh_config st_sshimport)
+st_add_test(test_workspace_ui st_ui st_sessions st_workspace)
+target_link_libraries(test_workspace_ui PRIVATE ws2_32)
+set_tests_properties(test_workspace_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 600)
+
+set_tests_properties(test_session_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(ST_HAVE_SSH AND WIN32)
+    get_target_property(_ui_ssh_dll ssh IMPORTED_LOCATION_RELEASE)
+    get_filename_component(_ui_ssh_bin "${_ui_ssh_dll}" DIRECTORY)
+    set_property(TEST test_session_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ui_ssh_bin}")
+    set_property(TEST test_workspace_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ui_ssh_bin}")
+endif()
+set_tests_properties(test_storage PROPERTIES TIMEOUT 300)
+
+# SSH transport tests need libssh. Integration tests start local servers (a scriptable Python/asyncssh
+# test double and Git for Windows' OpenSSH server) and skip themselves when those are unavailable.
+if(ST_HAVE_SSH)
+    get_target_property(_ssh_dll ssh IMPORTED_LOCATION_RELEASE)
+    get_filename_component(_ssh_bin "${_ssh_dll}" DIRECTORY)
+    foreach(t IN ITEMS sshlib ssh_integration ssh_realworld sshdialogs)
+        st_add_test(test_${t} st_ssh st_ui)
+        target_compile_definitions(test_${t} PRIVATE
+            ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+        set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+    endforeach()
+    set_tests_properties(test_ssh_integration test_ssh_realworld PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
+
+    # SFTP (Phase 6): service integration tests against the asyncssh SFTP test server (no external machine needed).
+    st_add_test(test_sftp_service st_sftp st_ssh)
+    target_compile_definitions(test_sftp_service PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+    target_link_libraries(test_sftp_service PRIVATE psapi)
+    set_property(TEST test_sftp_service APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+    set_tests_properties(test_sftp_service PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+
+    if(ST_BUILD_PUBLIC_SSH_SMOKE)
+        st_add_test(test_public_sftp st_sftp st_ssh st_terminal st_termcore)
+        target_compile_definitions(test_public_sftp PRIVATE
+            ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+        target_link_libraries(test_public_sftp PRIVATE psapi)
+        set_property(TEST test_public_sftp APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        set_tests_properties(test_public_sftp PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    endif()
+
+
+    st_add_test(test_sftp_ui st_ui st_sftp st_sessions st_ssh)
+    target_compile_definitions(test_sftp_ui PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+    target_link_libraries(test_sftp_ui PRIVATE psapi)
+    set_property(TEST test_sftp_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+    set_tests_properties(test_sftp_ui PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+    # Forwarding and jump hosts (Phase 7): ForwardingService / JumpTunnel against local asyncssh servers.
+    foreach(t IN ITEMS forwarding_service jump_hosts forwarding_ui)
+        st_add_test(test_${t} st_forwarding st_sftp st_ssh st_ui)
+        target_compile_definitions(test_${t} PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+        target_link_libraries(test_${t} PRIVATE psapi ws2_32)
+        set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        set_tests_properties(test_${t} PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+    endforeach()
+endif()
+
+# Terminal engine: pure C++, linked against st_termcore only.
+foreach(t IN ITEMS parser terminal unicode altscreen scrollback resize selection input corpus fuzz)
+    st_add_test(test_${t} st_termcore)
+endforeach()
+
+# Qt-layer tests (session, key mapping, rendering). Rendering runs on the
+# offscreen platform so it needs no desktop.
+st_add_test(test_terminal_search st_ui)
+set_property(TEST test_terminal_search APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+
+foreach(t IN ITEMS session keymapper renderer view)
+    st_add_test(test_${t} st_ui)
+    set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+    if(ST_HAVE_SSH)
+        get_target_property(_ssh_dll_ui ssh IMPORTED_LOCATION_RELEASE)
+        get_filename_component(_ssh_bin_ui "${_ssh_dll_ui}" DIRECTORY)
+        set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_ui}")
+    endif()
+endforeach()
+
+# Windows local-shell tests (ConPTY). They launch real shells and need no desktop.
+if(WIN32)
+    st_add_test(test_winhandle st_platform_windows)
+    st_add_test(test_shellconfig st_shell shell32)
+    st_add_test(test_conpty st_shell)
+    st_add_test(test_localshell st_shell)
+    set_tests_properties(test_conpty test_localshell PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
+endif()
+
+add_subdirectory(performance)
+add_subdirectory(fuzz)

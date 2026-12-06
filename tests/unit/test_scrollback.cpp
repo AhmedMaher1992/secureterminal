@@ -1,0 +1,333 @@
+#include <random>
+
+#ifdef _WIN32
+#define PSAPI_VERSION 2
+#include <windows.h>
+#include <psapi.h>
+#endif
+
+#include "TestSupport.h"
+
+using namespace tt;
+
+namespace {
+
+std::vector<Cell> makeLine(const std::string& text, Style style = {}) {
+    std::vector<Cell> cells;
+    for (const char c : text) {
+        Cell cell;
+        cell.cp = static_cast<unsigned char>(c);
+        cell.fg = style.fg;
+        cell.bg = style.bg;
+        cell.attrs = style.attrs;
+        cells.push_back(cell);
+    }
+    return cells;
+}
+
+std::string textOf(const std::vector<Cell>& cells, const ClusterTable& clusters) {
+    std::string out;
+    for (const Cell& c : cells) {
+        if (!c.isContinuation()) {
+            appendCellText(out, c, clusters);
+        }
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out;
+}
+
+}  // namespace
+
+class TestScrollback : public QObject {
+    Q_OBJECT
+private slots:
+    void appendAndRead() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 100);
+        sb.push(makeLine("first"), false);
+        sb.push(makeLine("second"), true);
+        QCOMPARE(sb.size(), std::size_t{2});
+        std::vector<Cell> out;
+        bool wrapped = true;
+        QVERIFY(sb.read(0, out, wrapped));
+        COMPARE_TEXT(textOf(out, clusters), "first");
+        QVERIFY(!wrapped);
+        QVERIFY(sb.read(1, out, wrapped));
+        COMPARE_TEXT(textOf(out, clusters), "second");
+        QVERIFY(wrapped);
+        QVERIFY(!sb.read(2, out, wrapped));
+    }
+
+    void trailingBlanksAreTrimmedAndEmptyLinesWork() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 10);
+        sb.push(makeLine("ab      "), false);
+        sb.push(std::vector<Cell>(80), false);
+        sb.push(std::span<const Cell>{}, false);
+        std::vector<Cell> out;
+        bool w = false;
+        sb.read(0, out, w);
+        QCOMPARE(out.size(), std::size_t{2});
+        sb.read(1, out, w);
+        QCOMPARE(out.size(), std::size_t{0});
+        sb.read(2, out, w);
+        QCOMPARE(out.size(), std::size_t{0});
+    }
+
+    void stylesRoundTripAsSparseRuns() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 10);
+        std::vector<Cell> line = makeLine("plain");
+        for (const Cell& c : makeLine("RED", Style{indexedColor(1), kDefaultColor, attr::Bold})) {
+            line.push_back(c);
+        }
+        for (const Cell& c : makeLine("tc", Style{rgbColor(1, 2, 3), rgbColor(4, 5, 6), attr::Underline | attr::Inverse})) {
+            line.push_back(c);
+        }
+        for (const Cell& c : makeLine("end")) {
+            line.push_back(c);
+        }
+        sb.push(line, false);
+        std::vector<Cell> out;
+        bool w = false;
+        sb.read(0, out, w);
+        QCOMPARE(out.size(), line.size());
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            QCOMPARE(out[i].cp, line[i].cp);
+            QCOMPARE(out[i].fg, line[i].fg);
+            QCOMPARE(out[i].bg, line[i].bg);
+            QCOMPARE(static_cast<int>(out[i].attrs), static_cast<int>(line[i].attrs));
+        }
+    }
+
+    void coloredBlankCellsAreNotTrimmed() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 10);
+        std::vector<Cell> line = makeLine("x");
+        Cell bgCell = Cell::blank(indexedColor(4));
+        line.push_back(bgCell);
+        line.push_back(bgCell);
+        sb.push(line, false);
+        std::vector<Cell> out;
+        bool w = false;
+        sb.read(0, out, w);
+        QCOMPARE(out.size(), std::size_t{3});
+        QCOMPARE(out[2].bg, indexedColor(4));
+    }
+
+    void oldestLinesAreEvictedFirst() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 3);
+        for (int i = 0; i < 10; ++i) {
+            sb.push(makeLine("line" + std::to_string(i)), false);
+        }
+        QCOMPARE(sb.size(), std::size_t{3});
+        QCOMPARE(sb.evicted(), std::uint64_t{7});
+        std::vector<Cell> out;
+        bool w = false;
+        sb.read(0, out, w);
+        COMPARE_TEXT(textOf(out, clusters), "line7");
+        sb.read(2, out, w);
+        COMPARE_TEXT(textOf(out, clusters), "line9");
+    }
+
+    void shrinkingTheLimitTrims() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 100);
+        for (int i = 0; i < 50; ++i) {
+            sb.push(makeLine("l" + std::to_string(i)), false);
+        }
+        sb.setMaxLines(10);
+        QCOMPARE(sb.size(), std::size_t{10});
+        std::vector<Cell> out;
+        bool w = false;
+        sb.read(0, out, w);
+        COMPARE_TEXT(textOf(out, clusters), "l40");
+    }
+
+    void zeroLimitDisablesHistory() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 0);
+        sb.push(makeLine("x"), false);
+        QCOMPARE(sb.size(), std::size_t{0});
+    }
+
+    void popBackReturnsNewestAndFreesSpace() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 100);
+        sb.push(makeLine("a"), false);
+        sb.push(makeLine("b"), true);
+        std::vector<Cell> out;
+        bool w = false;
+        QVERIFY(sb.popBack(out, w));
+        COMPARE_TEXT(textOf(out, clusters), "b");
+        QVERIFY(w);
+        QCOMPARE(sb.size(), std::size_t{1});
+        sb.push(makeLine("c"), false);
+        QVERIFY(sb.popBack(out, w));
+        COMPARE_TEXT(textOf(out, clusters), "c");
+        QVERIFY(sb.popBack(out, w));
+        COMPARE_TEXT(textOf(out, clusters), "a");
+        QVERIFY(!sb.popBack(out, w));
+    }
+
+    void clearReleasesEverything() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 1000000);
+        for (int i = 0; i < 20000; ++i) {
+            sb.push(makeLine(std::string(80, 'x')), false);
+        }
+        QVERIFY(sb.memoryBytes() > 1000000);
+        sb.clear();
+        QCOMPARE(sb.size(), std::size_t{0});
+        QVERIFY(sb.memoryBytes() < Scrollback::kChunkBytes);
+        sb.push(makeLine("again"), false);
+        QCOMPARE(sb.size(), std::size_t{1});
+    }
+
+    void memoryStaysBoundedWhileStreaming() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 1000);
+        std::size_t peak = 0;
+        for (int i = 0; i < 300000; ++i) {
+            sb.push(makeLine("some typical log line number " + std::to_string(i) + " with text"), false);
+            peak = std::max(peak, sb.memoryBytes());
+        }
+        QCOMPARE(sb.size(), std::size_t{1000});
+        // 1000 lines of ~45 bytes must not retain megabytes of chunks.
+        QVERIFY2(peak < 2U * Scrollback::kChunkBytes + 64000, qPrintable(QString::number(peak)));
+    }
+
+    void randomizedStressMatchesReferenceModel() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 500);
+        std::mt19937 rng(12345);
+        std::deque<std::string> model;
+        for (int i = 0; i < 20000; ++i) {
+            const int op = static_cast<int>(rng() % 10);
+            if (op < 8) {
+                std::string text(rng() % 120, 'a');
+                for (char& c : text) {
+                    c = static_cast<char>('a' + rng() % 26);
+                }
+                while (!text.empty() && text.back() == ' ') {
+                    text.pop_back();
+                }
+                sb.push(makeLine(text), false);
+                model.push_back(text);
+                if (model.size() > 500) {
+                    model.pop_front();
+                }
+            } else if (!model.empty()) {
+                std::vector<Cell> out;
+                bool w = false;
+                QVERIFY(sb.popBack(out, w));
+                QCOMPARE(tt::qs(textOf(out, clusters)), tt::qs(model.back()));
+                model.pop_back();
+            }
+        }
+        QCOMPARE(sb.size(), model.size());
+        for (std::size_t i = 0; i < model.size(); i += 17) {
+            std::vector<Cell> out;
+            bool w = false;
+            sb.read(i, out, w);
+            QCOMPARE(tt::qs(textOf(out, clusters)), tt::qs(model[i]));
+        }
+    }
+
+    // ------------------------------------------------ through the Terminal
+    void lineIdsAreStableAcrossEviction() {
+        TerminalHarness h(10, 3, 5);
+        for (int i = 0; i < 40; ++i) {
+            h.feed("row" + std::to_string(i) + "\r\n");
+        }
+        const Terminal& t = h.term();
+        QCOMPARE(t.scrollbackSize(), std::size_t{5});
+        const auto first = t.firstLine();
+        QCOMPARE(first, std::int64_t{static_cast<std::int64_t>(t.scrollback().evicted())});
+        // 41 lines have scrolled out in total (rows 0..39 + the blank one) minus 3 on screen.
+        for (std::int64_t id = first; id < t.screenTopLine(); ++id) {
+            COMPARE_TEXT(h.lineText(id), "row" + std::to_string(id));
+        }
+        COMPARE_TEXT(h.lineText(t.screenTopLine() - 1), "row" + std::to_string(t.screenTopLine() - 1));
+    }
+
+    void historyOfAMillionLines() {
+        TerminalHarness h(80, 24, 1000000);
+        std::string chunk;
+        for (int i = 0; i < 1000; ++i) {
+            chunk += "log line " + std::to_string(i) + " the quick brown fox jumps over the lazy dog\r\n";
+        }
+        for (int i = 0; i < 100; ++i) {  // 100k lines keeps the Debug build fast
+            h.feed(chunk);
+        }
+        QCOMPARE(h.term().scrollbackSize(), std::size_t{100000 - 23});
+        COMPARE_TEXT(h.lineText(h.term().firstLine()), "log line 0 the quick brown fox jumps over the lazy dog");
+        VERIFY_INVARIANTS(h.term());
+    }
+
+#ifdef _WIN32
+    // Leak check without a leak detector: repeatedly build and destroy terminals
+    // holding large history; committed private memory must not keep growing.
+    void noMemoryGrowthAcrossRepeatedFillAndDestroy() {
+        const auto privateMB = [] {
+            PROCESS_MEMORY_COUNTERS_EX pmc{};
+            GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+            return static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
+        };
+        const std::string chunk = [] {
+            std::string s;
+            for (int i = 0; i < 1000; ++i) {
+                s += "\x1b[3" + std::to_string(i % 8) + "m中文 line " + std::to_string(i) + " e\u0301 the quick brown fox\x1b[0m\r\n";
+            }
+            return s;
+        }();
+        auto cycle = [&] {
+            TerminalHarness h(100, 30, 200000);
+            for (int i = 0; i < 100; ++i) {
+                h.feed(chunk);
+            }
+            h.term().resize(40, 10);
+            h.term().resize(100, 30);
+            h.term().clearScrollback();
+        };
+        cycle();  // warm up allocator pools
+        const double baseline = privateMB();
+        for (int i = 0; i < 8; ++i) {
+            cycle();
+        }
+        const double growth = privateMB() - baseline;
+        QVERIFY2(growth < 25.0, qPrintable(QString("private memory grew by %1 MB").arg(growth)));
+    }
+#endif
+
+    void generationAdvancesOnlyWhenLinesEnterHistory() {
+        TerminalHarness h(10, 3, 100);
+        const auto g0 = h.term().scrollbackGeneration();
+        h.feed("a\r\nb");
+        QCOMPARE(h.term().scrollbackGeneration(), g0);
+        h.feed("\r\nc\r\nd");
+        QVERIFY(h.term().scrollbackGeneration() > g0);
+    }
+
+    void scrollbackCanBeDisabled() {
+        TerminalHarness h(10, 3, 0);
+        h.feed("1\r\n2\r\n3\r\n4\r\n5");
+        QCOMPARE(h.term().scrollbackSize(), std::size_t{0});
+        COMPARE_TEXT(h.screenText(), "3\n4\n5");
+    }
+
+    void wrappedFlagSurvivesInHistory() {
+        TerminalHarness h(5, 2, 100);
+        h.feed("abcdefghij\r\nx\r\ny");  // "abcde" wraps into "fghij"
+        std::vector<Cell> scratch;
+        bool wrapped = false;
+        (void)h.term().line(h.term().firstLine(), scratch, wrapped);
+        QVERIFY(wrapped);
+    }
+};
+
+QTEST_APPLESS_MAIN(TestScrollback)
+#include "test_scrollback.moc"

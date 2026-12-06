@@ -1,0 +1,262 @@
+#include "ui/SftpController.h"
+
+#include <QDir>
+#include <QTimer>
+
+#include "app/AppPaths.h"
+#include "common/Logger.h"
+#include "sessions/SessionLauncher.h"
+#include "sessions/SessionManager.h"
+#include "sftp/SftpConnection.h"
+#include "ui/SftpBrowser.h"
+#include "ui/SshDialogs.h"
+
+namespace st::ui {
+
+using st::sftp::SftpConnection;
+
+SftpController::SftpController(QObject* parent) : QObject(parent) {}
+
+SftpController::~SftpController() { shutdown(); }
+
+SftpController::Active* SftpController::find(Id id) {
+    for (auto& a : m_active) {
+        if (a->id == id) {
+            return a.get();
+        }
+    }
+    return nullptr;
+}
+
+const SftpController::Active* SftpController::find(Id id) const {
+    for (const auto& a : m_active) {
+        if (a->id == id) {
+            return a.get();
+        }
+    }
+    return nullptr;
+}
+
+SftpBrowser* SftpController::browser(Id id) const {
+    const Active* a = find(id);
+    return a != nullptr ? a->browser.data() : nullptr;
+}
+
+SftpConnection* SftpController::connection(Id id) const {
+    const Active* a = find(id);
+    return a != nullptr ? a->connection.get() : nullptr;
+}
+
+std::vector<SftpController::Id> SftpController::ids() const {
+    std::vector<Id> out;
+    for (const auto& a : m_active) {
+        out.push_back(a->id);
+    }
+    return out;
+}
+
+bool SftpController::start(Active& a, QString& error) {
+    st::ssh::SshSessionConfig config;
+    st::security::SecureString password, passphrase;
+    std::vector<st::security::SecureString> hopPasswords, hopPassphrases;
+    QString startPath = a.launch.startPath;
+    if (a.launch.savedSessionId) {
+        if (m_manager == nullptr) {
+            error = tr("Saved sessions are not available (the session database could not be opened).");
+            return false;
+        }
+        st::sessions::SessionLauncher launcher(*m_manager, st::shell::systemDiscoveryEnvironment());
+        auto prepared = launcher.prepare(*a.launch.savedSessionId);
+        if (!prepared.ok()) {
+            error = QString::fromStdString(prepared.error().message);
+            return false;
+        }
+        st::sessions::LaunchPlan plan = std::move(prepared).value();
+        if (!plan.ssh) {
+            error = tr("SFTP is only available for SSH sessions.");
+            return false;
+        }
+        config = *plan.ssh;
+        password = std::move(plan.password);
+        passphrase = std::move(plan.passphrase);
+        hopPasswords = std::move(plan.hopPasswords);
+        hopPassphrases = std::move(plan.hopPassphrases);
+        if (auto session = m_manager->getSession(*a.launch.savedSessionId); session.ok()) {
+            startPath = QString::fromStdString(session.value().ssh.sftpStartPath);
+        }
+    } else {
+        config = a.launch.config;
+    }
+    std::shared_ptr<st::security::HostKeyStore> store = m_hostKeys ? m_hostKeys() : nullptr;
+    if (!store) {
+        if (!m_ownedStore) {
+            m_ownedStore = std::make_shared<st::security::KnownHostsFile>(
+                QDir(st::app::AppPaths::resolve().dataDir).filePath(QStringLiteral("known_hosts")).toStdString());
+        }
+        store = m_ownedStore;
+    }
+    auto connection = std::make_unique<SftpConnection>(std::move(config), std::move(store));
+    connection->setCredentials(std::move(password), std::move(passphrase));
+    for (std::size_t i = 0; i < hopPasswords.size(); ++i) {
+        connection->setHopCredentials(i, std::move(hopPasswords[i]), std::move(hopPassphrases[i]));
+    }
+    new SshPromptHandler(connection->interaction(), connection.get(), m_dialogParent);  // the terminal's dialogs, unchanged
+    a.browser->setStartPath(startPath);
+    a.connection = std::move(connection);
+    a.browser->setConnection(a.connection.get());
+    a.connection->open();
+    ST_INFO("sftp", "SFTP browser {} opened ({})", a.id, a.launch.savedSessionId ? "saved session" : "unsaved connection");
+    return true;
+}
+
+std::optional<SftpController::Id> SftpController::openForSaved(const QString& sessionId) {
+    if (m_shuttingDown) {
+        return std::nullopt;
+    }
+    if (m_manager == nullptr) {
+        emit errorOccurred(tr("Saved sessions are not available (the session database could not be opened)."));
+        return std::nullopt;
+    }
+    auto session = m_manager->getSession(sessionId.toStdString());
+    if (!session.ok()) {
+        emit errorOccurred(tr("Cannot open SFTP: %1").arg(QString::fromStdString(session.error().message)));
+        return std::nullopt;
+    }
+    if (session.value().protocol != st::sessions::Protocol::Ssh) {
+        emit errorOccurred(tr("SFTP is only available for SSH sessions."));  // local-shell sessions never offer it
+        return std::nullopt;
+    }
+    Launch launch;
+    launch.savedSessionId = session.value().id;
+    launch.title = QString::fromStdString(session.value().name);
+    return [&]() -> std::optional<Id> {
+        auto a = std::make_unique<Active>();
+        a->id = ++m_next;
+        a->launch = std::move(launch);
+        a->browser = new SftpBrowser();
+        a->browser->setTitle(a->launch.title);
+        if (m_dialogsFactory) {
+            m_dialogsFactory(*a->browser);
+        }
+        QString error;
+        if (!start(*a, error)) {
+            delete a->browser.data();
+            emit errorOccurred(tr("Cannot open SFTP: %1").arg(error));
+            return std::nullopt;
+        }
+        connect(a->browser.data(), &SftpBrowser::reconnectRequested, this, [this, id = a->id] { reconnect(id); });
+        const Id id = a->id;
+        SftpBrowser* b = a->browser.data();
+        const QString title = a->launch.title;
+        m_active.push_back(std::move(a));
+        emit opened(id, b, title);
+        return id;
+    }();
+}
+
+std::optional<SftpController::Id> SftpController::openForConfig(const st::ssh::SshSessionConfig& config, const QString& title,
+                                                                const QString& startPath) {
+    if (m_shuttingDown) {
+        return std::nullopt;
+    }
+    if (const auto problem = st::ssh::validate(config)) {
+        emit errorOccurred(tr("Cannot open SFTP: %1").arg(QString::fromStdString(*problem)));
+        return std::nullopt;
+    }
+    auto a = std::make_unique<Active>();
+    a->id = ++m_next;
+    a->launch.config = config;
+    a->launch.title = title.isEmpty() ? QString::fromStdString(st::ssh::displayName(config)) : title;
+    a->launch.startPath = startPath;
+    a->browser = new SftpBrowser();
+    a->browser->setTitle(a->launch.title);
+    if (m_dialogsFactory) {
+        m_dialogsFactory(*a->browser);
+    }
+    QString error;
+    if (!start(*a, error)) {
+        delete a->browser.data();
+        emit errorOccurred(tr("Cannot open SFTP: %1").arg(error));
+        return std::nullopt;
+    }
+    connect(a->browser.data(), &SftpBrowser::reconnectRequested, this, [this, id = a->id] { reconnect(id); });
+    const Id id = a->id;
+    SftpBrowser* b = a->browser.data();
+    const QString t = a->launch.title;
+    m_active.push_back(std::move(a));
+    emit opened(id, b, t);
+    return id;
+}
+
+void SftpController::retire(std::unique_ptr<SftpConnection> connection, bool graceful) {
+    if (!connection) {
+        return;
+    }
+    if (connection->isFinished() || !graceful) {
+        connection->abort();
+        connection.reset();  // joins the worker; it was told to stop and the socket was shut down, so this is prompt
+        return;
+    }
+    SftpConnection* raw = connection.get();
+    m_closing.push_back(std::move(connection));
+    connect(raw, &SftpConnection::finished, this, [this, raw] {
+        QTimer::singleShot(0, this, [this, raw] {
+            std::erase_if(m_closing, [raw](const auto& c) { return c.get() == raw; });
+        });
+    });
+    raw->close();  // cancels transfers, removes remote temporaries, disconnects; aborts itself after 3 s at the latest
+}
+
+void SftpController::close(Id id) {
+    const auto it = std::find_if(m_active.begin(), m_active.end(), [id](const auto& a) { return a->id == id; });
+    if (it == m_active.end()) {
+        return;
+    }
+    std::unique_ptr<Active> a = std::move(*it);
+    m_active.erase(it);
+    if (a->browser) {
+        a->browser->setConnection(nullptr);  // stop listening before the connection goes
+    }
+    emit closed(id);  // the host removes the tab
+    ST_INFO("sftp", "SFTP browser {} closed", id);
+    retire(std::move(a->connection), true);
+    delete a->browser.data();
+}
+
+bool SftpController::reconnect(Id id) {
+    Active* a = find(id);
+    if (a == nullptr || m_shuttingDown) {
+        return false;
+    }
+    ST_INFO("sftp", "manual reconnect of SFTP browser {}", id);
+    retire(std::move(a->connection), false);
+    QString error;
+    if (!start(*a, error)) {
+        emit errorOccurred(tr("Cannot reconnect: %1").arg(error));
+        return false;
+    }
+    return true;
+}
+
+void SftpController::shutdown() {
+    m_shuttingDown = true;
+    for (auto& a : m_active) {
+        if (a->browser) {
+            a->browser->setConnection(nullptr);
+        }
+        if (a->connection) {
+            a->connection->abort();
+        }
+    }
+    for (auto& c : m_closing) {
+        c->abort();
+    }
+    m_closing.clear();  // each destructor joins its (already stopping) worker
+    for (auto& a : m_active) {
+        a->connection.reset();
+        delete a->browser.data();
+    }
+    m_active.clear();
+}
+
+}  // namespace st::ui

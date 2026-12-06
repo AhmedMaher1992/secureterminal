@@ -1,0 +1,201 @@
+// Offscreen tests of the session browser model and the session editor dialog. No modal boxes are shown:
+// the editor's confirmations are replaced, and nothing here connects anywhere.
+#include <QApplication>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QElapsedTimer>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTreeView>
+#include <QtTest>
+#include <filesystem>
+
+#include "security/InMemoryCredentialStore.h"
+#include "sessions/SessionManager.h"
+#include "ui/SessionBrowser.h"
+#include "ui/SessionEditorDialog.h"
+
+using namespace st::sessions;
+using st::security::InMemoryCredentialStore;
+using st::ui::SessionBrowser;
+using st::ui::SessionEditorDialog;
+using st::ui::SessionTreeModel;
+
+namespace {
+
+SavedSession localDraft(std::string name, std::optional<Id> folder = std::nullopt) {
+    SavedSession s;
+    s.name = std::move(name);
+    s.folderId = std::move(folder);
+    s.protocol = Protocol::LocalShell;
+    return s;
+}
+
+SavedSession sshDraft(std::string name) {
+    SavedSession s;
+    s.name = std::move(name);
+    s.protocol = Protocol::Ssh;
+    s.ssh.host = "example.test";
+    s.ssh.username = "alice";
+    return s;
+}
+
+}  // namespace
+
+class SessionUiTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir m_dir;
+    std::shared_ptr<InMemoryCredentialStore> m_store;
+    std::unique_ptr<SessionManager> m_manager;
+    int m_counter = 0;
+
+    void openManager() {
+        m_store = std::make_shared<InMemoryCredentialStore>();
+        const auto path = std::filesystem::path(m_dir.path().toStdWString()) / (L"ui" + std::to_wstring(++m_counter) + L".db");
+        auto opened = SessionManager::open(path, m_store);
+        QVERIFY2(opened.ok(), opened.ok() ? "" : opened.error().message.c_str());
+        m_manager = std::move(opened).value();
+    }
+
+private slots:
+    void init() { openManager(); }
+    void cleanup() { m_manager.reset(); }
+
+    void treeModelNestsFoldersAndSessions() {
+        auto prod = m_manager->createFolder("Production", std::nullopt).value();
+        auto web = m_manager->createFolder("Web", prod.id).value();
+        QVERIFY(m_manager->createSession(localDraft("Root session")).ok());
+        QVERIFY(m_manager->createSession(localDraft("Web 1", web.id)).ok());
+
+        SessionTreeModel model;
+        model.load(m_manager->listFolders().value(), m_manager->listSessions().value());
+        QCOMPARE(model.rowCount(), 2);  // "Production" and "Root session"
+        const QModelIndex prodIndex = model.indexOf(prod.id);
+        QVERIFY(prodIndex.isValid());
+        QCOMPARE(model.kindAt(prodIndex).value(), SessionTreeModel::Kind::Folder);
+        const QModelIndex webIndex = model.indexOf(web.id);
+        QVERIFY(webIndex.isValid());
+        QCOMPARE(webIndex.parent(), prodIndex);
+        QCOMPARE(model.rowCount(webIndex), 1);
+    }
+
+    void treeModelCarriesFavoriteAndRecentMetadata() {
+        SavedSession draft = localDraft("Favorite");
+        draft.favorite = true;
+        draft.lastUsedAt = 1234;
+        auto saved = m_manager->createSession(draft);
+        QVERIFY(saved.ok());
+        QVERIFY(m_manager->recordLastUsed(saved.value().id).ok());
+        SessionTreeModel model;
+        model.load({}, m_manager->listSessions().value());
+        const QModelIndex index = model.indexOf(saved.value().id);
+        QVERIFY(index.isValid());
+        QVERIFY(index.data(SessionTreeModel::FavoriteRole).toBool());
+        QVERIFY(index.data(SessionTreeModel::LastUsedRole).toLongLong() > 0);
+    }
+
+    void browserScopesFavoritesAndRecentSessions() {
+        auto favorite = m_manager->createSession(localDraft("Favorite")).value();
+        auto recent = m_manager->createSession(localDraft("Recent")).value();
+        auto ordinary = m_manager->createSession(localDraft("Ordinary")).value();
+        auto edited = m_manager->getSession(favorite.id).value();
+        edited.favorite = true;
+        QVERIFY(m_manager->updateSession(edited).ok());
+        QVERIFY(m_manager->recordLastUsed(recent.id).ok());
+        SessionBrowser browser(*m_manager, {});
+        auto* scope = browser.findChild<QComboBox*>(QStringLiteral("sessionScope"));
+        QVERIFY(scope);
+        scope->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        QVERIFY(!browser.view()->isRowHidden(browser.model()->indexOf(favorite.id).row(), browser.model()->indexOf(favorite.id).parent()));
+        QVERIFY(browser.view()->isRowHidden(browser.model()->indexOf(recent.id).row(), browser.model()->indexOf(recent.id).parent()));
+        scope->setCurrentIndex(2);
+        QCoreApplication::processEvents();
+        QVERIFY(!browser.view()->isRowHidden(browser.model()->indexOf(recent.id).row(), browser.model()->indexOf(recent.id).parent()));
+        QVERIFY(browser.view()->isRowHidden(browser.model()->indexOf(ordinary.id).row(), browser.model()->indexOf(ordinary.id).parent()));
+    }
+
+    void thousandSessionsLoadQuickly() {
+        auto folder = m_manager->createFolder("Bulk", std::nullopt).value();
+        for (int i = 0; i < 1000; ++i) {
+            QVERIFY(m_manager->createSession(localDraft("S" + std::to_string(i), folder.id)).ok());
+        }
+        QElapsedTimer t;
+        t.start();
+        SessionTreeModel model;
+        model.load(m_manager->listFolders().value(), m_manager->listSessions().value());
+        const qint64 ms = t.elapsed();
+        QCOMPARE(model.rowCount(model.indexOf(folder.id)), 1000);
+        QVERIFY2(ms < 1000, qPrintable(QString::number(ms)));
+    }
+
+    void browserReloadsWhenTheManagerChanges() {
+        SessionBrowser browser(*m_manager, {});
+        QCOMPARE(browser.model()->rowCount(), 0);
+        auto created = m_manager->createSession(localDraft("Added elsewhere"));
+        QVERIFY(created.ok());
+        QCoreApplication::processEvents();
+        QVERIFY(browser.model()->indexOf(created.value().id).isValid());
+        QVERIFY(m_manager->deleteSession(created.value().id).ok());
+        QCoreApplication::processEvents();
+        QVERIFY(!browser.model()->indexOf(created.value().id).isValid());
+    }
+
+    void editorRejectsInvalidSessionAndWritesNothing() {
+        SessionEditorDialog dialog(*m_manager, sshDraft("Broken"), true, {});
+        dialog.setWarningConfirmation([](const QString&) { return true; });
+        dialog.hostEdit()->setText(QString());
+        dialog.accept();
+        QVERIFY(dialog.result() != QDialog::Accepted);
+        QVERIFY(m_manager->listSessions().value().empty());
+    }
+
+    void editorSavesValidSession() {
+        SessionEditorDialog dialog(*m_manager, sshDraft("Good"), true, {});
+        dialog.setWarningConfirmation([](const QString&) { return true; });
+        dialog.accept();
+        QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+        auto saved = m_manager->getSession(dialog.savedId());
+        QVERIFY(saved.ok());
+        QCOMPARE(QString::fromStdString(saved.value().ssh.host), QStringLiteral("example.test"));
+    }
+
+    void cancelWithChangesAsksAndKeepsOriginal() {
+        auto created = m_manager->createSession(sshDraft("Original")).value();
+        SessionEditorDialog dialog(*m_manager, created, false, {});
+        int asked = 0;
+        dialog.setDiscardConfirmation([&asked] {
+            ++asked;
+            return false;  // user says "keep editing"
+        });
+        dialog.nameEdit()->setText(QStringLiteral("Changed"));
+        QVERIFY(dialog.isDirty());
+        dialog.reject();
+        QCOMPARE(asked, 1);
+        QVERIFY(dialog.result() != QDialog::Rejected || dialog.isVisible() == false);
+
+        dialog.setDiscardConfirmation([&asked] {
+            ++asked;
+            return true;
+        });
+        dialog.reject();
+        QCOMPARE(asked, 2);
+        QCOMPARE(QString::fromStdString(m_manager->getSession(created.id).value().name), QStringLiteral("Original"));
+    }
+
+    void editingASessionDoesNotTouchSecretUnlessAsked() {
+        auto created = m_manager->createSession(sshDraft("WithSecret")).value();
+        st::security::SecureString secret("ui-test-secret");
+        QVERIFY(m_manager->setSecret(created.id, secret).ok());
+        SessionEditorDialog dialog(*m_manager, m_manager->getSession(created.id).value(), false, {});
+        dialog.setWarningConfirmation([](const QString&) { return true; });
+        dialog.nameEdit()->setText(QStringLiteral("Renamed"));
+        dialog.accept();
+        QCOMPARE(m_manager->secretState(created.id).value(), SecretState::Present);
+    }
+};
+
+QTEST_MAIN(SessionUiTest)
+#include "test_session_ui.moc"

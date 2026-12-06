@@ -1,0 +1,344 @@
+// Migration mechanism and the real v1 schema: new database, upgrade paths, rollback, refusal of
+// incompatible databases, and the integrity rules the schema enforces itself.
+#include <QCryptographicHash>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <filesystem>
+
+#include "sessions/Model.h"
+#include "sessions/Schema.h"
+#include "storage/Migrations.h"
+
+using namespace st::storage;
+
+namespace {
+
+std::filesystem::path pathIn(const QTemporaryDir& dir, const char* name) { return std::filesystem::path(dir.filePath(name).toStdWString()); }
+
+QByteArray hashOf(const std::filesystem::path& p) {
+    QFile f(QString::fromStdWString(p.wstring()));
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256);
+}
+
+std::vector<Migration> chain(int upTo, bool breakLast = false) {
+    std::vector<Migration> all = {
+        {1, "create items", [](Database& db) { db.exec("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)"); }},
+        {2, "add colour and backfill",
+         [](Database& db) {
+             db.exec("ALTER TABLE items ADD COLUMN colour TEXT");
+             db.exec("UPDATE items SET colour = 'red' WHERE colour IS NULL");
+         }},
+        {3, "index on colour", [](Database& db) { db.exec("CREATE INDEX idx_items_colour ON items(colour)"); }},
+        {4, "second table",
+         [](Database& db) { db.exec("CREATE TABLE tags(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id))"); }},
+    };
+    all.resize(static_cast<std::size_t>(upTo));
+    if (breakLast) {
+        all.back().apply = [](Database& db) {
+            db.exec("CREATE TABLE half_done(x INTEGER)");  // must be rolled back together with the failure
+            db.exec("THIS IS NOT SQL");
+        };
+    }
+    return all;
+}
+
+QString text(Database& db, const char* sql) { return QString::fromStdString(db.queryText(sql).value_or("<null>")); }
+
+template <class F>
+ErrorKind kindOf(F&& f) {
+    try {
+        f();
+    } catch (const StorageError& e) {
+        return e.kind();
+    }
+    return static_cast<ErrorKind>(-1);
+}
+
+}  // namespace
+
+class TestMigrations : public QObject {
+    Q_OBJECT
+private slots:
+    void newDatabaseIsBuiltToTheLatestVersion() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        QCOMPARE(currentSchemaVersion(*db), 0);
+        const auto r = migrate(*db, chain(3));
+        QCOMPARE(r.fromVersion, 0);
+        QCOMPARE(r.toVersion, 3);
+        QCOMPARE(r.applied, (std::vector<int>{1, 2, 3}));
+        QVERIFY(r.backup.empty());  // nothing to protect in a brand-new database
+        QCOMPARE(currentSchemaVersion(*db), 3);
+        QCOMPARE(db->queryInt("PRAGMA application_id").value_or(0), std::int64_t(kApplicationId));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM schema_version").value_or(0), std::int64_t(3));
+    }
+
+    void rerunningDoesNothing() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        (void)migrate(*db, chain(3));
+        const auto again = migrate(*db, chain(3));
+        QVERIFY(again.applied.empty());
+        QCOMPARE(again.toVersion, 3);
+    }
+
+    void upgradeKeepsDataTransformsItAndTakesABackup() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "a.db");
+        {
+            auto db = Database::open(path);
+            (void)migrate(*db, chain(1));
+            db->exec("INSERT INTO items(name) VALUES ('a'), ('b'), ('c')");
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, chain(4));
+        QCOMPARE(r.fromVersion, 1);
+        QCOMPARE(r.applied, (std::vector<int>{2, 3, 4}));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM items WHERE colour = 'red'").value_or(0), std::int64_t(3));  // data migrated
+        QCOMPARE(text(*db, "SELECT name FROM sqlite_master WHERE name = 'idx_items_colour'"), QString("idx_items_colour"));
+        QVERIFY(!r.backup.empty());
+        QVERIFY(r.backup.filename().string().find(".bak-v1-") != std::string::npos);
+        // The backup is the pre-upgrade database: it still has three rows and no 'colour' column.
+        OpenOptions ro;
+        ro.readOnly = true;
+        auto backup = Database::open(r.backup, ro);
+        QCOMPARE(backup->queryInt("SELECT count(*) FROM items").value_or(0), std::int64_t(3));
+        QCOMPARE(currentSchemaVersion(*backup), 1);
+        QVERIFY(kindOf([&] { (void)backup->queryInt("SELECT count(colour) FROM items"); }) != static_cast<ErrorKind>(-1));
+    }
+
+    void backupsAreLimited() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "a.db");
+        {
+            auto db = Database::open(path);
+            (void)migrate(*db, chain(1));
+        }
+        MigrationOptions o;
+        o.keepBackups = 2;
+        for (int v = 2; v <= 4; ++v) {
+            auto db = Database::open(path);
+            (void)migrate(*db, chain(v), o);
+        }
+        int backups = 0;
+        for (const auto& e : std::filesystem::directory_iterator(path.parent_path())) {
+            if (e.path().filename().string().find("a.db.bak-v") == 0) ++backups;
+        }
+        QCOMPARE(backups, 2);
+    }
+
+    void failingStepIsRolledBackAndEarlierStepsStay() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "a.db");
+        {
+            auto db = Database::open(path);
+            (void)migrate(*db, chain(1));
+            db->exec("INSERT INTO items(name) VALUES ('keep me')");
+        }
+        {
+            auto db = Database::open(path);
+            try {
+                (void)migrate(*db, chain(3, /*breakLast=*/true));
+                QFAIL("expected the migration to fail");
+            } catch (const StorageError& e) {
+                QCOMPARE(e.kind(), ErrorKind::Migration);
+                QVERIFY(std::string(e.what()).find("version 3") != std::string::npos);
+            }
+            QCOMPARE(currentSchemaVersion(*db), 2);  // v2 was committed before v3 failed
+            QCOMPARE(db->queryInt("SELECT count(*) FROM sqlite_master WHERE name = 'half_done'").value_or(1), std::int64_t(0));
+            QVERIFY(!db->inTransaction());
+            QCOMPARE(db->queryInt("SELECT count(*) FROM items").value_or(0), std::int64_t(1));
+        }
+        // After the cause is fixed the same database continues from where it stopped.
+        auto db = Database::open(path);
+        const auto r = migrate(*db, chain(4));
+        QCOMPARE(r.applied, (std::vector<int>{3, 4}));
+        QCOMPARE(currentSchemaVersion(*db), 4);
+    }
+
+    void databaseFromANewerVersionIsRefusedAndNotModified() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "a.db");
+        {
+            auto db = Database::open(path);
+            (void)migrate(*db, chain(4));
+        }
+        const auto before = hashOf(path);
+        {
+            auto db = Database::open(path);
+            QCOMPARE(kindOf([&] { (void)migrate(*db, chain(2)); }), ErrorKind::IncompatibleSchema);
+        }
+        QCOMPARE(hashOf(path), before);
+    }
+
+    void partiallyMigratedOrTamperedHistoryIsRefused() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        (void)migrate(*db, chain(3));
+        db->exec("DELETE FROM schema_version WHERE version = 2");  // gap in the history
+        QCOMPARE(kindOf([&] { (void)migrate(*db, chain(3)); }), ErrorKind::IncompatibleSchema);
+        QCOMPARE(kindOf([&] { (void)currentSchemaVersion(*db); }), ErrorKind::IncompatibleSchema);
+        db->exec("DELETE FROM schema_version");
+        QCOMPARE(kindOf([&] { (void)currentSchemaVersion(*db); }), ErrorKind::IncompatibleSchema);
+    }
+
+    void foreignDatabasesAreNeverTouched() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "other.db");
+        {
+            OpenOptions plain;
+            plain.preferWal = false;  // someone else's database: ordinary rollback-journal mode
+            auto db = Database::open(path, plain);
+            db->exec("CREATE TABLE someone_elses(id INTEGER PRIMARY KEY, data TEXT)");
+            db->exec("INSERT INTO someone_elses(data) VALUES ('precious')");
+        }
+        const auto before = hashOf(path);
+        auto db = Database::open(path);
+        QCOMPARE(kindOf([&] { (void)migrate(*db, chain(1)); }), ErrorKind::IncompatibleSchema);
+        db.reset();
+        QCOMPARE(hashOf(path), before);  // not even converted to WAL
+        auto again = Database::open(path);
+        QCOMPARE(QString::fromStdString(again->journalMode()), QString("delete"));
+        QCOMPARE(again->queryInt("SELECT count(*) FROM someone_elses").value_or(0), std::int64_t(1));
+        QCOMPARE(again->queryInt("SELECT count(*) FROM sqlite_master WHERE name = 'schema_version'").value_or(1), std::int64_t(0));
+    }
+
+    void differentApplicationIdIsRefused() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        (void)migrate(*db, chain(1));
+        db->exec("PRAGMA application_id = 12345");
+        QCOMPARE(kindOf([&] { (void)migrate(*db, chain(1)); }), ErrorKind::IncompatibleSchema);
+    }
+
+    void invalidMigrationListsAreProgrammingErrors() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        auto gap = chain(3);
+        gap.erase(gap.begin() + 1);  // versions 1, 3
+        QCOMPARE(kindOf([&] { (void)migrate(*db, gap); }), ErrorKind::Misuse);
+        auto noFn = chain(2);
+        noFn[1].apply = nullptr;
+        QCOMPARE(kindOf([&] { (void)migrate(*db, noFn); }), ErrorKind::Misuse);
+        QCOMPARE(currentSchemaVersion(*db), 0);  // nothing was applied
+    }
+
+    // ----------------------------------------------------- the real schema (version 1)
+    void realSchemaUpgradesFromVersionOneKeepingData() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v1.db");
+        {
+            auto db = Database::open(path);
+            auto all = st::sessions::sessionMigrations();
+            all.resize(1);  // a database as Phase 4 created it
+            migrate(*db, all);
+            db->exec("INSERT INTO application_settings(key, value, modified_at) VALUES ('keep', 'me', 0)");
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, st::sessions::sessionMigrations());
+        QCOMPARE(r.fromVersion, 1);
+        QCOMPARE(r.toVersion, 5);
+        QVERIFY(!r.backup.empty());
+        QCOMPARE(db->queryInt("SELECT count(*) FROM pragma_table_info('ssh_settings') WHERE name='sftp_start_path'").value_or(0), std::int64_t(1));  // a backup of the v1 file was taken first
+        QCOMPARE(db->queryInt("SELECT count(*) FROM application_settings WHERE key='keep'").value_or(0), std::int64_t(1));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM workspace_state").value_or(-1), std::int64_t(0));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM pragma_table_info('ssh_settings') WHERE name='forwarding_autostart'").value_or(0), std::int64_t(1));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM pragma_table_info('sessions') WHERE name='favorite'").value_or(0), std::int64_t(1));
+        for (const char* table : {"forwarding_rules", "jump_hops"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='") + table + "'").value_or(0), std::int64_t(1));
+        }
+    }
+
+    void phase6DatabaseWithSessionsMigratesToVersionFiveWithoutLosingAnything() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v3.db");
+        {
+            auto db = Database::open(path);
+            auto all = st::sessions::sessionMigrations();
+            all.resize(3);  // exactly what Phase 6 created
+            migrate(*db, all);
+            const auto now = 1000;
+            db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('11111111-1111-1111-1111-111111111111', 'old', 'ssh', " + std::to_string(now) + ", " + std::to_string(now) + ")");
+            db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, keepalive_enabled, keepalive_interval_s, keepalive_count_max, sftp_start_path) VALUES ('11111111-1111-1111-1111-111111111111', 'h', 22, 'u', 'automatic', 'ask', 'xterm', 15, 1, 30, 3, '/srv')");
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, st::sessions::sessionMigrations());
+        QCOMPARE(r.fromVersion, 3);
+        QCOMPARE(r.toVersion, 5);
+        QVERIFY(!r.backup.empty());
+        QCOMPARE(text(*db, "SELECT sftp_start_path FROM ssh_settings"), QString("/srv"));
+        QCOMPARE(db->queryInt("SELECT favorite FROM sessions WHERE id='11111111-1111-1111-1111-111111111111'").value_or(-1), std::int64_t(0));
+        QCOMPARE(db->queryInt("SELECT forwarding_autostart FROM ssh_settings").value_or(-1), std::int64_t(0));  // listeners are opt-in
+        QCOMPARE(db->queryInt("SELECT count(*) FROM forwarding_rules").value_or(-1), std::int64_t(0));
+        QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+    }
+
+    void realSchemaBuildsAndHasItsIndexesAndDefaults() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        const auto r = migrate(*db, st::sessions::sessionMigrations());
+        QCOMPARE(r.toVersion, 5);
+        for (const char* table : {"workspace_state", "folders", "sessions", "ssh_settings", "local_settings", "session_environment", "terminal_profiles",
+                                  "credentials", "application_settings", "schema_version"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='") + table + "'").value_or(0),
+                     std::int64_t(1));
+        }
+        for (const char* index : {"idx_folders_parent", "idx_sessions_folder", "idx_sessions_modified", "idx_sessions_last_used",
+                                  "idx_sessions_favorite", "uq_sessions_folder_name", "uq_folders_parent_name"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='") + index + "'").value_or(0),
+                     std::int64_t(1));
+        }
+        QCOMPARE(text(*db, "SELECT name FROM terminal_profiles"), QString("Default"));
+        QCOMPARE(text(*db, "SELECT id FROM terminal_profiles"), QString(st::sessions::kDefaultProfileId));
+        QCOMPARE(text(*db, "SELECT value FROM application_settings WHERE key='default_profile_id'"), QString(st::sessions::kDefaultProfileId));
+        QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+    }
+
+    void realSchemaEnforcesItsRules() {
+        QTemporaryDir dir;
+        auto db = Database::open(pathIn(dir, "a.db"));
+        (void)migrate(*db, st::sessions::sessionMigrations());
+        const std::string a = st::sessions::newId(), b = st::sessions::newId(), c = st::sessions::newId();
+        auto folder = [&](const std::string& id, const char* name, const std::string& parent) {
+            db->exec("INSERT INTO folders(id, name, parent_id, created_at, modified_at) VALUES ('" + id + "', '" + name + "', " +
+                     (parent.empty() ? "NULL" : "'" + parent + "'") + ", 0, 0)");
+        };
+        folder(a, "A", "");
+        folder(b, "B", a);
+        folder(c, "C", b);
+
+        // names: unique per parent, case-insensitive, and the root counts as one parent
+        QCOMPARE(kindOf([&] { folder(st::sessions::newId(), "a", ""); }), ErrorKind::Constraint);
+        folder(st::sessions::newId(), "A", b);  // same name under another parent is fine
+        // cycles: the trigger is the database-level backstop for the domain-level check
+        QCOMPARE(kindOf([&] { db->exec("UPDATE folders SET parent_id = '" + c + "' WHERE id = '" + a + "'"); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("UPDATE folders SET parent_id = id WHERE id = '" + a + "'"); }), ErrorKind::Constraint);
+        // foreign keys
+        QCOMPARE(kindOf([&] { folder(st::sessions::newId(), "Orphan", st::sessions::newId()); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("DELETE FROM folders WHERE id = '" + a + "'"); }), ErrorKind::Constraint);  // has children: RESTRICT
+        // UUID uniqueness / shape
+        QCOMPARE(kindOf([&] { folder(a, "Dup", ""); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { folder("short", "Bad", ""); }), ErrorKind::Constraint);
+
+        // sessions: unique names per folder, CHECKs, cascade to protocol rows, SET NULL on profile delete
+        const std::string s1 = st::sessions::newId();
+        db->exec("INSERT INTO sessions(id, name, folder_id, protocol, created_at, modified_at) VALUES ('" + s1 + "', 'srv', '" + a + "', 'ssh', 0, 0)");
+        db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, "
+                 "keepalive_enabled, keepalive_interval_s, keepalive_count_max) VALUES ('" + s1 + "', 'h', 22, 'u', 'password', 'ask', 'xterm', 15, 1, 30, 3)");
+        QCOMPARE(kindOf([&] {
+                     db->exec("INSERT INTO sessions(id, name, folder_id, protocol, created_at, modified_at) VALUES ('" + st::sessions::newId() +
+                              "', 'SRV', '" + a + "', 'local', 0, 0)");
+                 }),
+                 ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("UPDATE ssh_settings SET port = 70000 WHERE session_id = '" + s1 + "'"); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("UPDATE ssh_settings SET auth_method = 'telepathy' WHERE session_id = '" + s1 + "'"); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("DELETE FROM folders WHERE id = '" + a + "'"); }), ErrorKind::Constraint);
+        db->exec("DELETE FROM sessions WHERE id = '" + s1 + "'");
+        QCOMPARE(db->queryInt("SELECT count(*) FROM ssh_settings").value_or(1), std::int64_t(0));  // cascaded
+    }
+};
+
+QTEST_APPLESS_MAIN(TestMigrations)
+#include "test_migrations.moc"

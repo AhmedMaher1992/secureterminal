@@ -1,0 +1,335 @@
+#include "ui/WorkspaceView.h"
+
+#include <QApplication>
+#include <QEvent>
+#include <QIcon>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QSplitter>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QVBoxLayout>
+#include <unordered_set>
+
+#include "ui/ActiveTerminal.h"
+#include "ui/WorkspaceController.h"
+#include "ui/terminal/TerminalView.h"
+
+namespace st::ui {
+
+using namespace st::workspace;
+
+// ---------------------------------------------------------------- PaneFrame
+
+PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), m_pane(pane), m_tab(tab) {
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(2, 2, 2, 2);
+    layout->setSpacing(0);
+}
+
+void PaneFrame::setTerminalView(TerminalView* view) {
+    if (m_view == view) {
+        return;
+    }
+    m_view = view;
+    if (view != nullptr) {
+        layout()->addWidget(view);  // reparents; the view object itself is never recreated
+        view->show();
+    }
+}
+
+void PaneFrame::setActive(bool active, bool showBorder) {
+    if (m_active != active || m_border != showBorder) {
+        m_active = active;
+        m_border = showBorder;
+        update();
+    }
+}
+
+void PaneFrame::paintEvent(QPaintEvent* event) {
+    QFrame::paintEvent(event);
+    if (m_active && m_border) {
+        QPainter p(this);
+        p.setPen(QPen(palette().color(QPalette::Highlight), 2));
+        p.drawRect(rect().adjusted(1, 1, -1, -1));
+    }
+}
+
+// ----------------------------------------------------------------- helpers
+
+namespace {
+
+QIcon dot(const QColor& color) {
+    QPixmap pm(12, 12);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(color);
+    p.setPen(Qt::NoPen);
+    p.drawEllipse(QRectF(2, 2, 8, 8));
+    return QIcon(pm);
+}
+
+QIcon iconFor(PaneStatus s) {
+    static const QIcon green = dot(QColor(0x2e, 0xa0, 0x43)), amber = dot(QColor(0xd9, 0xa4, 0x00)), red = dot(QColor(0xd1, 0x24, 0x2f)),
+                       grey = dot(QColor(0x80, 0x80, 0x80)), orange = dot(QColor(0xe0, 0x7a, 0x1f));
+    switch (s) {
+        case PaneStatus::Running:
+        case PaneStatus::Connected: return green;
+        case PaneStatus::Connecting:
+        case PaneStatus::Authenticating:
+        case PaneStatus::HostKeyVerification: return amber;
+        case PaneStatus::Disconnecting: return orange;
+        case PaneStatus::Failed: return red;
+        case PaneStatus::Disconnected:
+        case PaneStatus::Queued:
+        case PaneStatus::Idle: return grey;
+    }
+    return grey;
+}
+
+}  // namespace
+
+// ----------------------------------------------------------- WorkspaceView
+
+WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) : QWidget(parent), m_controller(controller) {
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    m_tabs = new QTabWidget(this);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_tabs->setDocumentMode(true);
+    m_tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_tabs->tabBar()->installEventFilter(this);
+    layout->addWidget(m_tabs);
+
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (!m_syncing) {
+            m_controller.activateTab(tabAt(index));
+        }
+    });
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) { m_controller.closeTab(tabAt(index)); });
+    connect(m_tabs->tabBar(), &QTabBar::tabMoved, this, [this](int, int to) {
+        if (!m_syncing) {
+            m_controller.moveTab(tabAt(to), to);
+        }
+    });
+    connect(m_tabs->tabBar(), &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int i = m_tabs->tabBar()->tabAt(pos);
+        if (i >= 0) {
+            emit tabContextMenuRequested(tabAt(i), m_tabs->tabBar()->mapToGlobal(pos));
+        }
+    });
+
+    connect(&m_controller, &WorkspaceController::tabAdded, this, &WorkspaceView::onTabAdded);
+    connect(&m_controller, &WorkspaceController::tabRemoved, this, &WorkspaceView::onTabRemoved);
+    connect(&m_controller, &WorkspaceController::layoutChanged, this, &WorkspaceView::rebuild);
+    connect(&m_controller, &WorkspaceController::tabAppearanceChanged, this, &WorkspaceView::updateAppearance);
+    connect(&m_controller, &WorkspaceController::tabMoved, this, [this](TabId tab, int index) {
+        const int from = m_tabs->indexOf(pageFor(tab));
+        if (from >= 0 && from != index) {
+            m_syncing = true;
+            m_tabs->tabBar()->moveTab(from, index);
+            m_syncing = false;
+        }
+    });
+    connect(&m_controller, &WorkspaceController::activeTabChanged, this, [this](TabId tab) {
+        const int i = m_tabs->indexOf(pageFor(tab));
+        if (i >= 0 && i != m_tabs->currentIndex()) {
+            m_syncing = true;
+            m_tabs->setCurrentIndex(i);
+            m_syncing = false;
+        }
+    });
+    connect(&m_controller, &WorkspaceController::activePaneChanged, this, [this](TabId tab, PaneId pane) {
+        updateActiveFlags(tab);
+        if (tab == m_controller.workspace().activeTabId()) {
+            if (TerminalView* v = viewFor(pane)) {
+                v->setFocus();
+            }
+        }
+    });
+}
+
+WorkspaceView::~WorkspaceView() = default;
+
+TabId WorkspaceView::tabAt(int index) const {
+    QWidget* page = m_tabs->widget(index);
+    for (const auto& [id, p] : m_pages) {
+        if (p == page && page != nullptr) {
+            return id;
+        }
+    }
+    return kNoId;
+}
+
+QWidget* WorkspaceView::pageFor(TabId tab) const {
+    const auto it = m_pages.find(tab);
+    return it != m_pages.end() ? it->second.data() : nullptr;
+}
+
+PaneFrame* WorkspaceView::frameFor(PaneId pane) const {
+    const auto it = m_frames.find(pane);
+    return it != m_frames.end() ? it->second.data() : nullptr;
+}
+
+TerminalView* WorkspaceView::viewFor(PaneId pane) const {
+    const ActiveTerminal* t = m_controller.terminal(pane);
+    return t != nullptr ? t->view() : nullptr;
+}
+
+QSplitter* WorkspaceView::rootSplitter(TabId tab) const {
+    QWidget* page = pageFor(tab);
+    return page != nullptr ? page->findChild<QSplitter*>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+}
+
+bool WorkspaceView::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_tabs->tabBar() && event->type() == QEvent::MouseButtonDblClick) {
+        const auto* me = static_cast<QMouseEvent*>(event);
+        const int i = m_tabs->tabBar()->tabAt(me->position().toPoint());
+        if (i >= 0) {
+            emit tabRenameRequested(tabAt(i));
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void WorkspaceView::onTabAdded(TabId tab) {
+    auto* page = new QWidget(m_tabs);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    m_pages[tab] = page;
+    const int index = static_cast<int>(m_controller.workspace().tabIndex(tab).value_or(static_cast<std::size_t>(m_tabs->count())));
+    m_syncing = true;
+    m_tabs->insertTab(index, page, QString());
+    m_syncing = false;
+    rebuild(tab);
+    updateAppearance(tab);
+}
+
+void WorkspaceView::onTabRemoved(TabId tab) {
+    const auto it = m_pages.find(tab);
+    if (it == m_pages.end()) {
+        return;
+    }
+    QPointer<QWidget> page = it->second;
+    m_pages.erase(it);
+    if (page) {
+        m_syncing = true;
+        m_tabs->removeTab(m_tabs->indexOf(page));
+        m_syncing = false;
+        delete page.data();  // its frames are children; their terminals are already gone
+    }
+    for (auto f = m_frames.begin(); f != m_frames.end();) {
+        f = f->second ? std::next(f) : m_frames.erase(f);
+    }
+}
+
+QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
+    if (node.isLeaf()) {
+        PaneFrame* frame = frameFor(node.pane);
+        if (frame == nullptr) {
+            frame = new PaneFrame(node.pane, tab, pageFor(tab));
+            m_frames[node.pane] = frame;
+        }
+        if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
+            frame->setTerminalView(t->view());
+        }
+        return frame;
+    }
+    auto* splitter = new QSplitter(node.direction == SplitDirection::Horizontal ? Qt::Vertical : Qt::Horizontal);
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(4);
+    splitter->addWidget(build(*node.first, tab));
+    splitter->addWidget(build(*node.second, tab));
+    // Sizes are only proportions; QSplitter keeps them proportional when the window is resized.
+    splitter->setSizes({static_cast<int>(node.ratio * 10000), static_cast<int>((1.0 - node.ratio) * 10000)});
+    const SplitId id = node.id;
+    connect(splitter, &QSplitter::splitterMoved, this, [this, splitter, tab, id] {
+        const QList<int> s = splitter->sizes();
+        if (s.size() == 2 && s[0] + s[1] > 0) {
+            m_controller.setSplitRatio(tab, id, static_cast<double>(s[0]) / static_cast<double>(s[0] + s[1]));
+        }
+    });
+    return splitter;
+}
+
+void WorkspaceView::rebuild(TabId tab) {
+    const Tab* t = m_controller.workspace().tab(tab);
+    QWidget* page = pageFor(tab);
+    if (t == nullptr || page == nullptr) {
+        return;
+    }
+    const bool hadFocus = page->isAncestorOf(QApplication::focusWidget());
+    const auto order = m_controller.workspace().paneOrder(tab);
+    const std::unordered_set<PaneId> keep(order.begin(), order.end());
+    for (auto it = m_frames.begin(); it != m_frames.end();) {
+        PaneFrame* f = it->second.data();
+        if (f == nullptr) {
+            it = m_frames.erase(it);
+        } else if (f->tabId() == tab && keep.count(it->first) == 0) {
+            f->hide();
+            f->deleteLater();
+            it = m_frames.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    QWidget* oldRoot = rootSplitter(tab);
+    if (oldRoot == nullptr) {  // a single-leaf tab keeps its frame as the direct child
+        for (QObject* c : page->children()) {
+            if (auto* w = dynamic_cast<PaneFrame*>(c)) {
+                oldRoot = w;
+            }
+        }
+    }
+    QWidget* newRoot = build(*t->root, tab);
+    auto* layout = static_cast<QVBoxLayout*>(page->layout());
+    if (newRoot != oldRoot) {
+        layout->addWidget(newRoot);  // also takes a kept frame out of the old splitter
+        if (oldRoot != nullptr && !newRoot->isAncestorOf(oldRoot)) {
+            layout->removeWidget(oldRoot);
+            oldRoot->hide();
+            oldRoot->setParent(nullptr);
+            oldRoot->deleteLater();
+        }
+    }
+    newRoot->show();
+    updateActiveFlags(tab);
+    if (hadFocus) {
+        if (TerminalView* v = viewFor(t->activePane)) {
+            v->setFocus();
+        }
+    }
+}
+
+void WorkspaceView::updateActiveFlags(TabId tab) {
+    const Tab* t = m_controller.workspace().tab(tab);
+    if (t == nullptr) {
+        return;
+    }
+    const bool multi = m_controller.workspace().paneOrder(tab).size() > 1;
+    for (const auto& [id, f] : m_frames) {
+        if (f && f->tabId() == tab) {
+            f->setActive(id == t->activePane, multi);
+        }
+    }
+}
+
+void WorkspaceView::updateAppearance(TabId tab) {
+    const int i = m_tabs->indexOf(pageFor(tab));
+    if (i < 0) {
+        return;
+    }
+    const Workspace& ws = m_controller.workspace();
+    const PaneStatus status = ws.tabStatus(tab);
+    const QString title = m_controller.tabTitle(tab);
+    m_tabs->setTabText(i, title);
+    m_tabs->setTabIcon(i, iconFor(status));
+    m_tabs->setTabToolTip(i, QStringLiteral("%1 \u2014 %2").arg(title, QString::fromLatin1(toString(status))));
+}
+
+}  // namespace st::ui

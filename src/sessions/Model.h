@@ -1,0 +1,143 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "forwarding/ForwardTypes.h"
+#include "ssh/SshConfig.h"
+
+namespace st::sessions {
+
+using Id = std::string;           // lower-case UUID text, stable for the life of the object
+using Timestamp = std::int64_t;   // milliseconds since the Unix epoch, UTC
+
+/// Built-in terminal profile that always exists (cannot be deleted).
+inline constexpr const char* kDefaultProfileId = "00000000-0000-4000-8000-000000000001";
+/// Service name under which secrets are kept in the credential store.
+inline constexpr const char* kCredentialService = "SecureTerminal";
+
+[[nodiscard]] Id newId();
+[[nodiscard]] bool isValidId(const std::string& id);
+
+enum class Protocol { LocalShell, Ssh };
+enum class SshAuthMethod { Automatic, Password, PublicKey, KeyboardInteractive, Agent };
+enum class KnownHostPolicy { Ask, AcceptNew, Strict };
+enum class LocalShellKind { Default, Cmd, WindowsPowerShell, PowerShell, Custom };
+enum class WorkingDirMode { Home, Configured, Inherit };
+enum class CredentialKind { Password, Passphrase };
+enum class ColorScheme { Dark, Light };
+
+// Stable names stored in the database (never renamed; new values are added by migrations).
+[[nodiscard]] const char* toDb(Protocol v) noexcept;
+[[nodiscard]] const char* toDb(SshAuthMethod v) noexcept;
+[[nodiscard]] const char* toDb(KnownHostPolicy v) noexcept;
+[[nodiscard]] const char* toDb(LocalShellKind v) noexcept;
+[[nodiscard]] const char* toDb(WorkingDirMode v) noexcept;
+[[nodiscard]] const char* toDb(CredentialKind v) noexcept;
+[[nodiscard]] const char* toDb(ColorScheme v) noexcept;
+[[nodiscard]] std::optional<Protocol> protocolFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<SshAuthMethod> authFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<KnownHostPolicy> policyFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<LocalShellKind> shellKindFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<WorkingDirMode> workingDirFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<CredentialKind> credentialKindFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<ColorScheme> schemeFromDb(const std::string& s) noexcept;
+
+/// A folder of the session tree. A null parent is the root.
+struct Folder {
+    Id id;
+    std::string name;
+    std::optional<Id> parentId;
+    std::int64_t sortOrder = 0;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
+
+/// Terminal appearance and behaviour. Only settings the terminal engine and view really support.
+struct TerminalProfile {
+    Id id;
+    std::string name = "Default";
+    std::string fontFamily;            // empty: the view picks a good monospace font
+    double fontPointSize = 11.0;
+    std::int64_t scrollbackLines = 100000;
+    bool copyOnSelect = false;
+    ColorScheme colorScheme = ColorScheme::Dark;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
+
+struct SshSettings {
+    std::string host;
+    int port = 22;
+    std::string username;
+    SshAuthMethod auth = SshAuthMethod::Automatic;
+    std::string privateKeyPath;  // only for PublicKey; a path, never key material
+    KnownHostPolicy hostKeyPolicy = KnownHostPolicy::Ask;
+    std::string terminalType = "xterm-256color";
+    int connectTimeoutSeconds = 15;
+    bool keepaliveEnabled = true;
+    int keepaliveIntervalSeconds = 30;
+    int keepaliveCountMax = 3;
+    std::string sftpStartPath;  // SFTP browser start directory (absolute remote path); empty = the login directory
+    // Phase 7: configuration only, never runtime state or secrets.
+    bool forwardingAutostart = false;               // start the enabled rules when the session's forwarding connection opens
+    std::vector<st::forwarding::ForwardRule> forwards;  // ids are UUID text; sessionId is implied by the owner
+    std::vector<st::ssh::JumpHop> jumpChain;            // ProxyJump hops in connection order (credentials by reference)
+};
+
+struct EnvironmentEntry {
+    std::string name;
+    std::optional<std::string> value;  // nullopt removes the variable from the child's environment
+    friend bool operator==(const EnvironmentEntry&, const EnvironmentEntry&) = default;
+};
+
+struct LocalSettings {
+    LocalShellKind shell = LocalShellKind::Default;
+    std::string executable;  // Custom only
+    WorkingDirMode workingDirMode = WorkingDirMode::Home;
+    std::string workingDirectory;  // Configured only
+    std::vector<EnvironmentEntry> environment;
+};
+
+/// A saved connection definition: configuration only. It never owns a transport or a secret; a running
+/// connection (ActiveSession) is created from it by the SessionLauncher and is independent afterwards.
+struct SavedSession {
+    Id id;
+    std::string name;
+    std::optional<Id> folderId;
+    Protocol protocol = Protocol::LocalShell;
+    std::string description;
+    std::optional<Id> profileId;  // nullopt: the application's default profile
+    bool enabled = true;
+    std::int64_t sortOrder = 0;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+    std::optional<Timestamp> lastUsedAt;
+    bool favorite = false;
+    // Opaque reference to a secret in the credential store; the secret itself is never part of this object.
+    std::optional<std::string> credentialRef;
+    SshSettings ssh;      // meaningful when protocol == Ssh
+    LocalSettings local;  // meaningful when protocol == LocalShell
+};
+
+/// Which secret (if any) a session's authentication needs: the SSH password, or the key's passphrase.
+[[nodiscard]] std::optional<CredentialKind> credentialKindFor(const SavedSession& session) noexcept;
+
+/// One-line description for logs and diagnostics. Contains identity and connection metadata only; by construction
+/// there is nothing secret in a SavedSession, and this function never prints key paths' contents or credentials.
+[[nodiscard]] std::string describe(const SavedSession& session);
+
+/// Application-wide settings (kept apart from per-session settings).
+struct ApplicationSettings {
+    Id defaultProfileId = kDefaultProfileId;
+    LocalShellKind defaultLocalShell = LocalShellKind::Default;
+    // Startup behaviour (stored as "startup_behavior"): "none" (empty workspace), "local-shell" (default) or
+    // "restore-workspace" (relaunch the saved layout; falls back to a local shell when there is none).
+    bool openLocalShellAtStartup = true;
+    bool restoreWorkspaceAtStartup = false;
+};
+
+}  // namespace st::sessions
