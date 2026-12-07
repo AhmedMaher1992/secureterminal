@@ -251,10 +251,11 @@ Result<SavedSession> SessionManager::updateSession(SavedSession s) {
         s.credentialRef = existing->credentialRef;
         s.sortOrder = s.folderId == existing->folderId ? existing->sortOrder : m_sessions->nextSortOrder(s.folderId);
         s.modifiedAt = m_clock();
-        // A stored secret only makes sense for the role it was saved for (password vs key passphrase).
+        // A stored secret only makes sense for the role it was saved for (password vs key passphrase), and for the
+        // protocol it was saved for: an SSH password must never become a Telnet logon secret sent in clear text.
         if (s.credentialRef) {
             const auto record = m_credentialRecords->get(*s.credentialRef);
-            if (!record || credentialKindFor(s) != std::optional<CredentialKind>(record->kind)) {
+            if (!record || credentialKindFor(s) != std::optional<CredentialKind>(record->kind) || s.protocol != existing->protocol) {
                 s.credentialRef.reset();
             }
         }

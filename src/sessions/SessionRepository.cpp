@@ -16,8 +16,17 @@ constexpr const char* kSelect =
     "h.host, h.port, h.username, h.auth_method, h.private_key_path, h.host_key_policy, h.terminal_type, h.connect_timeout_s, "
     "h.keepalive_enabled, h.keepalive_interval_s, h.keepalive_count_max, "
     "l.shell_kind, l.executable, l.working_dir_mode, l.working_directory, h.sftp_start_path, h.forwarding_autostart, s.favorite, "
-    "h.reconnect_mode, h.reconnect_max_attempts, h.forward_agent, h.startup_command "
-    "FROM sessions s LEFT JOIN ssh_settings h ON h.session_id = s.id LEFT JOIN local_settings l ON l.session_id = s.id ";
+    "h.reconnect_mode, h.reconnect_max_attempts, h.forward_agent, h.startup_command, "
+    // 34.. Telnet
+    "t.host, t.port, t.terminal_type, t.connect_timeout_s, t.reconnect_mode, t.reconnect_max_attempts, "
+    // 40.. Raw TCP
+    "r.host, r.port, r.connect_timeout_s, r.local_echo, r.send_newline, r.receive_lf_as_crlf, r.reconnect_mode, r.reconnect_max_attempts, "
+    // 48.. Serial
+    "c.port_name, c.baud_rate, c.data_bits, c.parity, c.stop_bits, c.flow_control, c.dtr, c.rts, c.local_echo, c.send_newline, "
+    "c.receive_lf_as_crlf, c.reconnect_mode, c.reconnect_max_attempts "
+    "FROM sessions s LEFT JOIN ssh_settings h ON h.session_id = s.id LEFT JOIN local_settings l ON l.session_id = s.id "
+    "LEFT JOIN telnet_settings t ON t.session_id = s.id LEFT JOIN raw_settings r ON r.session_id = s.id "
+    "LEFT JOIN serial_settings c ON c.session_id = s.id ";
 
 // Auth methods of a jump hop are stored as "password;publickey:<path>;agent;keyboard-interactive".
 std::string encodeAuth(const std::vector<st::ssh::AuthMethod>& methods) {
@@ -98,6 +107,36 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
                 x.ssh.reconnectMaxAttempts = s.columnInt(31);
                 x.ssh.forwardAgent = s.columnBool(32);
                 x.ssh.startupCommand = s.columnText(33);
+            } else if (x.protocol == Protocol::Telnet) {
+                x.telnet.host = s.columnText(34);
+                x.telnet.port = s.columnInt(35);
+                x.telnet.terminalType = s.columnText(36);
+                x.telnet.connectTimeoutSeconds = s.columnInt(37);
+                x.telnet.reconnectMode = required(st::ssh::reconnectModeFromString(s.columnText(38)), "reconnect mode");
+                x.telnet.reconnectMaxAttempts = s.columnInt(39);
+            } else if (x.protocol == Protocol::RawTcp) {
+                x.raw.host = s.columnText(40);
+                x.raw.port = s.columnInt(41);
+                x.raw.connectTimeoutSeconds = s.columnInt(42);
+                x.raw.localEcho = s.columnBool(43);
+                x.raw.sendNewline = required(newlineFromDb(s.columnText(44)), "newline mode");
+                x.raw.receiveLfAsCrLf = s.columnBool(45);
+                x.raw.reconnectMode = required(st::ssh::reconnectModeFromString(s.columnText(46)), "reconnect mode");
+                x.raw.reconnectMaxAttempts = s.columnInt(47);
+            } else if (x.protocol == Protocol::Serial) {
+                x.serial.port = s.columnText(48);
+                x.serial.baudRate = s.columnInt(49);
+                x.serial.dataBits = s.columnInt(50);
+                x.serial.parity = required(parityFromDb(s.columnText(51)), "parity");
+                x.serial.stopBits = required(stopBitsFromDb(s.columnText(52)), "stop bits");
+                x.serial.flowControl = required(flowControlFromDb(s.columnText(53)), "flow control");
+                x.serial.dtr = s.columnBool(54);
+                x.serial.rts = s.columnBool(55);
+                x.serial.localEcho = s.columnBool(56);
+                x.serial.sendNewline = required(newlineFromDb(s.columnText(57)), "newline mode");
+                x.serial.receiveLfAsCrLf = s.columnBool(58);
+                x.serial.reconnectMode = required(st::ssh::reconnectModeFromString(s.columnText(59)), "reconnect mode");
+                x.serial.reconnectMaxAttempts = s.columnInt(60);
             } else {
                 x.local.shell = required(shellKindFromDb(s.columnText(23)), "shell kind");
                 x.local.executable = s.columnText(24);
@@ -120,7 +159,7 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
                 SavedSession& owner = out[it->second];
                 if (owner.protocol == Protocol::Ssh) {
                     owner.ssh.environment.emplace_back(e.columnText(1), e.columnOptionalText(2).value_or(std::string()));
-                } else {
+                } else if (owner.protocol == Protocol::LocalShell) {
                     owner.local.environment.push_back({e.columnText(1), e.columnOptionalText(2)});
                 }
             }
@@ -143,7 +182,7 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
             action.sendKind = required(logonSendFromDb(a.columnText(4)), "logon action kind");
             action.sendText = a.columnText(5);
             action.appendEnter = a.columnBool(6);
-            out[it->second].ssh.logonActions.push_back(std::move(action));
+            if (auto* actions = mutableLogonActionsOf(out[it->second])) actions->push_back(std::move(action));
         }
     }
     loadForwarding(out, index, only);
@@ -183,6 +222,8 @@ void SessionRepository::update(const SavedSession& s) {
     }
     // The protocol rows are replaced wholesale (small, and it handles a protocol change).
     for (const char* sql : {"DELETE FROM ssh_settings WHERE session_id = ?1", "DELETE FROM local_settings WHERE session_id = ?1",
+                            "DELETE FROM telnet_settings WHERE session_id = ?1", "DELETE FROM raw_settings WHERE session_id = ?1",
+                            "DELETE FROM serial_settings WHERE session_id = ?1",
                             "DELETE FROM session_environment WHERE session_id = ?1", "DELETE FROM logon_actions WHERE session_id = ?1",
                             "DELETE FROM forwarding_rules WHERE session_id = ?1", "DELETE FROM jump_hops WHERE session_id = ?1"}) {
         Statement d = m_db.prepare(sql);
@@ -215,20 +256,38 @@ void SessionRepository::insertProtocolRows(const SavedSession& s) {
                 env.run();
             }
         }
-        {
-            Statement a = m_db.prepare(
-                "INSERT INTO logon_actions(session_id, position, expect, is_regex, timeout_ms, send_kind, send_text, append_enter) "
-                "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
-            int position = 0;
-            for (const auto& action : c.logonActions) {
-                a.reset();
-                a.bind(1, s.id).bind(2, position++).bind(3, action.expect).bind(4, action.regex).bind(5, action.timeoutMs);
-                a.bind(6, toDb(action.sendKind)).bind(7, action.sendKind == LogonSendKind::Text ? action.sendText : std::string());
-                a.bind(8, action.appendEnter);
-                a.run();
-            }
-        }
+        insertLogonActions(s);
         insertForwarding(s);
+    } else if (s.protocol == Protocol::Telnet) {
+        Statement st = m_db.prepare(
+            "INSERT INTO telnet_settings(session_id, host, port, terminal_type, connect_timeout_s, reconnect_mode, reconnect_max_attempts) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+        const TelnetSettings& c = s.telnet;
+        st.bind(1, s.id).bind(2, c.host).bind(3, c.port).bind(4, c.terminalType).bind(5, c.connectTimeoutSeconds);
+        st.bind(6, std::string(st::ssh::toString(c.reconnectMode))).bind(7, c.reconnectMaxAttempts);
+        st.run();
+        insertLogonActions(s);
+    } else if (s.protocol == Protocol::RawTcp) {
+        Statement st = m_db.prepare(
+            "INSERT INTO raw_settings(session_id, host, port, connect_timeout_s, local_echo, send_newline, receive_lf_as_crlf, "
+            "reconnect_mode, reconnect_max_attempts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
+        const RawTcpSettings& c = s.raw;
+        st.bind(1, s.id).bind(2, c.host).bind(3, c.port).bind(4, c.connectTimeoutSeconds).bind(5, c.localEcho);
+        st.bind(6, toDb(c.sendNewline)).bind(7, c.receiveLfAsCrLf).bind(8, std::string(st::ssh::toString(c.reconnectMode)));
+        st.bind(9, c.reconnectMaxAttempts);
+        st.run();
+        insertLogonActions(s);
+    } else if (s.protocol == Protocol::Serial) {
+        Statement st = m_db.prepare(
+            "INSERT INTO serial_settings(session_id, port_name, baud_rate, data_bits, parity, stop_bits, flow_control, dtr, rts, "
+            "local_echo, send_newline, receive_lf_as_crlf, reconnect_mode, reconnect_max_attempts) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)");
+        const SerialSettings& c = s.serial;
+        st.bind(1, s.id).bind(2, c.port).bind(3, c.baudRate).bind(4, c.dataBits).bind(5, toDb(c.parity)).bind(6, toDb(c.stopBits));
+        st.bind(7, toDb(c.flowControl)).bind(8, c.dtr).bind(9, c.rts).bind(10, c.localEcho).bind(11, toDb(c.sendNewline));
+        st.bind(12, c.receiveLfAsCrLf).bind(13, std::string(st::ssh::toString(c.reconnectMode))).bind(14, c.reconnectMaxAttempts);
+        st.run();
+        insertLogonActions(s);
     } else {
         {
             Statement st = m_db.prepare(
@@ -243,6 +302,20 @@ void SessionRepository::insertProtocolRows(const SavedSession& s) {
             env.bind(1, s.id).bind(2, position++).bind(3, e.name).bind(4, e.value);
             env.run();
         }
+    }
+}
+
+void SessionRepository::insertLogonActions(const SavedSession& s) {
+    Statement a = m_db.prepare(
+        "INSERT INTO logon_actions(session_id, position, expect, is_regex, timeout_ms, send_kind, send_text, append_enter) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+    int position = 0;
+    for (const auto& action : logonActionsOf(s)) {
+        a.reset();
+        a.bind(1, s.id).bind(2, position++).bind(3, action.expect).bind(4, action.regex).bind(5, action.timeoutMs);
+        a.bind(6, toDb(action.sendKind)).bind(7, action.sendKind == LogonSendKind::Text ? action.sendText : std::string());
+        a.bind(8, action.appendEnter);
+        a.run();
     }
 }
 

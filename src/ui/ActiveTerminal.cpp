@@ -1,5 +1,7 @@
 #include "ui/ActiveTerminal.h"
 
+#include "conn/StreamTransport.h"
+
 #include <QDir>
 #include <algorithm>
 #include <cwchar>
@@ -181,6 +183,60 @@ void ActiveTerminal::requestShutdown() {
     }
 }
 
+st::conn::StreamTransport* ActiveTerminal::streamTransport() const noexcept { return m_stream.data(); }
+
+void ActiveTerminal::startConnection(std::unique_ptr<st::conn::StreamTransport> transport, const QString& logHost, bool unencrypted) {
+    using st::conn::StreamTransport;
+    m_autoLogDone = false;
+    m_failed = false;
+    m_ended = false;
+    m_shutdownRequested = false;
+    m_logHost = logHost;
+    m_unencrypted = unencrypted;
+    StreamTransport* stream = transport.get();
+    m_stream = stream;
+    connect(stream, &StreamTransport::notice, this, [this](const QString& m) { note(m, 33); });
+    connect(stream, &TerminalTransport::stateChanged, this, [this](TransportState s) {
+        switch (s) {
+            case TransportState::Connecting: setStatus(PaneStatus::Connecting); break;
+            case TransportState::Open: setStatus(PaneStatus::Running); break;
+            case TransportState::Closing: setStatus(PaneStatus::Disconnecting); break;
+            case TransportState::Failed: m_failed = true; setStatus(PaneStatus::Failed); break;
+            case TransportState::Closed: setStatus(m_failed ? PaneStatus::Failed : PaneStatus::Disconnected); break;
+        }
+    });
+    connect(stream, &StreamTransport::connectionFailed, this, [this](int kind, const QString& m) {
+        m_failed = true;
+        m_lastMessage = m;
+        note(tr("[Connection failed: %1]").arg(m), 31);
+        setStatus(PaneStatus::Failed);
+        emit connectionEnded({st::ssh::EndCause::Failure, static_cast<st::ssh::SshErrorKind>(kind)}, m);
+    });
+    connect(stream, &StreamTransport::ended, this, [this](StreamTransport::EndKind kind) {
+        m_ended = true;
+        if (m_failed) return;
+        // The peer closing right after the user's own input (exit, logout, Ctrl+D) is a normal end; a close at any other
+        // moment is unexpected and follows the reconnect policy.
+        const st::ssh::EndCause cause = m_shutdownRequested || kind == StreamTransport::EndKind::LocalRequest ? st::ssh::EndCause::LocalRequest
+                                        : kind == StreamTransport::EndKind::RemoteClosedAfterInput           ? st::ssh::EndCause::RemoteExit
+                                                                                                             : st::ssh::EndCause::UnexpectedEnd;
+        note(cause == st::ssh::EndCause::UnexpectedEnd ? tr("[The connection was closed by the remote side]") : tr("[Disconnected]"), 2);
+        m_lastMessage = cause == st::ssh::EndCause::UnexpectedEnd ? tr("Closed by the remote side") : tr("Disconnected");
+        setStatus(PaneStatus::Disconnected);
+        emit connectionEnded({cause, st::ssh::SshErrorKind::None}, cause == st::ssh::EndCause::UnexpectedEnd ? tr("the remote side closed the connection") : QString());
+    });
+    stream->resize(st::terminal::TerminalSize{static_cast<std::uint16_t>(m_session->terminal().cols()),
+                                              static_cast<std::uint16_t>(m_session->terminal().rows())});
+    const QString target = stream->displayTarget();
+    attach(std::move(transport));
+    setStatus(PaneStatus::Connecting);
+    note(unencrypted ? tr("Connecting to %1 (not encrypted) ...").arg(target) : tr("Opening %1 ...").arg(target), 2);
+    QPointer<StreamTransport> guard(stream);
+    QTimer::singleShot(30, this, [guard] {  // let the view settle to its real size first
+        if (guard) guard->open();
+    });
+}
+
 void ActiveTerminal::startLoopback() {
     m_autoLogDone = false;
     m_logHost = QStringLiteral("loopback");
@@ -199,6 +255,7 @@ void ActiveTerminal::startLoopback() {
 void ActiveTerminal::startLocal(const st::shell::LocalShellConfig& baseConfig) {
     st::shell::LocalShellConfig config = baseConfig;
     m_autoLogDone = false;
+    m_unencrypted = false;
     m_logHost = QSysInfo::machineHostName();
     // The profile's terminal type becomes TERM for the shell (programs like MSYS vim or ssh.exe read it), unless the
     // session's own environment settings already decide TERM.
@@ -260,6 +317,7 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     m_failed = false;
     m_ended = false;
     m_shutdownRequested = false;
+    m_unencrypted = false;
     m_logHost = QString::fromStdString(cfg.host);
     cfg.columns = static_cast<std::uint16_t>(m_session->terminal().cols());
     cfg.rows = static_cast<std::uint16_t>(m_session->terminal().rows());

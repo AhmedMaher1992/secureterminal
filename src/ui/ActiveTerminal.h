@@ -29,6 +29,9 @@ class LocalShellTransport;
 namespace st::ssh {
 class SshTransport;
 }
+namespace st::conn {
+class StreamTransport;
+}
 
 namespace st::ui {
 
@@ -59,6 +62,9 @@ public:
     /// Last human-readable reason for a failure / end of session (never contains secrets).
     [[nodiscard]] const QString& lastMessage() const noexcept { return m_lastMessage; }
     [[nodiscard]] bool agentForwardingActive() const noexcept { return m_agentForwarding; }
+    /// The current connection crosses the network in clear text (Telnet, raw TCP).
+    [[nodiscard]] bool unencrypted() const noexcept { return m_unencrypted; }
+    [[nodiscard]] st::conn::StreamTransport* streamTransport() const noexcept;
     [[nodiscard]] quint64 agentRequests() const noexcept { return m_agentRequests; }
 
     void startLocal(const st::shell::LocalShellConfig& config);
@@ -67,6 +73,9 @@ public:
     void startSsh(const st::ssh::SshSessionConfig& config, std::shared_ptr<st::security::HostKeyStore> hostKeys,
                   st::security::SecureString password, st::security::SecureString passphrase, QWidget* dialogParent,
                   std::vector<std::pair<st::security::SecureString, st::security::SecureString>> hopSecrets = {});
+    /// Starts a Telnet, raw TCP or serial connection (Phase 10). Like startSsh, calling it again after the previous
+    /// connection ended keeps the screen and scrollback. `unencrypted` marks the pane for the permanent indicator.
+    void startConnection(std::unique_ptr<st::conn::StreamTransport> transport, const QString& logHost, bool unencrypted);
     void startLoopback();
     /// Marks the pane as waiting for a connection slot (the view shows a note).
     void markQueued();
@@ -92,7 +101,8 @@ signals:
     void cleanExit();                          // a local shell exited with code 0
     void loggingStarted(const QString& path);  // the profile's automatic logging started
     void loggingFailed(const QString& message);
-    /// An SSH connection ended (failed, ended remotely, or was closed here). Never emitted for local shells.
+    /// A connection ended (failed, ended remotely, or was closed here): SSH, Telnet, raw TCP, serial. Never emitted for
+    /// local shells.
     void connectionEnded(const st::ssh::ConnectionEnd& end, const QString& reason);
     /// Agent forwarding state of the current connection (inactive again when it ends).
     void agentForwardingChanged(bool active, int channels, quint64 requests);
@@ -113,6 +123,8 @@ private:
 #ifdef ST_HAVE_SSH
     QPointer<st::ssh::SshTransport> m_ssh;
 #endif
+    QPointer<st::conn::StreamTransport> m_stream;
+    bool m_unencrypted = false;
     st::workspace::PaneStatus m_status = st::workspace::PaneStatus::Idle;
     QString m_title;
     QString m_lastMessage;

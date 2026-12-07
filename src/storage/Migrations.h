@@ -18,6 +18,11 @@ struct Migration {
     int version = 0;  // consecutive, starting at 1
     std::string name;
     std::function<void(Database&)> apply;
+    /// The step rebuilds a table that others reference (SQLite cannot widen a CHECK in place). It then runs with
+    /// foreign-key enforcement switched off around its transaction, as SQLite's documented rebuild procedure requires
+    /// (otherwise DROP TABLE would cascade into the child tables), and PRAGMA foreign_key_check must find nothing
+    /// before it commits.
+    bool rebuildsReferencedTable = false;
 };
 
 struct MigrationOptions {

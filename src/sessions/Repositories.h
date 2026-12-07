@@ -36,6 +36,7 @@ private:
     [[nodiscard]] std::vector<SavedSession> query(const std::optional<Id>& only);
     void insertProtocolRows(const SavedSession& session);
     void insertForwarding(const SavedSession& session);
+    void insertLogonActions(const SavedSession& session);
     void loadForwarding(std::vector<SavedSession>& sessions, const std::map<Id, std::size_t>& index, const std::optional<Id>& only);
     storage::Database& m_db;
 };

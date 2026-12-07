@@ -86,7 +86,7 @@ private slots:
         QVERIFY(!json.contains("SUPER-SECRET-91x"));
         QVERIFY(!json.contains(QByteArray::fromStdString(credentialRef)));
         QVERIFY(!json.contains("credentialRef") && !json.contains("savedSessionId"));
-        QVERIFY(json.contains("\"version\": 1"));
+        QVERIFY(json.contains("\"version\": 2"));  // Phase 10 format (adds Telnet, serial, raw TCP)
 
         Db b;
         const auto parsed = parseExport(json);
@@ -127,6 +127,80 @@ private slots:
         QCOMPARE(prof.highlights.size(), std::size_t(1));
     }
 
+    // Phase 10: Telnet, serial and raw TCP sessions round trip (logon actions included, secrets never); a version 1
+    // file (Phase 9) still imports; a serial "port" that names another device is refused at the preview.
+    void phase10SessionsRoundTripAndHostilePortsAreRefused() {
+        Db a;
+        SavedSession t;
+        t.name = "switch";
+        t.protocol = Protocol::Telnet;
+        t.telnet.host = "switch.lan";
+        t.telnet.port = 2323;
+        t.telnet.reconnectMode = st::ssh::ReconnectMode::Ask;
+        t.telnet.logonActions = {{"Username:", false, 4000, LogonSendKind::Text, "admin", true},
+                                 {"Password:", false, 4000, LogonSendKind::SavedSecret, "", true}};
+        SavedSession c;
+        c.name = "ups";
+        c.protocol = Protocol::Serial;
+        c.serial.port = "COM4";
+        c.serial.baudRate = 2400;
+        c.serial.flowControl = SerialFlowControl::XonXoff;
+        SavedSession w;
+        w.name = "plc";
+        w.protocol = Protocol::RawTcp;
+        w.raw.host = "plc.lan";
+        w.raw.port = 502;
+        w.raw.sendNewline = NewlineMode::CrLf;
+        for (const auto& x : {t, c, w}) QVERIFY(a.m->createSession(x).ok());
+        const auto telnetId = a.m->listSessions().value();
+        for (const auto& x : telnetId) {
+            if (x.protocol == Protocol::Telnet) QVERIFY(a.m->setSecret(x.id, st::security::SecureString("TELNET-SECRET-77")).ok());
+        }
+        const QByteArray json = exportSessions(*a.m);
+        QVERIFY(!json.contains("TELNET-SECRET-77"));
+        Db b;
+        auto parsed = parseExport(json);
+        QVERIFY2(parsed.bundle, parsed.error.c_str());
+        const auto plan = planImport(*b.m, *parsed.bundle);
+        QCOMPARE(plan.count(ImportPlan::Status::Invalid), 0);
+        const auto report = applyImport(*b.m, *parsed.bundle, plan);
+        QCOMPARE(report.sessions, 3);
+        for (const auto& got : b.m->listSessions().value()) {
+            QVERIFY(!got.credentialRef);
+            if (got.protocol == Protocol::Telnet) {
+                QCOMPARE(got.telnet.port, 2323);
+                QVERIFY(got.telnet.logonActions == t.telnet.logonActions);
+                QVERIFY(got.telnet.reconnectMode == st::ssh::ReconnectMode::Ask);
+            } else if (got.protocol == Protocol::Serial) {
+                QCOMPARE(QString::fromStdString(got.serial.port), QString("COM4"));
+                QCOMPARE(got.serial.baudRate, 2400);
+                QVERIFY(got.serial.flowControl == SerialFlowControl::XonXoff);
+            } else {
+                QVERIFY(got.protocol == Protocol::RawTcp);
+                QCOMPARE(got.raw.port, 502);
+                QVERIFY(got.raw.sendNewline == NewlineMode::CrLf);
+            }
+        }
+        // Version 1 still reads.
+        QByteArray v1 = json;
+        v1.replace("\"version\": 2", "\"version\": 1");
+        QVERIFY(parseExport(v1).bundle.has_value());
+        QByteArray v3 = json;
+        v3.replace("\"version\": 2", "\"version\": 3");
+        QVERIFY(!parseExport(v3).bundle.has_value());
+        // A hostile file naming a device as the serial port is shown as invalid and never imported.
+        QByteArray hostile = json;
+        hostile.replace("\"COM4\"", "\"\\\\\\\\.\\\\PhysicalDrive0\"");  // JSON for \\.\PhysicalDrive0
+        Db d;
+        auto bad = parseExport(hostile);
+        QVERIFY2(bad.bundle, bad.error.c_str());
+        const auto badPlan = planImport(*d.m, *bad.bundle);
+        QCOMPARE(badPlan.count(ImportPlan::Status::Invalid), 1);
+        const auto badReport = applyImport(*d.m, *bad.bundle, badPlan);
+        QCOMPARE(badReport.sessions, 2);
+        for (const auto& got : d.m->listSessions().value()) QVERIFY(got.protocol != Protocol::Serial);
+    }
+
     void importNeverOverwritesAndConflictsDefaultToSkip() {
         Db a;
         const auto saved = a.m->createSession(sshSession("web")).value();
@@ -164,10 +238,10 @@ private slots:
         QVERIFY(reject("{", "invalid JSON"));
         QVERIFY(reject("[]", "not a SecureTerminal export"));
         QVERIFY(reject(R"({"format":"other","version":1})", "not a SecureTerminal session export"));
-        QVERIFY(reject(R"({"format":"securet-sessions","version":2})", "newer version"));
+        QVERIFY(reject(R"({"format":"securet-sessions","version":3})", "newer version"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"folders":[{"key":"a","name":"A","parent":"b"},{"key":"b","name":"B","parent":"a"}]})", "cycle"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","protocol":"ssh","ssh":{"host":"h","port":70000}}]})", "out of range"));
-        QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","protocol":"telnet"}]})", "unknown value"));
+        QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","protocol":"gopher"}]})", "unknown value"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","protocol":"ssh","ssh":{"host":"h","port":"22"}}]})", "must be a number"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","folder":"nope","protocol":"ssh","ssh":{"host":"h"}}]})", "missing folder"));
         QVERIFY(reject(QByteArray(17 * 1024 * 1024, ' '), "16 MB"));

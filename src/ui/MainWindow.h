@@ -34,6 +34,8 @@ class QTabWidget;
 
 namespace st::ui {
 
+class QuickConnectDialog;
+
 class SessionBrowser;
 class SftpBrowser;
 class SftpController;
@@ -78,6 +80,7 @@ public:
     bool openSftpForActivePane();
     // Quick Connect dialog, optionally pre-filled from an ssh:// URI or user@host text.
     void quickConnect(const QString& prefill = {});
+    void quickConnectOther(const QuickConnectDialog& dialog);
 
     void setDataDirectory(const QString& dir);
     // The manager is not owned and must outlive the window. nullptr leaves the application without persistence.

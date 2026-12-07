@@ -12,6 +12,7 @@ class QCheckBox;
 class QComboBox;
 class QDialogButtonBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -70,6 +71,18 @@ public:
     /// kind: 0 = text, 1 = the saved secret
     void addLogonActionRow(const QString& expect, bool regex, double timeoutSeconds, int kind, const QString& text, bool enter);
     QDialogButtonBox* buttons() const noexcept { return m_buttons; }
+    // Phase 10 pages.
+    QLineEdit* telnetHostEdit() const noexcept { return m_telnetHost; }
+    QSpinBox* telnetPortSpin() const noexcept { return m_telnetPort; }
+    QLabel* telnetWarning() const noexcept { return m_telnetWarning; }
+    QLineEdit* rawHostEdit() const noexcept { return m_rawHost; }
+    QSpinBox* rawPortSpin() const noexcept { return m_rawPort; }
+    QCheckBox* rawEchoCheck() const noexcept { return m_rawEcho; }
+    QComboBox* rawNewlineCombo() const noexcept { return m_rawNewline; }
+    QComboBox* serialPortCombo() const noexcept { return m_serialPort; }
+    QComboBox* serialBaudCombo() const noexcept { return m_serialBaud; }
+    QComboBox* serialParityCombo() const noexcept { return m_serialParity; }
+    QComboBox* serialFlowCombo() const noexcept { return m_serialFlow; }
 
     // The two confirmations are replaceable so tests (and future automation) never block on a modal box.
     void setDiscardConfirmation(std::function<bool()> confirm) { m_confirmDiscard = std::move(confirm); }
@@ -104,6 +117,38 @@ private:
     QCheckBox* m_enabled = nullptr;
     QPlainTextEdit* m_notes = nullptr;
     QStackedWidget* m_connectionStack = nullptr;
+    // Telnet / raw TCP / serial (Phase 10)
+    struct ReconnectRow {
+        QComboBox* mode = nullptr;
+        QSpinBox* attempts = nullptr;
+    };
+    ReconnectRow addReconnectRow(QWidget* page, QFormLayout* form);
+    QLineEdit* m_telnetHost = nullptr;
+    QSpinBox* m_telnetPort = nullptr;
+    QLineEdit* m_telnetTerm = nullptr;
+    QSpinBox* m_telnetTimeout = nullptr;
+    QLabel* m_telnetWarning = nullptr;
+    ReconnectRow m_telnetReconnect;
+    QLineEdit* m_rawHost = nullptr;
+    QSpinBox* m_rawPort = nullptr;
+    QSpinBox* m_rawTimeout = nullptr;
+    QCheckBox* m_rawEcho = nullptr;
+    QComboBox* m_rawNewline = nullptr;
+    QCheckBox* m_rawLfCrLf = nullptr;
+    ReconnectRow m_rawReconnect;
+    QComboBox* m_serialPort = nullptr;
+    QComboBox* m_serialBaud = nullptr;
+    QComboBox* m_serialDataBits = nullptr;
+    QComboBox* m_serialParity = nullptr;
+    QComboBox* m_serialStopBits = nullptr;
+    QComboBox* m_serialFlow = nullptr;
+    QCheckBox* m_serialDtr = nullptr;
+    QCheckBox* m_serialRts = nullptr;
+    QCheckBox* m_serialEcho = nullptr;
+    QComboBox* m_serialNewline = nullptr;
+    QCheckBox* m_serialLfCrLf = nullptr;
+    ReconnectRow m_serialReconnect;
+    QWidget* m_sshOnlyLogon = nullptr;  // startup command and environment
     // SSH
     QLineEdit* m_host = nullptr;
     QSpinBox* m_port = nullptr;

@@ -66,3 +66,29 @@ imported session; see [ssh/agent.md](../ssh/agent.md)).
 Schema v9 adds the SSH startup command, logon actions and (per profile) highlighting rules and the links switch; SSH
 environment variables use the existing `session_environment` table. See [logon.md](logon.md) and
 [productivity/highlighting-links.md](../productivity/highlighting-links.md).
+
+## Phase 10: Telnet, serial and raw TCP sessions
+
+Schema v10 rebuilds `sessions` (wider protocol CHECK, foreign keys off during the rebuild) and adds `telnet_settings`,
+`raw_settings` and `serial_settings`. The session editor has a Connection page per protocol and the Logon tab for every
+connection type (startup command and environment stay SSH-only); Quick Connect has a protocol selector (SSH, Telnet,
+Raw TCP, Serial) with Save As; the Sessions dock and menu create each type; export/import is format version 2;
+`--session` and workspace restore need nothing protocol-specific because a pane stores only the saved session id.
+
+| Setting | Telnet | Raw TCP | Serial |
+|---|---|---|---|
+| Endpoint | host, port 23 | host, port (required) | COM1-COM256, baud, data bits, parity, stop bits, flow control, DTR/RTS |
+| Line handling | RFC 854 (Enter = CR LF) | local echo, Enter = CR / CR LF / LF, received LF as CR LF | same as raw TCP |
+| Encryption | none (shown in the editor, Quick Connect and the pane) | none | not a network link |
+| Saved secret | optional, only for "saved secret" logon steps; never handed to the transport | same | same |
+| Reconnect | off / ask / automatic | same | same (for a re-plugged USB adapter) |
+
+`logonActionsOf()`, `reconnectPolicyOf()`, `isUnencrypted()` and `endpointOf()` (`sessions/Model.h`) give the workspace
+controller protocol-independent views. A saved secret does not survive a change of protocol (an SSH password must not
+become a Telnet logon secret sent in clear text). Validation warns when a saved-secret step would run over Telnet or raw
+TCP. Serial port names are restricted to `COM<n>` so a session or an import can never name another device.
+
+A remote close is classified by the stream transport: within 2 s of the user's own input (exit, logout, Ctrl+D) it is a
+normal end; at any other moment it is unexpected and follows the reconnect policy. Network errors are retried, "port in
+use" and invalid serial settings are not.
+

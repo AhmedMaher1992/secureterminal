@@ -247,6 +247,82 @@ ALTER TABLE terminal_profiles ADD COLUMN links_enabled INTEGER NOT NULL DEFAULT 
 )sql");
 }
 
+// Phase 10: Telnet, serial and raw TCP sessions. The protocol CHECK of `sessions` is widened by rebuilding the table
+// (with foreign keys off, see Migration::rebuildsReferencedTable; every child row keeps pointing at the same id), and
+// each new protocol gets its own 1:1 settings table. Logon actions already key on the session, so all protocols share
+// logon_actions.
+void applyV10(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE sessions_v10 (
+    id             TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name           TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    folder_id      TEXT REFERENCES folders(id) ON DELETE RESTRICT,
+    protocol       TEXT NOT NULL CHECK (protocol IN ('local', 'ssh', 'telnet', 'serial', 'raw')),
+    description    TEXT NOT NULL DEFAULT '',
+    profile_id     TEXT REFERENCES terminal_profiles(id) ON DELETE SET NULL,
+    enabled        INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    credential_ref TEXT REFERENCES credentials(ref) ON DELETE SET NULL,
+    created_at     INTEGER NOT NULL,
+    modified_at    INTEGER NOT NULL,
+    last_used_at   INTEGER,
+    favorite       INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))
+) WITHOUT ROWID;
+INSERT INTO sessions_v10(id, name, folder_id, protocol, description, profile_id, enabled, sort_order, credential_ref,
+                         created_at, modified_at, last_used_at, favorite)
+    SELECT id, name, folder_id, protocol, description, profile_id, enabled, sort_order, credential_ref,
+           created_at, modified_at, last_used_at, favorite FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_v10 RENAME TO sessions;
+CREATE INDEX idx_sessions_folder ON sessions(folder_id);
+CREATE INDEX idx_sessions_modified ON sessions(modified_at);
+CREATE INDEX idx_sessions_last_used ON sessions(last_used_at);
+CREATE INDEX idx_sessions_credential ON sessions(credential_ref);
+CREATE INDEX idx_sessions_profile ON sessions(profile_id);
+CREATE INDEX idx_sessions_favorite ON sessions(favorite, last_used_at);
+CREATE UNIQUE INDEX uq_sessions_folder_name ON sessions(COALESCE(folder_id, ''), name COLLATE NOCASE);
+
+CREATE TABLE telnet_settings (
+    session_id             TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    host                   TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 253),
+    port                   INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    terminal_type          TEXT NOT NULL CHECK (length(terminal_type) BETWEEN 1 AND 64),
+    connect_timeout_s      INTEGER NOT NULL CHECK (connect_timeout_s BETWEEN 1 AND 600),
+    reconnect_mode         TEXT NOT NULL DEFAULT 'off' CHECK (reconnect_mode IN ('off', 'ask', 'automatic')),
+    reconnect_max_attempts INTEGER NOT NULL DEFAULT 8 CHECK (reconnect_max_attempts BETWEEN 1 AND 100)
+) WITHOUT ROWID;
+
+CREATE TABLE raw_settings (
+    session_id             TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    host                   TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 253),
+    port                   INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    connect_timeout_s      INTEGER NOT NULL CHECK (connect_timeout_s BETWEEN 1 AND 600),
+    local_echo             INTEGER NOT NULL DEFAULT 0 CHECK (local_echo IN (0, 1)),
+    send_newline           TEXT NOT NULL DEFAULT 'cr' CHECK (send_newline IN ('cr', 'crlf', 'lf')),
+    receive_lf_as_crlf     INTEGER NOT NULL DEFAULT 0 CHECK (receive_lf_as_crlf IN (0, 1)),
+    reconnect_mode         TEXT NOT NULL DEFAULT 'off' CHECK (reconnect_mode IN ('off', 'ask', 'automatic')),
+    reconnect_max_attempts INTEGER NOT NULL DEFAULT 8 CHECK (reconnect_max_attempts BETWEEN 1 AND 100)
+) WITHOUT ROWID;
+
+CREATE TABLE serial_settings (
+    session_id             TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    port_name              TEXT NOT NULL CHECK (length(port_name) BETWEEN 1 AND 64),
+    baud_rate              INTEGER NOT NULL CHECK (baud_rate BETWEEN 50 AND 4000000),
+    data_bits              INTEGER NOT NULL CHECK (data_bits BETWEEN 5 AND 8),
+    parity                 TEXT NOT NULL CHECK (parity IN ('none', 'odd', 'even', 'mark', 'space')),
+    stop_bits              TEXT NOT NULL CHECK (stop_bits IN ('1', '1.5', '2')),
+    flow_control           TEXT NOT NULL CHECK (flow_control IN ('none', 'rtscts', 'xonxoff')),
+    dtr                    INTEGER NOT NULL DEFAULT 1 CHECK (dtr IN (0, 1)),
+    rts                    INTEGER NOT NULL DEFAULT 1 CHECK (rts IN (0, 1)),
+    local_echo             INTEGER NOT NULL DEFAULT 0 CHECK (local_echo IN (0, 1)),
+    send_newline           TEXT NOT NULL DEFAULT 'cr' CHECK (send_newline IN ('cr', 'crlf', 'lf')),
+    receive_lf_as_crlf     INTEGER NOT NULL DEFAULT 0 CHECK (receive_lf_as_crlf IN (0, 1)),
+    reconnect_mode         TEXT NOT NULL DEFAULT 'off' CHECK (reconnect_mode IN ('off', 'ask', 'automatic')),
+    reconnect_max_attempts INTEGER NOT NULL DEFAULT 8 CHECK (reconnect_max_attempts BETWEEN 1 AND 100)
+) WITHOUT ROWID;
+)sql");
+}
+
 void applyV6(storage::Database& db) {
     db.exec(R"sql(
 CREATE TEMP TABLE v6_profile_refs AS SELECT id, profile_id FROM sessions WHERE profile_id IS NOT NULL;
@@ -302,6 +378,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {7, "automatic reconnect policy per SSH session", applyV7},
         {8, "agent forwarding opt-in per SSH session", applyV8},
         {9, "SSH startup command, logon actions, keyword highlighting and links per profile", applyV9},
+        {10, "Telnet, serial and raw TCP sessions", applyV10, true},
     };
     return migrations;
 }

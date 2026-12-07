@@ -749,6 +749,10 @@ void MainWindow::quickConnect(const QString& prefill) {
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
+    if (dialog.kind() != QuickConnectDialog::Kind::Ssh) {
+        quickConnectOther(dialog);
+        return;
+    }
     const auto config = dialog.sessionConfig();
     if (!config) {
         return;
@@ -769,6 +773,47 @@ void MainWindow::quickConnect(const QString& prefill) {
         return;
     }
     m_controller->openSsh(*config, placement);  // unsaved: Quick Connect never touches the database
+}
+// Telnet, raw TCP and serial from Quick Connect (Phase 10). Unsaved like SSH; "Save As..." opens the editor pre-filled.
+void MainWindow::quickConnectOther(const QuickConnectDialog& dialog) {
+    const Placement placement = toPlacement(dialog.placement());
+    std::optional<st::sessions::SavedSession> draft;
+    switch (dialog.kind()) {
+        case QuickConnectDialog::Kind::Telnet:
+            if (const auto c = dialog.telnetConfig()) {
+                if (!dialog.saveRequested()) {
+                    m_controller->openTelnet(*c, placement);
+                    return;
+                }
+                draft = st::sessions::SessionLauncher::fromTelnetConfig(*c, "telnet " + st::conn::displayEndpoint(c->endpoint));
+            }
+            break;
+        case QuickConnectDialog::Kind::RawTcp:
+            if (const auto c = dialog.rawConfig()) {
+                if (!dialog.saveRequested()) {
+                    m_controller->openRawTcp(*c, placement);
+                    return;
+                }
+                draft = st::sessions::SessionLauncher::fromRawConfig(*c, "raw " + st::conn::displayEndpoint(c->endpoint));
+            }
+            break;
+        case QuickConnectDialog::Kind::Serial:
+            if (const auto c = dialog.serialConfig()) {
+                if (!dialog.saveRequested()) {
+                    m_controller->openSerial(*c, placement);
+                    return;
+                }
+                draft = st::sessions::SessionLauncher::fromSerialConfig(*c, st::conn::displaySerial(*c));
+            }
+            break;
+        case QuickConnectDialog::Kind::Ssh: break;
+    }
+    if (draft && m_manager != nullptr) {
+        SessionEditorDialog editor(*m_manager, *draft, true, m_shells, this);
+        if (editor.exec() == QDialog::Accepted && !editor.savedId().empty()) {
+            m_controller->openSaved(QString::fromStdString(editor.savedId()), placement);
+        }
+    }
 }
 #else
 void MainWindow::quickConnect(const QString&) {
@@ -814,6 +859,9 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     menu->addSeparator();
     menu->addAction(tr("New &SSH Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::Ssh); });
     menu->addAction(tr("New &Local Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::LocalShell); });
+    menu->addAction(tr("New &Telnet Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::Telnet); });
+    menu->addAction(tr("New Se&rial Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::Serial); });
+    menu->addAction(tr("New &Raw TCP Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::RawTcp); });
     menu->addAction(tr("New &Folder..."), this, [this] { m_browser->newFolder(); });
     menu->addSeparator();
 #ifdef ST_HAVE_SSH

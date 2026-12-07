@@ -38,7 +38,152 @@ bool isValidId(const std::string& id) {
     return true;
 }
 
-const char* toDb(Protocol v) noexcept { return v == Protocol::Ssh ? "ssh" : "local"; }
+const char* toDb(Protocol v) noexcept {
+    switch (v) {
+        case Protocol::LocalShell: return "local";
+        case Protocol::Ssh: return "ssh";
+        case Protocol::Telnet: return "telnet";
+        case Protocol::Serial: return "serial";
+        case Protocol::RawTcp: return "raw";
+    }
+    return "local";
+}
+
+const char* toDb(NewlineMode v) noexcept {
+    switch (v) {
+        case NewlineMode::Cr: return "cr";
+        case NewlineMode::CrLf: return "crlf";
+        case NewlineMode::Lf: return "lf";
+    }
+    return "cr";
+}
+
+const char* toDb(SerialParity v) noexcept {
+    switch (v) {
+        case SerialParity::None: return "none";
+        case SerialParity::Odd: return "odd";
+        case SerialParity::Even: return "even";
+        case SerialParity::Mark: return "mark";
+        case SerialParity::Space: return "space";
+    }
+    return "none";
+}
+
+const char* toDb(SerialStopBits v) noexcept {
+    switch (v) {
+        case SerialStopBits::One: return "1";
+        case SerialStopBits::OnePointFive: return "1.5";
+        case SerialStopBits::Two: return "2";
+    }
+    return "1";
+}
+
+const char* toDb(SerialFlowControl v) noexcept {
+    switch (v) {
+        case SerialFlowControl::None: return "none";
+        case SerialFlowControl::RtsCts: return "rtscts";
+        case SerialFlowControl::XonXoff: return "xonxoff";
+    }
+    return "none";
+}
+
+std::optional<NewlineMode> newlineFromDb(const std::string& s) noexcept {
+    for (auto v : {NewlineMode::Cr, NewlineMode::CrLf, NewlineMode::Lf}) {
+        if (s == toDb(v)) return v;
+    }
+    return std::nullopt;
+}
+
+std::optional<SerialParity> parityFromDb(const std::string& s) noexcept {
+    for (auto v : {SerialParity::None, SerialParity::Odd, SerialParity::Even, SerialParity::Mark, SerialParity::Space}) {
+        if (s == toDb(v)) return v;
+    }
+    return std::nullopt;
+}
+
+std::optional<SerialStopBits> stopBitsFromDb(const std::string& s) noexcept {
+    for (auto v : {SerialStopBits::One, SerialStopBits::OnePointFive, SerialStopBits::Two}) {
+        if (s == toDb(v)) return v;
+    }
+    return std::nullopt;
+}
+
+std::optional<SerialFlowControl> flowControlFromDb(const std::string& s) noexcept {
+    for (auto v : {SerialFlowControl::None, SerialFlowControl::RtsCts, SerialFlowControl::XonXoff}) {
+        if (s == toDb(v)) return v;
+    }
+    return std::nullopt;
+}
+
+const std::vector<LogonAction>& logonActionsOf(const SavedSession& session) noexcept {
+    static const std::vector<LogonAction> none;
+    switch (session.protocol) {
+        case Protocol::Ssh: return session.ssh.logonActions;
+        case Protocol::Telnet: return session.telnet.logonActions;
+        case Protocol::Serial: return session.serial.logonActions;
+        case Protocol::RawTcp: return session.raw.logonActions;
+        case Protocol::LocalShell: break;
+    }
+    return none;
+}
+
+std::vector<LogonAction>* mutableLogonActionsOf(SavedSession& session) noexcept {
+    switch (session.protocol) {
+        case Protocol::Ssh: return &session.ssh.logonActions;
+        case Protocol::Telnet: return &session.telnet.logonActions;
+        case Protocol::Serial: return &session.serial.logonActions;
+        case Protocol::RawTcp: return &session.raw.logonActions;
+        case Protocol::LocalShell: break;
+    }
+    return nullptr;
+}
+
+std::optional<ReconnectPolicy> reconnectPolicyOf(const SavedSession& session) noexcept {
+    switch (session.protocol) {
+        case Protocol::Ssh: return ReconnectPolicy{session.ssh.reconnectMode, session.ssh.reconnectMaxAttempts};
+        case Protocol::Telnet: return ReconnectPolicy{session.telnet.reconnectMode, session.telnet.reconnectMaxAttempts};
+        case Protocol::Serial: return ReconnectPolicy{session.serial.reconnectMode, session.serial.reconnectMaxAttempts};
+        case Protocol::RawTcp: return ReconnectPolicy{session.raw.reconnectMode, session.raw.reconnectMaxAttempts};
+        case Protocol::LocalShell: break;
+    }
+    return std::nullopt;
+}
+
+bool isUnencrypted(Protocol protocol) noexcept { return protocol == Protocol::Telnet || protocol == Protocol::RawTcp; }
+
+namespace {
+std::string hostPort(const std::string& host, int port) {
+    const bool v6 = host.find(':') != std::string::npos;
+    return (v6 ? "[" + host + "]" : host) + ":" + std::to_string(port);
+}
+}  // namespace
+
+std::string endpointOf(const SavedSession& s) {
+    switch (s.protocol) {
+        case Protocol::Ssh: return (s.ssh.username.empty() ? std::string() : s.ssh.username + "@") + hostPort(s.ssh.host, s.ssh.port);
+        case Protocol::Telnet: return hostPort(s.telnet.host, s.telnet.port);
+        case Protocol::RawTcp: return hostPort(s.raw.host, s.raw.port);
+        case Protocol::Serial: {
+            static const char parity[] = {'N', 'O', 'E', 'M', 'S'};
+            const char* stop = s.serial.stopBits == SerialStopBits::One ? "1" : (s.serial.stopBits == SerialStopBits::Two ? "2" : "1.5");
+            return s.serial.port + " " + std::to_string(s.serial.baudRate) + " " + std::to_string(s.serial.dataBits) +
+                   parity[static_cast<int>(s.serial.parity)] + stop;
+        }
+        case Protocol::LocalShell: break;
+    }
+    return toDb(s.local.shell);
+}
+
+const char* displayName(Protocol protocol) noexcept {
+    switch (protocol) {
+        case Protocol::LocalShell: return "Local shell";
+        case Protocol::Ssh: return "SSH";
+        case Protocol::Telnet: return "Telnet";
+        case Protocol::Serial: return "Serial";
+        case Protocol::RawTcp: return "Raw TCP";
+    }
+    return "Local shell";
+}
 
 const char* toDb(SshAuthMethod v) noexcept {
     switch (v) {
@@ -159,8 +304,9 @@ std::string formatCustomPalette(const CustomPalette& palette) {
 }
 
 std::optional<Protocol> protocolFromDb(const std::string& s) noexcept {
-    if (s == "ssh") return Protocol::Ssh;
-    if (s == "local") return Protocol::LocalShell;
+    for (auto v : {Protocol::LocalShell, Protocol::Ssh, Protocol::Telnet, Protocol::Serial, Protocol::RawTcp}) {
+        if (s == toDb(v)) return v;
+    }
     return std::nullopt;
 }
 
@@ -209,6 +355,10 @@ std::optional<ColorScheme> schemeFromDb(const std::string& s) noexcept {
 }
 
 std::optional<CredentialKind> credentialKindFor(const SavedSession& s) noexcept {
+    if (s.protocol == Protocol::Telnet || s.protocol == Protocol::Serial || s.protocol == Protocol::RawTcp) {
+        // Only ever read by a "saved secret" logon action of this session; never given to the transport.
+        return CredentialKind::Password;
+    }
     if (s.protocol != Protocol::Ssh) {
         return std::nullopt;
     }
@@ -226,8 +376,10 @@ std::string describe(const SavedSession& s) {
     std::string out = "session " + s.id + " '" + s.name + "' (" + toDb(s.protocol) + ")";
     if (s.protocol == Protocol::Ssh) {
         out += " " + s.ssh.username + "@" + s.ssh.host + ":" + std::to_string(s.ssh.port) + " auth=" + toDb(s.ssh.auth);
-    } else {
+    } else if (s.protocol == Protocol::LocalShell) {
         out += std::string(" shell=") + toDb(s.local.shell);
+    } else {
+        out += " " + endpointOf(s);
     }
     out += s.credentialRef ? " credential=" + *s.credentialRef : " credential=none";
     return out;

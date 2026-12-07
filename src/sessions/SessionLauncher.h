@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "conn/ConnConfig.h"
 #include "security/SecureString.h"
 #include "sessions/Model.h"
 #include "sessions/Result.h"
@@ -22,6 +23,10 @@ struct LaunchPlan {
     Protocol protocol = Protocol::LocalShell;
     std::optional<st::shell::LocalShellConfig> local;
     std::optional<st::ssh::SshSessionConfig> ssh;
+    // Phase 10. These carry no secret: a "saved secret" logon step reads the credential store when it runs.
+    std::optional<st::conn::TelnetConfig> telnet;
+    std::optional<st::conn::RawTcpConfig> raw;
+    std::optional<st::conn::SerialConfig> serial;
     st::security::SecureString password;     // first password attempt (SSH, Password/Automatic)
     st::security::SecureString passphrase;   // key passphrase (SSH, PublicKey)
     // Per jump hop (index = position in ssh->jumpChain): the saved secret of the saved session the hop refers to.
@@ -48,6 +53,13 @@ public:
 
     /// Saved SSH settings -> the SSH layer's configuration (no secrets).
     [[nodiscard]] static st::ssh::SshSessionConfig toSshConfig(const SshSettings& ssh);
+    [[nodiscard]] static st::conn::TelnetConfig toTelnetConfig(const TelnetSettings& telnet);
+    [[nodiscard]] static st::conn::RawTcpConfig toRawConfig(const RawTcpSettings& raw);
+    [[nodiscard]] static st::conn::SerialConfig toSerialConfig(const SerialSettings& serial);
+    /// Quick Connect -> Save As for the Phase 10 protocols.
+    [[nodiscard]] static SavedSession fromTelnetConfig(const st::conn::TelnetConfig& config, std::string name);
+    [[nodiscard]] static SavedSession fromRawConfig(const st::conn::RawTcpConfig& config, std::string name);
+    [[nodiscard]] static SavedSession fromSerialConfig(const st::conn::SerialConfig& config, std::string name);
     /// Runtime SSH configuration -> saved settings, used by "Quick Connect -> Save As".
     [[nodiscard]] static SavedSession fromSshConfig(const st::ssh::SshSessionConfig& config, std::string name);
 

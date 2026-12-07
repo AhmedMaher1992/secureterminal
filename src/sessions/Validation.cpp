@@ -8,6 +8,7 @@
 #include <cctype>
 #include <set>
 
+#include "conn/ConnConfig.h"
 #include "ssh/SshConfig.h"
 
 namespace st::sessions {
@@ -37,7 +38,67 @@ void checkName(std::vector<Issue>& out, const std::string& field, const std::str
     }
 }
 
+void checkLogonActions(std::vector<Issue>& out, const std::string& prefix, const std::vector<LogonAction>& actions, const SavedSession& s) {
+    if (actions.size() > kMaxLogonActions) {
+        error(out, prefix + ".logonActions", "A session can have at most 32 logon actions");
+    }
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+        const auto& a = actions[i];
+        const std::string field = prefix + ".logonActions[" + std::to_string(i) + "]";
+        if (a.timeoutMs < 100 || a.timeoutMs > 600000) {
+            error(out, field, "A logon action timeout must be between 0.1 and 600 seconds");
+        }
+        if (!a.expect.empty()) {
+            if (a.expect.size() > 512 || a.expect.find('\0') != std::string::npos) {
+                error(out, field, "The expected text is too long");
+            } else if (const auto check = checkPattern(a.expect, a.regex, true); !check.ok) {
+                error(out, field, "Logon action " + std::to_string(i + 1) + ": " + check.error);
+            }
+        }
+        if (a.sendKind == LogonSendKind::SavedSecret) {
+            if (!a.sendText.empty()) {
+                error(out, field, "A step that sends the saved secret cannot also hold text");
+            }
+            if (!s.credentialRef) {
+                warning(out, field, "Logon action " + std::to_string(i + 1) +
+                                        " sends the saved secret, but this session has none saved; the step will stop the script");
+            }
+            if (isUnencrypted(s.protocol)) {
+                warning(out, field, "Logon action " + std::to_string(i + 1) + " sends the saved secret over an unencrypted " +
+                                        displayName(s.protocol) + " connection: anyone on the network path can read it");
+            }
+        } else if (a.sendText.size() > 1024 || a.sendText.find('\0') != std::string::npos) {
+            error(out, field, "The text to send must be at most 1024 characters");
+        }
+    }
+}
+
+void checkHostPort(std::vector<Issue>& out, const std::string& prefix, const std::string& host, int port) {
+    if (trimmed(host).empty()) {
+        error(out, prefix + ".host", "Host is required");
+    } else if (!st::ssh::isValidHostName(host)) {
+        error(out, prefix + ".host", "Invalid host name or address");
+    }
+    if (port < 1 || port > 65535) {
+        error(out, prefix + ".port", "Port must be between 1 and 65535");
+    }
+}
+
+void checkConnectionCommon(std::vector<Issue>& out, const std::string& prefix, int timeoutSeconds, int reconnectAttempts) {
+    if (timeoutSeconds < 1 || timeoutSeconds > 600) {
+        error(out, prefix + ".connectTimeout", "Connection timeout must be between 1 and 600 seconds");
+    }
+    if (reconnectAttempts < st::ssh::ReconnectSettings::kMinAttempts || reconnectAttempts > st::ssh::ReconnectSettings::kMaxAttempts) {
+        error(out, prefix + ".reconnectMaxAttempts", "Reconnect attempts must be between 1 and 100");
+    }
+}
+
 }  // namespace
+
+bool isValidSerialPortName(const std::string& name) {
+    // Only COM ports by number: a saved session can never name another device (a disk, a pipe, ...).
+    return st::conn::isValidComPortName(name);
+}
 
 std::string trimmed(const std::string& text) {
     std::size_t b = 0;
@@ -187,34 +248,7 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
         if (c.startupCommand.size() > 4096 || hasControl(c.startupCommand)) {
             error(out, "ssh.startupCommand", "The startup command must be one line of at most 4096 characters");
         }
-        if (c.logonActions.size() > kMaxLogonActions) {
-            error(out, "ssh.logonActions", "A session can have at most 32 logon actions");
-        }
-        for (std::size_t i = 0; i < c.logonActions.size(); ++i) {
-            const auto& a = c.logonActions[i];
-            const std::string field = "ssh.logonActions[" + std::to_string(i) + "]";
-            if (a.timeoutMs < 100 || a.timeoutMs > 600000) {
-                error(out, field, "A logon action timeout must be between 0.1 and 600 seconds");
-            }
-            if (!a.expect.empty()) {
-                if (a.expect.size() > 512 || a.expect.find('\0') != std::string::npos) {
-                    error(out, field, "The expected text is too long");
-                } else if (const auto check = checkPattern(a.expect, a.regex, true); !check.ok) {
-                    error(out, field, "Logon action " + std::to_string(i + 1) + ": " + check.error);
-                }
-            }
-            if (a.sendKind == LogonSendKind::SavedSecret) {
-                if (!a.sendText.empty()) {
-                    error(out, field, "A step that sends the saved secret cannot also hold text");
-                }
-                if (!s.credentialRef) {
-                    warning(out, field, "Logon action " + std::to_string(i + 1) +
-                                            " sends the saved secret, but this session has none saved; the step will stop the script");
-                }
-            } else if (a.sendText.size() > 1024 || a.sendText.find('\0') != std::string::npos) {
-                error(out, field, "The text to send must be at most 1024 characters");
-            }
-        }
+        checkLogonActions(out, "ssh", c.logonActions, s);
         for (std::size_t i = 0; i < c.forwards.size(); ++i) {
             if (const auto problem = st::forwarding::validate(c.forwards[i])) {
                 error(out, "ssh.forwards[" + std::to_string(i) + "]", *problem);
@@ -242,6 +276,38 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
         } else if (!c.privateKeyPath.empty() && hasControl(c.privateKeyPath)) {
             error(out, "ssh.privateKeyPath", "Invalid private key path");
         }
+    } else if (s.protocol == Protocol::Telnet) {
+        const TelnetSettings& c = s.telnet;
+        checkHostPort(out, "telnet", c.host, c.port);
+        checkConnectionCommon(out, "telnet", c.connectTimeoutSeconds, c.reconnectMaxAttempts);
+        if (!st::ssh::isValidTerminalType(c.terminalType)) {
+            error(out, "telnet.terminalType", "Invalid terminal type");
+        }
+        checkLogonActions(out, "telnet", c.logonActions, s);
+    } else if (s.protocol == Protocol::RawTcp) {
+        const RawTcpSettings& c = s.raw;
+        checkHostPort(out, "raw", c.host, c.port);
+        checkConnectionCommon(out, "raw", c.connectTimeoutSeconds, c.reconnectMaxAttempts);
+        checkLogonActions(out, "raw", c.logonActions, s);
+    } else if (s.protocol == Protocol::Serial) {
+        const SerialSettings& c = s.serial;
+        if (!isValidSerialPortName(c.port)) {
+            error(out, "serial.port", "The serial port must be a COM port such as COM3");
+        }
+        if (c.baudRate < 50 || c.baudRate > 4000000) {
+            error(out, "serial.baudRate", "Baud rate must be between 50 and 4,000,000");
+        }
+        if (c.dataBits < 5 || c.dataBits > 8) {
+            error(out, "serial.dataBits", "Data bits must be 5, 6, 7 or 8");
+        }
+        if (c.stopBits == SerialStopBits::OnePointFive && c.dataBits != 5) {
+            error(out, "serial.stopBits", "1.5 stop bits are only possible with 5 data bits");
+        }
+        if (c.stopBits == SerialStopBits::Two && c.dataBits == 5) {
+            error(out, "serial.stopBits", "2 stop bits are not possible with 5 data bits (use 1.5)");
+        }
+        checkConnectionCommon(out, "serial", 15, c.reconnectMaxAttempts);
+        checkLogonActions(out, "serial", c.logonActions, s);
     } else {
         const LocalSettings& l = s.local;
         if (l.shell == LocalShellKind::Custom) {

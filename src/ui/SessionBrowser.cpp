@@ -86,7 +86,7 @@ void SessionTreeModel::load(const std::vector<Folder>& folders, const std::vecto
         parent->appendRow(items[i]);
     }
     for (const auto& s : sessions) {
-        auto* item = new QStandardItem(s.protocol == Protocol::Ssh ? sshIcon : localIcon, q(s.name));
+        auto* item = new QStandardItem(s.protocol == Protocol::LocalShell ? localIcon : sshIcon, q(s.name));
         item->setEditable(false);
         item->setData(static_cast<int>(Kind::Session), KindRole);
         item->setData(q(s.id), IdRole);
@@ -94,8 +94,9 @@ void SessionTreeModel::load(const std::vector<Folder>& folders, const std::vecto
         item->setData(s.favorite, FavoriteRole);
         item->setData(s.lastUsedAt ? QVariant::fromValue<qlonglong>(*s.lastUsedAt) : QVariant(), LastUsedRole);
         if (s.favorite) item->setText(QStringLiteral("★ ") + q(s.name));
-        QString tip = s.protocol == Protocol::Ssh ? QStringLiteral("%1@%2:%3 (SSH)").arg(q(s.ssh.username), q(s.ssh.host)).arg(s.ssh.port)
-                                                   : QStringLiteral("Local shell");
+        QString tip = s.protocol == Protocol::LocalShell ? QStringLiteral("Local shell")
+                                                         : QStringLiteral("%1 (%2)").arg(q(endpointOf(s)), QString::fromLatin1(displayName(s.protocol)));
+        if (isUnencrypted(s.protocol)) tip += tr(" - not encrypted");
         if (!s.description.empty()) {
             tip += QStringLiteral("\n") + q(s.description);
         }
@@ -349,7 +350,7 @@ void SessionBrowser::newSession(Protocol protocol) {
     SavedSession s;
     s.protocol = protocol;
     s.folderId = currentFolderForNewItems();
-    s.name = protocol == Protocol::Ssh ? u8(tr("New SSH session")) : u8(tr("New local session"));
+    s.name = protocol == Protocol::LocalShell ? u8(tr("New local session")) : u8(tr("New %1 session").arg(QString::fromLatin1(displayName(protocol))));
     SessionEditorDialog dialog(m_manager, s, true, m_shells, this);
     if (dialog.exec() == QDialog::Accepted) {
         reload();
@@ -572,6 +573,9 @@ void SessionBrowser::showContextMenu(const QPoint& pos) {
     }
     menu.addAction(tr("New SSH session..."), this, [this] { newSession(Protocol::Ssh); });
     menu.addAction(tr("New local shell session..."), this, [this] { newSession(Protocol::LocalShell); });
+    menu.addAction(tr("New Telnet session..."), this, [this] { newSession(Protocol::Telnet); });
+    menu.addAction(tr("New serial session..."), this, [this] { newSession(Protocol::Serial); });
+    menu.addAction(tr("New raw TCP session..."), this, [this] { newSession(Protocol::RawTcp); });
     menu.addAction(tr("New folder..."), this, &SessionBrowser::newFolder);
     menu.addSeparator();
     menu.addAction(tr("Refresh"), this, &SessionBrowser::reload);

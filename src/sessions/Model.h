@@ -24,7 +24,7 @@ inline constexpr const char* kCredentialService = "SecureTerminal";
 [[nodiscard]] Id newId();
 [[nodiscard]] bool isValidId(const std::string& id);
 
-enum class Protocol { LocalShell, Ssh };
+enum class Protocol { LocalShell, Ssh, Telnet, Serial, RawTcp };  // Telnet, Serial and RawTcp: Phase 10 (migration 10)
 enum class SshAuthMethod { Automatic, Password, PublicKey, KeyboardInteractive, Agent };
 enum class KnownHostPolicy { Ask, AcceptNew, Strict };
 enum class LocalShellKind { Default, Cmd, WindowsPowerShell, PowerShell, Custom };
@@ -34,6 +34,11 @@ enum class ColorScheme { Dark, Light, SolarizedDark, SolarizedLight, HighContras
 enum class CursorShape { Block, Underline, Bar };
 enum class BellMode { None, Visual, Audible };
 enum class LogFormat { Raw, PlainText };
+/// What the Enter key sends on Raw TCP and serial connections (Telnet always sends CR LF as RFC 854 asks).
+enum class NewlineMode { Cr, CrLf, Lf };
+enum class SerialParity { None, Odd, Even, Mark, Space };
+enum class SerialStopBits { One, OnePointFive, Two };
+enum class SerialFlowControl { None, RtsCts, XonXoff };
 
 /// Terminal types a profile may announce (TERM). All are subsets of what the engine implements.
 inline constexpr const char* kTerminalTypes[] = {"xterm-256color", "xterm", "vt220", "vt100"};
@@ -60,6 +65,14 @@ using CustomPalette = std::array<std::uint32_t, kCustomPaletteSize>;
 [[nodiscard]] const char* toDb(CursorShape v) noexcept;
 [[nodiscard]] const char* toDb(BellMode v) noexcept;
 [[nodiscard]] const char* toDb(LogFormat v) noexcept;
+[[nodiscard]] const char* toDb(NewlineMode v) noexcept;
+[[nodiscard]] const char* toDb(SerialParity v) noexcept;
+[[nodiscard]] const char* toDb(SerialStopBits v) noexcept;
+[[nodiscard]] const char* toDb(SerialFlowControl v) noexcept;
+[[nodiscard]] std::optional<NewlineMode> newlineFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<SerialParity> parityFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<SerialStopBits> stopBitsFromDb(const std::string& s) noexcept;
+[[nodiscard]] std::optional<SerialFlowControl> flowControlFromDb(const std::string& s) noexcept;
 enum class LogonSendKind;
 [[nodiscard]] const char* toDb(LogonSendKind v) noexcept;
 [[nodiscard]] std::optional<LogonSendKind> logonSendFromDb(const std::string& s) noexcept;
@@ -169,6 +182,49 @@ struct SshSettings {
     bool forwardAgent = false;
 };
 
+/// Telnet (RFC 854/855, Phase 10). Unencrypted: the editor and the pane say so. No automatic login: only the logon
+/// actions the user adds are sent.
+struct TelnetSettings {
+    std::string host;
+    int port = 23;
+    std::string terminalType = "xterm-256color";  // the TTYPE answer
+    int connectTimeoutSeconds = 15;
+    std::vector<LogonAction> logonActions;
+    st::ssh::ReconnectMode reconnectMode = st::ssh::ReconnectMode::Off;
+    int reconnectMaxAttempts = 8;
+};
+
+/// Raw TCP (Phase 10): bytes in, bytes out. Unencrypted.
+struct RawTcpSettings {
+    std::string host;
+    int port = 0;  // required (1-65535)
+    int connectTimeoutSeconds = 15;
+    bool localEcho = false;
+    NewlineMode sendNewline = NewlineMode::Cr;
+    bool receiveLfAsCrLf = false;  // a bare LF from the peer also returns to the start of the line
+    std::vector<LogonAction> logonActions;
+    st::ssh::ReconnectMode reconnectMode = st::ssh::ReconnectMode::Off;
+    int reconnectMaxAttempts = 8;
+};
+
+/// A serial (COM) port (Phase 10).
+struct SerialSettings {
+    std::string port;  // "COM3"
+    int baudRate = 9600;
+    int dataBits = 8;  // 5-8
+    SerialParity parity = SerialParity::None;
+    SerialStopBits stopBits = SerialStopBits::One;
+    SerialFlowControl flowControl = SerialFlowControl::None;
+    bool dtr = true;  // line state when the port opens
+    bool rts = true;  // ignored (hardware controlled) with RTS/CTS flow control
+    bool localEcho = false;
+    NewlineMode sendNewline = NewlineMode::Cr;
+    bool receiveLfAsCrLf = false;
+    std::vector<LogonAction> logonActions;
+    st::ssh::ReconnectMode reconnectMode = st::ssh::ReconnectMode::Off;  // e.g. after the adapter was unplugged
+    int reconnectMaxAttempts = 8;
+};
+
 struct EnvironmentEntry {
     std::string name;
     std::optional<std::string> value;  // nullopt removes the variable from the child's environment
@@ -202,7 +258,27 @@ struct SavedSession {
     std::optional<std::string> credentialRef;
     SshSettings ssh;      // meaningful when protocol == Ssh
     LocalSettings local;  // meaningful when protocol == LocalShell
+    TelnetSettings telnet;  // Telnet
+    SerialSettings serial;  // Serial
+    RawTcpSettings raw;     // RawTcp
 };
+
+// Protocol-independent views of a saved session, so callers need no switch over the protocol.
+/// The logon actions of the session's protocol (empty for local shells).
+[[nodiscard]] const std::vector<LogonAction>& logonActionsOf(const SavedSession& session) noexcept;
+[[nodiscard]] std::vector<LogonAction>* mutableLogonActionsOf(SavedSession& session) noexcept;
+/// The reconnect policy of a connection-based session (nullopt for local shells).
+struct ReconnectPolicy {
+    st::ssh::ReconnectMode mode = st::ssh::ReconnectMode::Off;
+    int maxAttempts = 8;
+};
+[[nodiscard]] std::optional<ReconnectPolicy> reconnectPolicyOf(const SavedSession& session) noexcept;
+/// True for protocols whose traffic (including anything a logon action sends) crosses the network in clear text.
+[[nodiscard]] bool isUnencrypted(Protocol protocol) noexcept;
+/// "host:port", "COM3 9600 8N1", ... for lists and titles.
+[[nodiscard]] std::string endpointOf(const SavedSession& session);
+/// Display name of a protocol ("SSH", "Telnet", "Serial", "Raw TCP", "Local shell").
+[[nodiscard]] const char* displayName(Protocol protocol) noexcept;
 
 /// Which secret (if any) a session's authentication needs: the SSH password, or the key's passphrase.
 [[nodiscard]] std::optional<CredentialKind> credentialKindFor(const SavedSession& session) noexcept;

@@ -349,6 +349,75 @@ private slots:
         QCOMPARE(db->queryInt("SELECT count(*) FROM sessions WHERE id='" + sessionId + "' AND profile_id IS NULL").value_or(0), std::int64_t(1));
     }
 
+    // Migration 10 (Phase 10) rebuilds `sessions` to widen its protocol CHECK. Every table that refers to a session
+    // cascades on delete, so the rebuild runs with foreign keys off; nothing may be lost and enforcement must be back on.
+    void version10RebuildsSessionsWithoutLosingChildRows() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v9.db");
+        const std::string ssh = "55555555-5555-4555-8555-555555555555";
+        const std::string local = "66666666-6666-4666-8666-666666666666";
+        const std::string profile = "77777777-7777-4777-8777-777777777777";
+        {
+            auto db = Database::open(path);
+            auto all = st::sessions::sessionMigrations();
+            all.resize(9);  // exactly what Phase 9 created
+            migrate(*db, all);
+            db->exec("INSERT INTO terminal_profiles(id, name, created_at, modified_at) VALUES ('" + profile + "', 'P', 1, 1)");
+            db->exec("INSERT INTO sessions(id, name, protocol, profile_id, favorite, last_used_at, created_at, modified_at) VALUES ('" + ssh +
+                     "', 'srv', 'ssh', '" + profile + "', 1, 42, 1, 2)");
+            db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, "
+                     "keepalive_enabled, keepalive_interval_s, keepalive_count_max, reconnect_mode, startup_command) VALUES ('" + ssh +
+                     "', 'h', 2222, 'u', 'password', 'ask', 'xterm', 15, 1, 30, 3, 'automatic', 'top')");
+            db->exec("INSERT INTO session_environment(session_id, position, name, value) VALUES ('" + ssh + "', 0, 'LANG', 'C')");
+            db->exec("INSERT INTO logon_actions(session_id, position, expect, send_kind, send_text) VALUES ('" + ssh + "', 0, 'login:', 'text', 'me')");
+            db->exec("INSERT INTO forwarding_rules(id, session_id, name, kind, bind_address, bind_port, dest_host, dest_port, enabled, "
+                     "allow_external_bind, sort_order, created_at, modified_at) VALUES ('" + st::sessions::newId() + "', '" + ssh +
+                     "', 'db', 'local', '127.0.0.1', 5432, 'db', 5432, 1, 0, 0, 1, 1)");
+            db->exec("INSERT INTO jump_hops(session_id, position, host, port, username, auth_methods) VALUES ('" + ssh + "', 0, 'bastion', 22, 'j', 'agent')");
+            db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('" + local + "', 'sh', 'local', 1, 1)");
+            db->exec("INSERT INTO local_settings(session_id, shell_kind, working_dir_mode) VALUES ('" + local + "', 'cmd', 'home')");
+            db->exec("INSERT INTO session_environment(session_id, position, name, value) VALUES ('" + local + "', 0, 'X', NULL)");
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, st::sessions::sessionMigrations());
+        QCOMPARE(r.fromVersion, 9);
+        QCOMPARE(r.toVersion, latestVersion());
+        for (const char* table : {"ssh_settings", "local_settings", "logon_actions", "forwarding_rules", "jump_hops"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM ") + table).value_or(-1), std::int64_t(1));
+        }
+        QCOMPARE(db->queryInt("SELECT count(*) FROM session_environment").value_or(-1), std::int64_t(2));
+        QCOMPARE(text(*db, "SELECT name || '/' || protocol || '/' || profile_id || '/' || favorite || '/' || last_used_at FROM sessions WHERE id='" + ssh + "'"),
+                 QString::fromStdString("srv/ssh/" + profile + "/1/42"));
+        QCOMPARE(text(*db, "SELECT port || '/' || reconnect_mode || '/' || startup_command FROM ssh_settings"), QString("2222/automatic/top"));
+        QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+        QCOMPARE(db->queryInt("PRAGMA foreign_keys").value_or(0), std::int64_t(1));  // enforcement is back on
+        for (const char* index : {"idx_sessions_folder", "idx_sessions_favorite", "uq_sessions_folder_name", "idx_sessions_profile"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='") + index + "'").value_or(0),
+                     std::int64_t(1));
+        }
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sqlite_master WHERE name LIKE '%v10%'").value_or(-1), std::int64_t(0));
+        // The widened CHECK accepts the new protocols and still rejects unknown ones.
+        const std::string telnet = st::sessions::newId();
+        db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('" + telnet + "', 't', 'telnet', 1, 1)");
+        db->exec("INSERT INTO telnet_settings(session_id, host, port, terminal_type, connect_timeout_s) VALUES ('" + telnet + "', 'h', 23, 'vt100', 10)");
+        QCOMPARE(kindOf([&] {
+                     db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('" + st::sessions::newId() + "', 'g', 'gopher', 1, 1)");
+                 }),
+                 ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] {
+                     db->exec("INSERT INTO serial_settings(session_id, port_name, baud_rate, data_bits, parity, stop_bits, flow_control) VALUES ('" +
+                              telnet + "', 'COM1', 9600, 9, 'none', '1', 'none')");
+                 }),
+                 ErrorKind::Constraint);  // 9 data bits
+        // Cascades still work on the rebuilt table.
+        db->exec("DELETE FROM sessions WHERE id='" + ssh + "'");
+        for (const char* table : {"ssh_settings", "logon_actions", "forwarding_rules", "jump_hops"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM ") + table).value_or(-1), std::int64_t(0));
+        }
+        db->exec("DELETE FROM sessions WHERE id='" + telnet + "'");
+        QCOMPARE(db->queryInt("SELECT count(*) FROM telnet_settings").value_or(-1), std::int64_t(0));
+    }
+
     void realSchemaBuildsAndHasItsIndexesAndDefaults() {
         QTemporaryDir dir;
         auto db = Database::open(pathIn(dir, "a.db"));

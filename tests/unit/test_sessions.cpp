@@ -323,6 +323,170 @@ private slots:
         QCOMPARE(S(g2.ssh.host), QString("server.example.com"));
     }
 
+    // ======================================================== Phase 10: Telnet, serial, raw TCP
+    void phase10SessionsRoundTripEveryField() {
+        Rig r;
+        SavedSession t;
+        t.name = "router";
+        t.protocol = Protocol::Telnet;
+        t.telnet.host = "10.0.0.1";
+        t.telnet.port = 2323;
+        t.telnet.terminalType = "vt100";
+        t.telnet.connectTimeoutSeconds = 7;
+        t.telnet.reconnectMode = st::ssh::ReconnectMode::Ask;
+        t.telnet.reconnectMaxAttempts = 5;
+        t.telnet.logonActions = {{"login:", false, 5000, LogonSendKind::Text, "admin", true},
+                                 {"[Pp]assword:", true, 5000, LogonSendKind::SavedSecret, "", true}};
+        const Id tid = r.add(t);
+        QVERIFY(!tid.empty());
+        auto gt = r.m().getSession(tid).value();
+        QVERIFY(gt.protocol == Protocol::Telnet);
+        QCOMPARE(S(gt.telnet.host), QString("10.0.0.1"));
+        QCOMPARE(gt.telnet.port, 2323);
+        QCOMPARE(S(gt.telnet.terminalType), QString("vt100"));
+        QCOMPARE(gt.telnet.connectTimeoutSeconds, 7);
+        QVERIFY(gt.telnet.reconnectMode == st::ssh::ReconnectMode::Ask);
+        QCOMPARE(gt.telnet.reconnectMaxAttempts, 5);
+        QVERIFY(gt.telnet.logonActions == t.telnet.logonActions);
+        QVERIFY(logonActionsOf(gt) == t.telnet.logonActions);
+        QVERIFY(reconnectPolicyOf(gt)->mode == st::ssh::ReconnectMode::Ask);
+
+        SavedSession c;
+        c.name = "console";
+        c.protocol = Protocol::Serial;
+        c.serial.port = "COM7";
+        c.serial.baudRate = 115200;
+        c.serial.dataBits = 7;
+        c.serial.parity = SerialParity::Even;
+        c.serial.stopBits = SerialStopBits::Two;
+        c.serial.flowControl = SerialFlowControl::RtsCts;
+        c.serial.dtr = false;
+        c.serial.rts = false;
+        c.serial.localEcho = true;
+        c.serial.sendNewline = NewlineMode::CrLf;
+        c.serial.receiveLfAsCrLf = true;
+        c.serial.reconnectMode = st::ssh::ReconnectMode::Automatic;
+        const Id cid = r.add(c);
+        QVERIFY(!cid.empty());
+        r.reopen();  // from the database, not a cache
+        auto gc = r.m().getSession(cid).value();
+        QCOMPARE(S(gc.serial.port), QString("COM7"));
+        QCOMPARE(gc.serial.baudRate, 115200);
+        QCOMPARE(gc.serial.dataBits, 7);
+        QVERIFY(gc.serial.parity == SerialParity::Even);
+        QVERIFY(gc.serial.stopBits == SerialStopBits::Two);
+        QVERIFY(gc.serial.flowControl == SerialFlowControl::RtsCts);
+        QVERIFY(!gc.serial.dtr && !gc.serial.rts && gc.serial.localEcho && gc.serial.receiveLfAsCrLf);
+        QVERIFY(gc.serial.sendNewline == NewlineMode::CrLf);
+        QVERIFY(gc.serial.reconnectMode == st::ssh::ReconnectMode::Automatic);
+        QCOMPARE(QString::fromStdString(endpointOf(gc)), QString("COM7 115200 7E2"));
+
+        SavedSession w;
+        w.name = "device";
+        w.protocol = Protocol::RawTcp;
+        w.raw.host = "::1";
+        w.raw.port = 4001;
+        w.raw.localEcho = true;
+        w.raw.sendNewline = NewlineMode::Lf;
+        const Id wid = r.add(w);
+        auto gw = r.m().getSession(wid).value();
+        QCOMPARE(gw.raw.port, 4001);
+        QVERIFY(gw.raw.localEcho && gw.raw.sendNewline == NewlineMode::Lf);
+        QCOMPARE(QString::fromStdString(endpointOf(gw)), QString("[::1]:4001"));
+        QVERIFY(isUnencrypted(Protocol::Telnet) && isUnencrypted(Protocol::RawTcp) && !isUnencrypted(Protocol::Serial));
+
+        // Changing the protocol replaces the protocol rows and keeps the logon actions with the new protocol.
+        gt.protocol = Protocol::RawTcp;
+        gt.raw.host = "10.0.0.1";
+        gt.raw.port = 23;
+        gt.raw.logonActions = gt.telnet.logonActions;
+        OK(r.m().updateSession(gt));
+        auto changed = r.m().getSession(tid).value();
+        QVERIFY(changed.protocol == Protocol::RawTcp);
+        QVERIFY(changed.telnet.host.empty());
+        QCOMPARE(changed.raw.logonActions.size(), std::size_t(2));
+    }
+
+    void phase10SettingsAreValidated() {
+        auto issuesOf = [](const SavedSession& s) { return validate(s); };
+        SavedSession t;
+        t.name = "t";
+        t.protocol = Protocol::Telnet;
+        QVERIFY(hasIssue(issuesOf(t), "telnet.host"));
+        t.telnet.host = "bad host!";
+        QVERIFY(hasIssue(issuesOf(t), "telnet.host"));
+        t.telnet.host = "router.lan";
+        t.telnet.port = 0;
+        QVERIFY(hasIssue(issuesOf(t), "telnet.port"));
+        t.telnet.port = 23;
+        QVERIFY(!hasErrors(issuesOf(t)));
+        // A saved-secret step over Telnet is allowed but warned about (clear text), besides "no secret saved".
+        t.telnet.logonActions = {{"Password:", false, 5000, LogonSendKind::SavedSecret, "", true}};
+        const auto issues = issuesOf(t);
+        QVERIFY(!hasErrors(issues));
+        QVERIFY(std::any_of(issues.begin(), issues.end(), [](const Issue& i) {
+            return i.severity == Issue::Severity::Warning && i.message.find("unencrypted Telnet") != std::string::npos;
+        }));
+
+        SavedSession c;
+        c.name = "c";
+        c.protocol = Protocol::Serial;
+        for (const char* bad : {"", "COM0", "COM257", "LPT1", "\\\\.\\COM3", "COM3:", "COM1a", "NUL", "\\\\.\\PhysicalDrive0", "COM 3"}) {
+            c.serial.port = bad;
+            QVERIFY2(hasIssue(issuesOf(c), "serial.port"), bad);
+        }
+        for (const char* good : {"COM1", "com3", "COM256"}) {
+            c.serial.port = good;
+            QVERIFY2(!hasIssue(issuesOf(c), "serial.port"), good);
+        }
+        c.serial.baudRate = 10;
+        QVERIFY(hasIssue(issuesOf(c), "serial.baudRate"));
+        c.serial.baudRate = 9600;
+        c.serial.dataBits = 9;
+        QVERIFY(hasIssue(issuesOf(c), "serial.dataBits"));
+        c.serial.dataBits = 8;
+        c.serial.stopBits = SerialStopBits::OnePointFive;
+        QVERIFY(hasIssue(issuesOf(c), "serial.stopBits"));
+        c.serial.dataBits = 5;
+        QVERIFY(!hasIssue(issuesOf(c), "serial.stopBits"));
+        c.serial.stopBits = SerialStopBits::Two;
+        QVERIFY(hasIssue(issuesOf(c), "serial.stopBits"));
+
+        SavedSession w;
+        w.name = "w";
+        w.protocol = Protocol::RawTcp;
+        w.raw.host = "h";
+        QVERIFY(hasIssue(issuesOf(w), "raw.port"));  // no default port for raw TCP
+        w.raw.port = 7;
+        w.raw.reconnectMaxAttempts = 0;
+        QVERIFY(hasIssue(issuesOf(w), "raw.reconnectMaxAttempts"));
+    }
+
+    // Telnet, raw TCP and serial sessions may hold a password, used only by "saved secret" logon steps. It is never
+    // loaded into the launch plan, and it does not survive a change of protocol.
+    void phase10SecretsStayInTheStoreAndDoNotFollowAProtocolChange() {
+        Rig r;
+        SavedSession t;
+        t.name = "t";
+        t.protocol = Protocol::Telnet;
+        t.telnet.host = "router";
+        const Id id = r.add(t);
+        OK(r.m().setSecret(id, SecureString("router-pw")));
+        QVERIFY(r.m().secretState(id).value() == SecretState::Present);
+        SessionLauncher launcher(r.m(), fakeMachine());
+        auto plan = launcher.prepare(id);
+        OK(plan);
+        QVERIFY(plan.value().telnet.has_value());
+        QVERIFY(plan.value().password.empty() && plan.value().passphrase.empty());
+        QCOMPARE(int(plan.value().telnet->endpoint.port), 23);
+        auto edit = r.m().getSession(id).value();
+        edit.protocol = Protocol::Ssh;
+        edit.ssh = sshSession("x").ssh;  // Password authentication: same credential kind, different protocol
+        OK(r.m().updateSession(edit));
+        QVERIFY(!r.m().getSession(id).value().credentialRef);
+        QCOMPARE(r.store->size(), std::size_t(0));
+    }
+
     void timestampsFollowTheClock() {
         Rig r;
         const Id id = r.add(sshSession("a"));

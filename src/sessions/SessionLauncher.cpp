@@ -42,7 +42,99 @@ KnownHostPolicy policyFrom(st::ssh::HostKeyPolicy p) {
     return KnownHostPolicy::Ask;
 }
 
+st::conn::NewlineMode newlineFor(NewlineMode m) {
+    switch (m) {
+        case NewlineMode::Cr: return st::conn::NewlineMode::Cr;
+        case NewlineMode::CrLf: return st::conn::NewlineMode::CrLf;
+        case NewlineMode::Lf: return st::conn::NewlineMode::Lf;
+    }
+    return st::conn::NewlineMode::Cr;
+}
+
+NewlineMode newlineFrom(st::conn::NewlineMode m) {
+    switch (m) {
+        case st::conn::NewlineMode::Cr: return NewlineMode::Cr;
+        case st::conn::NewlineMode::CrLf: return NewlineMode::CrLf;
+        case st::conn::NewlineMode::Lf: return NewlineMode::Lf;
+    }
+    return NewlineMode::Cr;
+}
+
 }  // namespace
+
+st::conn::TelnetConfig SessionLauncher::toTelnetConfig(const TelnetSettings& t) {
+    st::conn::TelnetConfig c;
+    c.endpoint.host = t.host;
+    c.endpoint.port = static_cast<std::uint16_t>(t.port);
+    c.endpoint.connectTimeout = std::chrono::seconds(t.connectTimeoutSeconds);
+    c.terminalType = t.terminalType;
+    return c;
+}
+
+st::conn::RawTcpConfig SessionLauncher::toRawConfig(const RawTcpSettings& r) {
+    st::conn::RawTcpConfig c;
+    c.endpoint.host = r.host;
+    c.endpoint.port = static_cast<std::uint16_t>(r.port);
+    c.endpoint.connectTimeout = std::chrono::seconds(r.connectTimeoutSeconds);
+    c.line = {r.localEcho, newlineFor(r.sendNewline), r.receiveLfAsCrLf};
+    return c;
+}
+
+st::conn::SerialConfig SessionLauncher::toSerialConfig(const SerialSettings& s) {
+    st::conn::SerialConfig c;
+    c.port = s.port;
+    c.baudRate = static_cast<std::uint32_t>(s.baudRate);
+    c.dataBits = s.dataBits;
+    c.parity = static_cast<st::conn::Parity>(static_cast<int>(s.parity));          // same order by construction
+    c.stopBits = static_cast<st::conn::StopBits>(static_cast<int>(s.stopBits));
+    c.flowControl = static_cast<st::conn::FlowControl>(static_cast<int>(s.flowControl));
+    c.dtr = s.dtr;
+    c.rts = s.rts;
+    c.line = {s.localEcho, newlineFor(s.sendNewline), s.receiveLfAsCrLf};
+    return c;
+}
+
+SavedSession SessionLauncher::fromTelnetConfig(const st::conn::TelnetConfig& c, std::string name) {
+    SavedSession s;
+    s.name = std::move(name);
+    s.protocol = Protocol::Telnet;
+    s.telnet.host = c.endpoint.host;
+    s.telnet.port = c.endpoint.port;
+    s.telnet.connectTimeoutSeconds = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(c.endpoint.connectTimeout).count());
+    s.telnet.terminalType = c.terminalType;
+    return s;
+}
+
+SavedSession SessionLauncher::fromRawConfig(const st::conn::RawTcpConfig& c, std::string name) {
+    SavedSession s;
+    s.name = std::move(name);
+    s.protocol = Protocol::RawTcp;
+    s.raw.host = c.endpoint.host;
+    s.raw.port = c.endpoint.port;
+    s.raw.connectTimeoutSeconds = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(c.endpoint.connectTimeout).count());
+    s.raw.localEcho = c.line.localEcho;
+    s.raw.sendNewline = newlineFrom(c.line.sendNewline);
+    s.raw.receiveLfAsCrLf = c.line.receiveLfAsCrLf;
+    return s;
+}
+
+SavedSession SessionLauncher::fromSerialConfig(const st::conn::SerialConfig& c, std::string name) {
+    SavedSession s;
+    s.name = std::move(name);
+    s.protocol = Protocol::Serial;
+    s.serial.port = c.port;
+    s.serial.baudRate = static_cast<int>(c.baudRate);
+    s.serial.dataBits = c.dataBits;
+    s.serial.parity = static_cast<SerialParity>(static_cast<int>(c.parity));
+    s.serial.stopBits = static_cast<SerialStopBits>(static_cast<int>(c.stopBits));
+    s.serial.flowControl = static_cast<SerialFlowControl>(static_cast<int>(c.flowControl));
+    s.serial.dtr = c.dtr;
+    s.serial.rts = c.rts;
+    s.serial.localEcho = c.line.localEcho;
+    s.serial.sendNewline = newlineFrom(c.line.sendNewline);
+    s.serial.receiveLfAsCrLf = c.line.receiveLfAsCrLf;
+    return s;
+}
 
 st::ssh::SshSessionConfig SessionLauncher::toSshConfig(const SshSettings& s) {
     st::ssh::SshSessionConfig c;
@@ -133,6 +225,16 @@ Result<LaunchPlan> SessionLauncher::toRuntime(const SavedSession& s, const Termi
         }
         return plan;
     }
+    if (s.protocol == Protocol::Telnet || s.protocol == Protocol::RawTcp || s.protocol == Protocol::Serial) {
+        if (hasErrors(validate(s))) {
+            return err(ErrorCode::Validation, std::string("The saved ") + displayName(s.protocol) +
+                                                  " settings are invalid; open the session editor to fix them.");
+        }
+        if (s.protocol == Protocol::Telnet) plan.telnet = toTelnetConfig(s.telnet);
+        else if (s.protocol == Protocol::RawTcp) plan.raw = toRawConfig(s.raw);
+        else plan.serial = toSerialConfig(s.serial);
+        return plan;  // `secret` is dropped unused: logon actions read the credential store themselves
+    }
 
     const auto shells = st::shell::discoverShells(discovery);
     std::optional<st::shell::ShellInfo> shell;
@@ -217,15 +319,21 @@ Result<LaunchPlan> SessionLauncher::prepare(const Id& sessionId) {
     if (!settings.ok()) {
         return settings.error();
     }
-    auto loaded = m_manager.loadSecret(sessionId);
-    if (!loaded.ok()) {
-        return loaded.error();
+    // Only SSH hands a secret to its transport. Telnet, raw TCP and serial sessions keep theirs in the store until a
+    // "saved secret" logon step asks for it.
+    LoadedSecret loaded;
+    if (session.value().protocol == Protocol::Ssh) {
+        auto read = m_manager.loadSecret(sessionId);
+        if (!read.ok()) {
+            return read.error();
+        }
+        loaded = std::move(read).value();
     }
-    auto plan = toRuntime(session.value(), profile.value(), settings.value(), m_discovery, std::move(loaded.value().secret));
+    auto plan = toRuntime(session.value(), profile.value(), settings.value(), m_discovery, std::move(loaded.secret));
     if (!plan.ok()) {
         return plan;
     }
-    switch (loaded.value().state) {
+    switch (loaded.state) {
         case SecretState::Missing:
             plan.value().warnings.push_back("The saved password or passphrase is no longer in the Windows credential store; you will be asked for it.");
             break;

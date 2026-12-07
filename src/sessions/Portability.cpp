@@ -70,6 +70,17 @@ QJsonObject profileJson(const TerminalProfile& p) {
                        {"highlights", rules}};
 }
 
+// A saved-secret step is exported as a reference kind only; the secret itself never leaves the machine.
+QJsonArray logonJson(const std::vector<LogonAction>& list) {
+    QJsonArray actions;
+    for (const auto& a : list) {
+        actions.append(QJsonObject{{"expect", q(a.expect)}, {"regex", a.regex}, {"timeoutMs", a.timeoutMs},
+                                   {"send", toDb(a.sendKind)}, {"text", a.sendKind == LogonSendKind::Text ? q(a.sendText) : QString()},
+                                   {"enter", a.appendEnter}});
+    }
+    return actions;
+}
+
 QJsonObject sessionJson(const SavedSession& s) {
     QJsonObject o{{"name", q(s.name)}, {"protocol", toDb(s.protocol)}, {"description", q(s.description)}, {"favorite", s.favorite},
                   {"enabled", s.enabled}};
@@ -77,13 +88,7 @@ QJsonObject sessionJson(const SavedSession& s) {
         const SshSettings& c = s.ssh;
         QJsonArray env;
         for (const auto& [n, v] : c.environment) env.append(QJsonObject{{"name", q(n)}, {"value", q(v)}});
-        QJsonArray actions;
-        for (const auto& a : c.logonActions) {
-            // A saved-secret step is exported as a reference kind only; the secret itself never leaves the machine.
-            actions.append(QJsonObject{{"expect", q(a.expect)}, {"regex", a.regex}, {"timeoutMs", a.timeoutMs},
-                                       {"send", toDb(a.sendKind)}, {"text", a.sendKind == LogonSendKind::Text ? q(a.sendText) : QString()},
-                                       {"enter", a.appendEnter}});
-        }
+        const QJsonArray actions = logonJson(c.logonActions);
         QJsonArray forwards;
         for (const auto& r : c.forwards) {
             forwards.append(QJsonObject{{"name", q(r.name)}, {"kind", st::forwarding::toString(r.kind)}, {"bindAddress", q(r.bindAddress)},
@@ -116,6 +121,24 @@ QJsonObject sessionJson(const SavedSession& s) {
                                {"logonActions", actions},
                                {"forwards", forwards},
                                {"jumpChain", hops}};
+    } else if (s.protocol == Protocol::Telnet) {
+        const TelnetSettings& c = s.telnet;
+        o["telnet"] = QJsonObject{{"host", q(c.host)}, {"port", c.port}, {"terminalType", q(c.terminalType)},
+                                  {"connectTimeoutSeconds", c.connectTimeoutSeconds}, {"reconnectMode", st::ssh::toString(c.reconnectMode)},
+                                  {"reconnectMaxAttempts", c.reconnectMaxAttempts}, {"logonActions", logonJson(c.logonActions)}};
+    } else if (s.protocol == Protocol::RawTcp) {
+        const RawTcpSettings& c = s.raw;
+        o["raw"] = QJsonObject{{"host", q(c.host)}, {"port", c.port}, {"connectTimeoutSeconds", c.connectTimeoutSeconds},
+                               {"localEcho", c.localEcho}, {"sendNewline", toDb(c.sendNewline)}, {"receiveLfAsCrLf", c.receiveLfAsCrLf},
+                               {"reconnectMode", st::ssh::toString(c.reconnectMode)}, {"reconnectMaxAttempts", c.reconnectMaxAttempts},
+                               {"logonActions", logonJson(c.logonActions)}};
+    } else if (s.protocol == Protocol::Serial) {
+        const SerialSettings& c = s.serial;
+        o["serial"] = QJsonObject{{"port", q(c.port)}, {"baudRate", c.baudRate}, {"dataBits", c.dataBits}, {"parity", toDb(c.parity)},
+                                  {"stopBits", toDb(c.stopBits)}, {"flowControl", toDb(c.flowControl)}, {"dtr", c.dtr}, {"rts", c.rts},
+                                  {"localEcho", c.localEcho}, {"sendNewline", toDb(c.sendNewline)}, {"receiveLfAsCrLf", c.receiveLfAsCrLf},
+                                  {"reconnectMode", st::ssh::toString(c.reconnectMode)}, {"reconnectMaxAttempts", c.reconnectMaxAttempts},
+                                  {"logonActions", logonJson(c.logonActions)}};
     } else {
         QJsonArray env;
         for (const auto& e : s.local.environment) {
@@ -240,6 +263,31 @@ TerminalProfile parseProfile(const QJsonObject& o) {
     return p;
 }
 
+std::vector<LogonAction> parseLogon(const QJsonObject& c) {
+    std::vector<LogonAction> out;
+    for (const QJsonValue& v : array(c, "logonActions", kMaxLogonActions)) {
+        QJsonObject as;
+        const QJsonObject& a = object(v, "a logon action", as);
+        LogonAction action;
+        action.expect = str(a, "expect", 512);
+        action.regex = flag(a, "regex", false);
+        action.timeoutMs = static_cast<int>(integer(a, "timeoutMs", 100, 600000, 10000));
+        action.sendKind = enumValue<LogonSendKind>(a, "send", &logonSendFromDb, LogonSendKind::Text);
+        action.sendText = action.sendKind == LogonSendKind::Text ? str(a, "text", 1024) : std::string();
+        action.appendEnter = flag(a, "enter", true);
+        out.push_back(std::move(action));
+    }
+    return out;
+}
+
+st::ssh::ReconnectMode parseReconnectMode(const QJsonObject& c, st::ssh::ReconnectMode fallback) {
+    const std::string m = str(c, "reconnectMode", 16);
+    if (m.empty()) return fallback;
+    const auto mode = st::ssh::reconnectModeFromString(m);
+    if (!mode) throw Bad("unknown reconnect mode: " + m);
+    return *mode;
+}
+
 SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes) {
     SavedSession s;
     s.name = str(o, "name", 255, true);
@@ -264,14 +312,7 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
         x.keepaliveCountMax = static_cast<int>(integer(c, "keepaliveCountMax", 1, 100, x.keepaliveCountMax));
         x.sftpStartPath = str(c, "sftpStartPath", 4096);
         x.forwardingAutostart = flag(c, "forwardingAutostart", false);
-        {
-            const std::string m = str(c, "reconnectMode", 16);
-            if (!m.empty()) {
-                const auto mode = st::ssh::reconnectModeFromString(m);
-                if (!mode) throw Bad("unknown reconnect mode: " + m);
-                x.reconnectMode = *mode;
-            }
-        }
+        x.reconnectMode = parseReconnectMode(c, x.reconnectMode);
         x.reconnectMaxAttempts = static_cast<int>(integer(c, "reconnectMaxAttempts", 1, 100, x.reconnectMaxAttempts));
         if (flag(c, "forwardAgent", false)) {
             notes.push_back("\"" + s.name + "\": agent forwarding was switched off (enable it again in the session editor)");
@@ -283,18 +324,7 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
             const QJsonObject& e = object(v, "an environment variable", es);
             x.environment.emplace_back(str(e, "name", 255, true), str(e, "value", 4096));
         }
-        for (const QJsonValue& v : array(c, "logonActions", kMaxLogonActions)) {
-            QJsonObject as;
-            const QJsonObject& a = object(v, "a logon action", as);
-            LogonAction action;
-            action.expect = str(a, "expect", 512);
-            action.regex = flag(a, "regex", false);
-            action.timeoutMs = static_cast<int>(integer(a, "timeoutMs", 100, 600000, 10000));
-            action.sendKind = enumValue<LogonSendKind>(a, "send", &logonSendFromDb, LogonSendKind::Text);
-            action.sendText = action.sendKind == LogonSendKind::Text ? str(a, "text", 1024) : std::string();
-            action.appendEnter = flag(a, "enter", true);
-            x.logonActions.push_back(std::move(action));
-        }
+        x.logonActions = parseLogon(c);
         bool disabledRules = false;
         for (const QJsonValue& v : array(c, "forwards", 64)) {
             QJsonObject rs;
@@ -328,6 +358,48 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
             hop.authMethods = parseAuth(array(h, "auth", 8));
             x.jumpChain.push_back(std::move(hop));
         }
+    } else if (s.protocol == Protocol::Telnet) {
+        QJsonObject storage;
+        const QJsonObject& c = object(o.value(QLatin1String("telnet")), "telnet", storage);
+        TelnetSettings& x = s.telnet;
+        x.host = str(c, "host", 255, true);
+        x.port = static_cast<int>(integer(c, "port", 1, 65535, 23));
+        if (const auto t = str(c, "terminalType", 64); !t.empty()) x.terminalType = t;
+        x.connectTimeoutSeconds = static_cast<int>(integer(c, "connectTimeoutSeconds", 1, 600, x.connectTimeoutSeconds));
+        x.reconnectMode = parseReconnectMode(c, x.reconnectMode);
+        x.reconnectMaxAttempts = static_cast<int>(integer(c, "reconnectMaxAttempts", 1, 100, x.reconnectMaxAttempts));
+        x.logonActions = parseLogon(c);
+    } else if (s.protocol == Protocol::RawTcp) {
+        QJsonObject storage;
+        const QJsonObject& c = object(o.value(QLatin1String("raw")), "raw", storage);
+        RawTcpSettings& x = s.raw;
+        x.host = str(c, "host", 255, true);
+        x.port = static_cast<int>(integer(c, "port", 1, 65535, 0));
+        x.connectTimeoutSeconds = static_cast<int>(integer(c, "connectTimeoutSeconds", 1, 600, x.connectTimeoutSeconds));
+        x.localEcho = flag(c, "localEcho", x.localEcho);
+        x.sendNewline = enumValue<NewlineMode>(c, "sendNewline", &newlineFromDb, x.sendNewline);
+        x.receiveLfAsCrLf = flag(c, "receiveLfAsCrLf", x.receiveLfAsCrLf);
+        x.reconnectMode = parseReconnectMode(c, x.reconnectMode);
+        x.reconnectMaxAttempts = static_cast<int>(integer(c, "reconnectMaxAttempts", 1, 100, x.reconnectMaxAttempts));
+        x.logonActions = parseLogon(c);
+    } else if (s.protocol == Protocol::Serial) {
+        QJsonObject storage;
+        const QJsonObject& c = object(o.value(QLatin1String("serial")), "serial", storage);
+        SerialSettings& x = s.serial;
+        x.port = str(c, "port", 64, true);
+        x.baudRate = static_cast<int>(integer(c, "baudRate", 50, 4000000, x.baudRate));
+        x.dataBits = static_cast<int>(integer(c, "dataBits", 5, 8, x.dataBits));
+        x.parity = enumValue<SerialParity>(c, "parity", &parityFromDb, x.parity);
+        x.stopBits = enumValue<SerialStopBits>(c, "stopBits", &stopBitsFromDb, x.stopBits);
+        x.flowControl = enumValue<SerialFlowControl>(c, "flowControl", &flowControlFromDb, x.flowControl);
+        x.dtr = flag(c, "dtr", x.dtr);
+        x.rts = flag(c, "rts", x.rts);
+        x.localEcho = flag(c, "localEcho", x.localEcho);
+        x.sendNewline = enumValue<NewlineMode>(c, "sendNewline", &newlineFromDb, x.sendNewline);
+        x.receiveLfAsCrLf = flag(c, "receiveLfAsCrLf", x.receiveLfAsCrLf);
+        x.reconnectMode = parseReconnectMode(c, x.reconnectMode);
+        x.reconnectMaxAttempts = static_cast<int>(integer(c, "reconnectMaxAttempts", 1, 100, x.reconnectMaxAttempts));
+        x.logonActions = parseLogon(c);
     } else {
         QJsonObject storage;
         const QJsonObject& l = object(o.value(QLatin1String("local")), "local", storage);
@@ -423,7 +495,7 @@ ParseResult parseExport(const QByteArray& json) {
         const QJsonObject root = doc.object();
         if (str(root, "format", 64) != kExportFormat) throw Bad("not a SecureTerminal session export");
         const long long version = integer(root, "version", 0, 1000000, 0);
-        if (version != kExportVersion) {
+        if (version < kOldestImportVersion || version > kExportVersion) {
             throw Bad(version > kExportVersion ? "the file was written by a newer version (format " + std::to_string(version) + ")"
                                                : "unsupported format version " + std::to_string(version));
         }

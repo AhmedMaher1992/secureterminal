@@ -15,6 +15,7 @@
 #include "sessions/Model.h"
 #include "shell/ShellDiscovery.h"
 #include "ssh/Reconnect.h"
+#include "conn/ConnConfig.h"
 #include "ssh/SshConfig.h"
 #include "workspace/WorkspaceModel.h"
 
@@ -95,6 +96,10 @@ public:
                                                    const QString& workingDirectory = {});
     std::optional<st::workspace::PaneId> openSsh(const st::ssh::SshSessionConfig& config, Placement placement = Placement::NewTab);
     std::optional<st::workspace::PaneId> openLoopback(Placement placement = Placement::NewTab);
+    /// Quick Connect for the Phase 10 protocols (unsaved; nothing is stored, no secrets).
+    std::optional<st::workspace::PaneId> openTelnet(const st::conn::TelnetConfig& config, Placement placement = Placement::NewTab);
+    std::optional<st::workspace::PaneId> openRawTcp(const st::conn::RawTcpConfig& config, Placement placement = Placement::NewTab);
+    std::optional<st::workspace::PaneId> openSerial(const st::conn::SerialConfig& config, Placement placement = Placement::NewTab);
 
     // ---- tabs and panes
     /// Splits the active pane; the new pane holds a new default local terminal.
@@ -180,6 +185,9 @@ signals:
 private:
     struct Origin {
         std::optional<st::ssh::SshSessionConfig> ssh;  // unsaved Quick Connect (no secrets)
+        std::optional<st::conn::TelnetConfig> telnet;
+        std::optional<st::conn::RawTcpConfig> raw;
+        std::optional<st::conn::SerialConfig> serial;
         QString workingDirectory;                       // local shell started with an explicit directory
     };
 
@@ -188,6 +196,9 @@ private:
     void destroyTerminal(st::workspace::PaneId pane);
     void launch(st::workspace::PaneId pane);
     void launchNow(st::workspace::PaneId pane);
+    std::optional<st::workspace::PaneId> openUnsaved(std::string title, Origin origin, Placement placement);
+    void startPhase10(ActiveTerminal& term, const std::optional<st::conn::TelnetConfig>& telnet,
+                      const std::optional<st::conn::RawTcpConfig>& raw, const std::optional<st::conn::SerialConfig>& serial);
     bool launchLocalPane(st::workspace::PaneId pane, ActiveTerminal& term, const QString& spec);
     void pumpQueue();
     void scheduleRestoreTick();

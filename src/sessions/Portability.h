@@ -17,7 +17,9 @@ class SessionManager;
 /// Windows Credential Manager of the exporting machine. An import is untrusted input: it is parsed strictly, previewed,
 /// never overwrites anything, and turns imported forwarding rules and agent forwarding off.
 inline constexpr const char* kExportFormat = "securet-sessions";
-inline constexpr int kExportVersion = 1;
+/// 2 (Phase 10) adds Telnet, serial and raw TCP sessions; version 1 files are still read.
+inline constexpr int kExportVersion = 2;
+inline constexpr int kOldestImportVersion = 1;
 inline constexpr std::size_t kMaxImportBytes = 16 * 1024 * 1024;
 
 /// Exports everything (or only `sessionIds` when not empty, with the folders and profiles they use).

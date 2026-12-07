@@ -107,6 +107,22 @@ MigrationResult migrate(Database& db, const std::vector<Migration>& migrations, 
 
     for (int v = result.fromVersion + 1; v <= latest; ++v) {
         const Migration& step = migrations[static_cast<std::size_t>(v - 1)];
+        // Restores enforcement however the step ends (PRAGMA foreign_keys has no effect inside a transaction).
+        struct ForeignKeysOff {
+            Database& db;
+            bool active;
+            ForeignKeysOff(Database& d, bool on) : db(d), active(on) {
+                if (active) db.exec("PRAGMA foreign_keys = OFF");
+            }
+            ~ForeignKeysOff() {
+                if (active) {
+                    try {
+                        db.exec("PRAGMA foreign_keys = ON");
+                    } catch (...) {
+                    }
+                }
+            }
+        } fkGuard(db, step.rebuildsReferencedTable);
         try {
             Transaction tx(db);
             if (v == 1) {
@@ -114,6 +130,12 @@ MigrationResult migrate(Database& db, const std::vector<Migration>& migrations, 
                 db.exec("PRAGMA application_id = " + std::to_string(kApplicationId));
             }
             step.apply(db);
+            if (step.rebuildsReferencedTable) {
+                Statement check = db.prepare("PRAGMA foreign_key_check");
+                if (check.step()) {
+                    throw StorageError(ErrorKind::Corrupt, "the rebuilt tables violate a foreign key (table " + check.columnText(0) + ")");
+                }
+            }
             Statement s = db.prepare("INSERT INTO schema_version(version, name, applied_at) VALUES (?1, ?2, ?3)");
             s.bind(1, v).bind(2, step.name).bind(3, static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                                                        std::chrono::system_clock::now().time_since_epoch())

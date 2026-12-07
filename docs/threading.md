@@ -84,3 +84,10 @@ on the network on the GUI thread, and a cancelled attempt is stopped with the sa
   never on the GUI thread.
 * **Test runner.** Every CTest entry runs through `tests/run_test.cmake`; the child process writes straight into its log
   file, so the log survives a crash or a hang, and the wrapper stops a hung child 20 s before CTest's timeout.
+* **Stream transports (Telnet, raw TCP, serial).** One worker thread per connection owns the device and the codec. It
+  waits on the socket (WSAPoll plus a wake-up socket) or on the serial port's overlapped events plus a wake-up event,
+  with a 200 ms ceiling per turn. Received data is staged under a mutex and delivered to the GUI thread with one queued
+  call per burst; above 1 MiB staged, or while the session pauses output, the worker stops reading. Typed input, resizes
+  and serial line requests are queued under the same mutex and picked up between I/O operations. close() requests a stop
+  and interrupts the device; connect honours the stop token, so ending a connection attempt took 61 ms in the test.
+

@@ -88,6 +88,9 @@ void SessionEditorDialog::buildGeneralTab(QTabWidget* tabs) {
     m_protocol = new QComboBox(page);
     m_protocol->addItem(tr("Local shell"), static_cast<int>(Protocol::LocalShell));
     m_protocol->addItem(tr("SSH"), static_cast<int>(Protocol::Ssh));
+    m_protocol->addItem(tr("Telnet (not encrypted)"), static_cast<int>(Protocol::Telnet));
+    m_protocol->addItem(tr("Serial (COM port)"), static_cast<int>(Protocol::Serial));
+    m_protocol->addItem(tr("Raw TCP (not encrypted)"), static_cast<int>(Protocol::RawTcp));
     m_profile = new QComboBox(page);
     m_profile->addItem(tr("(default profile)"), QString());
     if (auto profiles = m_manager.listProfiles(); profiles.ok()) {
@@ -236,6 +239,115 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     });
     m_connectionStack->addWidget(ssh);
 
+    auto unencryptedNote = [this](QWidget* page, const QString& what) {
+        auto* label = new QLabel(tr("%1 is not encrypted: everything you type and see, including passwords, crosses the network "
+                                    "in clear text. Use SSH where the device supports it.").arg(what),
+                                 page);
+        label->setWordWrap(true);
+        label->setStyleSheet(QStringLiteral("color: #a1260d;"));
+        return label;
+    };
+    auto newlineCombo = [this](QWidget* page) {
+        auto* combo = new QComboBox(page);
+        combo->addItem(tr("CR (\\r)"), static_cast<int>(NewlineMode::Cr));
+        combo->addItem(tr("CR LF (\\r\\n)"), static_cast<int>(NewlineMode::CrLf));
+        combo->addItem(tr("LF (\\n)"), static_cast<int>(NewlineMode::Lf));
+        return combo;
+    };
+
+    // index 2: Telnet
+    auto* telnet = new QWidget(this);
+    auto* tform = new QFormLayout(telnet);
+    m_telnetWarning = unencryptedNote(telnet, tr("Telnet"));
+    m_telnetWarning->setObjectName(QStringLiteral("telnetWarning"));
+    tform->addRow(m_telnetWarning);
+    m_telnetHost = new QLineEdit(telnet);
+    m_telnetPort = new QSpinBox(telnet);
+    m_telnetPort->setRange(1, 65535);
+    m_telnetPort->setValue(23);
+    m_telnetTerm = new QLineEdit(QStringLiteral("xterm-256color"), telnet);
+    m_telnetTimeout = new QSpinBox(telnet);
+    m_telnetTimeout->setRange(1, 600);
+    m_telnetTimeout->setSuffix(tr(" s"));
+    tform->addRow(tr("Host"), m_telnetHost);
+    tform->addRow(tr("Port"), m_telnetPort);
+    tform->addRow(tr("Terminal type"), m_telnetTerm);
+    tform->addRow(tr("Connection timeout"), m_telnetTimeout);
+    m_telnetReconnect = addReconnectRow(telnet, tform);
+    auto* telnetLogin = new QLabel(tr("No login is sent automatically: add logon actions (Logon tab) to answer the login prompt."), telnet);
+    telnetLogin->setWordWrap(true);
+    tform->addRow(telnetLogin);
+    m_connectionStack->addWidget(telnet);
+
+    // index 3: Serial
+    auto* serial = new QWidget(this);
+    auto* cform = new QFormLayout(serial);
+    m_serialPort = new QComboBox(serial);
+    m_serialPort->setEditable(true);
+    for (int i = 1; i <= 16; ++i) m_serialPort->addItem(QStringLiteral("COM%1").arg(i), QStringLiteral("COM%1").arg(i));
+    m_serialBaud = new QComboBox(serial);
+    m_serialBaud->setEditable(true);
+    for (int b : {300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600}) {
+        m_serialBaud->addItem(QString::number(b), b);
+    }
+    m_serialDataBits = new QComboBox(serial);
+    for (int d : {8, 7, 6, 5}) m_serialDataBits->addItem(QString::number(d), d);
+    m_serialParity = new QComboBox(serial);
+    m_serialParity->addItem(tr("None"), static_cast<int>(SerialParity::None));
+    m_serialParity->addItem(tr("Odd"), static_cast<int>(SerialParity::Odd));
+    m_serialParity->addItem(tr("Even"), static_cast<int>(SerialParity::Even));
+    m_serialParity->addItem(tr("Mark"), static_cast<int>(SerialParity::Mark));
+    m_serialParity->addItem(tr("Space"), static_cast<int>(SerialParity::Space));
+    m_serialStopBits = new QComboBox(serial);
+    m_serialStopBits->addItem(QStringLiteral("1"), static_cast<int>(SerialStopBits::One));
+    m_serialStopBits->addItem(QStringLiteral("1.5"), static_cast<int>(SerialStopBits::OnePointFive));
+    m_serialStopBits->addItem(QStringLiteral("2"), static_cast<int>(SerialStopBits::Two));
+    m_serialFlow = new QComboBox(serial);
+    m_serialFlow->addItem(tr("None"), static_cast<int>(SerialFlowControl::None));
+    m_serialFlow->addItem(tr("RTS/CTS (hardware)"), static_cast<int>(SerialFlowControl::RtsCts));
+    m_serialFlow->addItem(tr("XON/XOFF (software)"), static_cast<int>(SerialFlowControl::XonXoff));
+    connect(m_serialFlow, &QComboBox::currentIndexChanged, this, [this] { updateVisibility(); });
+    m_serialDtr = new QCheckBox(tr("Raise DTR when the port opens"), serial);
+    m_serialRts = new QCheckBox(tr("Raise RTS when the port opens (not with RTS/CTS)"), serial);
+    m_serialEcho = new QCheckBox(tr("Local echo"), serial);
+    m_serialNewline = newlineCombo(serial);
+    m_serialLfCrLf = new QCheckBox(tr("Treat a received LF as CR LF"), serial);
+    cform->addRow(tr("Port"), m_serialPort);
+    cform->addRow(tr("Baud rate"), m_serialBaud);
+    cform->addRow(tr("Data bits"), m_serialDataBits);
+    cform->addRow(tr("Parity"), m_serialParity);
+    cform->addRow(tr("Stop bits"), m_serialStopBits);
+    cform->addRow(tr("Flow control"), m_serialFlow);
+    cform->addRow(QString(), m_serialDtr);
+    cform->addRow(QString(), m_serialRts);
+    cform->addRow(QString(), m_serialEcho);
+    cform->addRow(tr("Enter sends"), m_serialNewline);
+    cform->addRow(QString(), m_serialLfCrLf);
+    m_serialReconnect = addReconnectRow(serial, cform);
+    m_connectionStack->addWidget(serial);
+
+    // index 4: Raw TCP
+    auto* raw = new QWidget(this);
+    auto* rform = new QFormLayout(raw);
+    rform->addRow(unencryptedNote(raw, tr("Raw TCP")));
+    m_rawHost = new QLineEdit(raw);
+    m_rawPort = new QSpinBox(raw);
+    m_rawPort->setRange(1, 65535);
+    m_rawTimeout = new QSpinBox(raw);
+    m_rawTimeout->setRange(1, 600);
+    m_rawTimeout->setSuffix(tr(" s"));
+    m_rawEcho = new QCheckBox(tr("Local echo"), raw);
+    m_rawNewline = newlineCombo(raw);
+    m_rawLfCrLf = new QCheckBox(tr("Treat a received LF as CR LF"), raw);
+    rform->addRow(tr("Host"), m_rawHost);
+    rform->addRow(tr("Port"), m_rawPort);
+    rform->addRow(tr("Connection timeout"), m_rawTimeout);
+    rform->addRow(QString(), m_rawEcho);
+    rform->addRow(tr("Enter sends"), m_rawNewline);
+    rform->addRow(QString(), m_rawLfCrLf);
+    m_rawReconnect = addReconnectRow(raw, rform);
+    m_connectionStack->addWidget(raw);
+
     tabs->addTab(m_connectionStack, tr("Connection"));
     connect(m_shell, &QComboBox::currentIndexChanged, this, [this] {
         updateVisibility();
@@ -292,24 +404,28 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     // ---- Logon (SSH): startup command, environment, logon actions
     m_logonTab = new QWidget(this);
     auto* logon = new QVBoxLayout(m_logonTab);
+    m_sshOnlyLogon = new QWidget(m_logonTab);
+    auto* sshOnly = new QVBoxLayout(m_sshOnlyLogon);
+    sshOnly->setContentsMargins(0, 0, 0, 0);
+    logon->addWidget(m_sshOnlyLogon);
     auto* cmdForm = new QFormLayout;
-    m_startupCommand = new QLineEdit(m_logonTab);
+    m_startupCommand = new QLineEdit(m_sshOnlyLogon);
     m_startupCommand->setPlaceholderText(tr("empty = the login shell; otherwise this command runs instead (the session ends with it)"));
     cmdForm->addRow(tr("Startup command"), m_startupCommand);
-    logon->addLayout(cmdForm);
-    logon->addWidget(new QLabel(tr("Environment variables (the server accepts only names listed in its AcceptEnv setting):"), m_logonTab));
-    m_sshEnv = new QTableWidget(0, 2, m_logonTab);
+    sshOnly->addLayout(cmdForm);
+    sshOnly->addWidget(new QLabel(tr("Environment variables (the server accepts only names listed in its AcceptEnv setting):"), m_sshOnlyLogon));
+    m_sshEnv = new QTableWidget(0, 2, m_sshOnlyLogon);
     m_sshEnv->setObjectName(QStringLiteral("sshEnvironment"));
     m_sshEnv->setHorizontalHeaderLabels({tr("Variable"), tr("Value")});
     m_sshEnv->horizontalHeader()->setStretchLastSection(true);
-    logon->addWidget(m_sshEnv);
+    sshOnly->addWidget(m_sshEnv);
     auto* envButtons = new QHBoxLayout;
-    auto* addEnv = new QPushButton(tr("Add variable"), m_logonTab);
-    auto* removeEnv = new QPushButton(tr("Remove"), m_logonTab);
+    auto* addEnv = new QPushButton(tr("Add variable"), m_sshOnlyLogon);
+    auto* removeEnv = new QPushButton(tr("Remove"), m_sshOnlyLogon);
     envButtons->addWidget(addEnv);
     envButtons->addWidget(removeEnv);
     envButtons->addStretch();
-    logon->addLayout(envButtons);
+    sshOnly->addLayout(envButtons);
     connect(addEnv, &QPushButton::clicked, this, [this] {
         addSshEnvironmentRow({}, {});
         markDirty();
@@ -380,6 +496,30 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     connect(m_logon, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
     connect(m_sshEnv, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
     tabs->addTab(m_logonTab, tr("Logon"));
+}
+
+SessionEditorDialog::ReconnectRow SessionEditorDialog::addReconnectRow(QWidget* page, QFormLayout* form) {
+    ReconnectRow row;
+    row.mode = new QComboBox(page);
+    row.mode->addItem(tr("Off"), static_cast<int>(st::ssh::ReconnectMode::Off));
+    row.mode->addItem(tr("Ask"), static_cast<int>(st::ssh::ReconnectMode::Ask));
+    row.mode->addItem(tr("Automatic"), static_cast<int>(st::ssh::ReconnectMode::Automatic));
+    row.mode->setToolTip(tr("After the connection is lost or closed unexpectedly. A close right after your own input (exit, logout) "
+                            "is a normal end and is not retried."));
+    row.attempts = new QSpinBox(page);
+    row.attempts->setRange(st::ssh::ReconnectSettings::kMinAttempts, st::ssh::ReconnectSettings::kMaxAttempts);
+    row.attempts->setSuffix(tr(" attempts"));
+    auto* box = new QHBoxLayout;
+    box->addWidget(row.mode);
+    box->addWidget(row.attempts);
+    box->addStretch();
+    form->addRow(tr("Reconnect"), box);
+    QComboBox* mode = row.mode;
+    QSpinBox* attempts = row.attempts;
+    connect(mode, &QComboBox::currentIndexChanged, this, [mode, attempts] {
+        attempts->setEnabled(mode->currentData().toInt() == static_cast<int>(st::ssh::ReconnectMode::Automatic));
+    });
+    return row;
 }
 
 void SessionEditorDialog::addSshEnvironmentRow(const QString& name, const QString& value) {
@@ -462,7 +602,7 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_sshEnv->setRowCount(0);
     for (const auto& [name, value] : s.ssh.environment) addSshEnvironmentRow(q(name), q(value));
     m_logon->setRowCount(0);
-    for (const auto& a : s.ssh.logonActions) {
+    for (const auto& a : logonActionsOf(s)) {
         addLogonActionRow(q(a.expect), a.regex, a.timeoutMs / 1000.0, a.sendKind == LogonSendKind::SavedSecret ? 1 : 0, q(a.sendText),
                           a.appendEnter);
     }
@@ -471,6 +611,40 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_originalJumpChain = s.ssh.jumpChain;
     m_auth->setCurrentIndex(std::max(0, m_auth->findData(static_cast<int>(s.ssh.auth))));
     m_keyFile->setText(q(s.ssh.privateKeyPath));
+
+    auto setReconnect = [](ReconnectRow& row, st::ssh::ReconnectMode mode, int attempts) {
+        row.mode->setCurrentIndex(std::max(0, row.mode->findData(static_cast<int>(mode))));
+        row.attempts->setValue(attempts);
+        row.attempts->setEnabled(mode == st::ssh::ReconnectMode::Automatic);
+    };
+    m_telnetHost->setText(q(s.telnet.host));
+    m_telnetPort->setValue(s.telnet.port);
+    m_telnetTerm->setText(q(s.telnet.terminalType));
+    m_telnetTimeout->setValue(s.telnet.connectTimeoutSeconds);
+    setReconnect(m_telnetReconnect, s.telnet.reconnectMode, s.telnet.reconnectMaxAttempts);
+    m_rawHost->setText(q(s.raw.host));
+    m_rawPort->setValue(std::max(1, s.raw.port));
+    m_rawTimeout->setValue(s.raw.connectTimeoutSeconds);
+    m_rawEcho->setChecked(s.raw.localEcho);
+    m_rawNewline->setCurrentIndex(std::max(0, m_rawNewline->findData(static_cast<int>(s.raw.sendNewline))));
+    m_rawLfCrLf->setChecked(s.raw.receiveLfAsCrLf);
+    setReconnect(m_rawReconnect, s.raw.reconnectMode, s.raw.reconnectMaxAttempts);
+    if (!s.serial.port.empty()) {
+        if (m_serialPort->findData(q(s.serial.port)) < 0) m_serialPort->addItem(q(s.serial.port), q(s.serial.port));
+        m_serialPort->setCurrentIndex(m_serialPort->findData(q(s.serial.port)));
+    }
+    if (m_serialBaud->findData(s.serial.baudRate) < 0) m_serialBaud->addItem(QString::number(s.serial.baudRate), s.serial.baudRate);
+    m_serialBaud->setCurrentIndex(m_serialBaud->findData(s.serial.baudRate));
+    m_serialDataBits->setCurrentIndex(std::max(0, m_serialDataBits->findData(s.serial.dataBits)));
+    m_serialParity->setCurrentIndex(std::max(0, m_serialParity->findData(static_cast<int>(s.serial.parity))));
+    m_serialStopBits->setCurrentIndex(std::max(0, m_serialStopBits->findData(static_cast<int>(s.serial.stopBits))));
+    m_serialFlow->setCurrentIndex(std::max(0, m_serialFlow->findData(static_cast<int>(s.serial.flowControl))));
+    m_serialDtr->setChecked(s.serial.dtr);
+    m_serialRts->setChecked(s.serial.rts);
+    m_serialEcho->setChecked(s.serial.localEcho);
+    m_serialNewline->setCurrentIndex(std::max(0, m_serialNewline->findData(static_cast<int>(s.serial.sendNewline))));
+    m_serialLfCrLf->setChecked(s.serial.receiveLfAsCrLf);
+    setReconnect(m_serialReconnect, s.serial.reconnectMode, s.serial.reconnectMaxAttempts);
 
     m_shell->setCurrentIndex(std::max(0, m_shell->findData(static_cast<int>(s.local.shell))));
     m_executable->setText(q(s.local.executable));
@@ -512,20 +686,32 @@ void SessionEditorDialog::markDirty() {
 }
 
 void SessionEditorDialog::updateVisibility() {
-    const bool ssh = m_protocol->currentData().toInt() == static_cast<int>(Protocol::Ssh);
-    m_connectionStack->setCurrentIndex(ssh ? 1 : 0);
-    m_authTab->setEnabled(ssh);
-    m_logonTab->setEnabled(ssh);
+    const auto protocol = static_cast<Protocol>(m_protocol->currentData().toInt());
+    const bool ssh = protocol == Protocol::Ssh;
+    const bool connection = protocol != Protocol::LocalShell;
+    switch (protocol) {
+        case Protocol::LocalShell: m_connectionStack->setCurrentIndex(0); break;
+        case Protocol::Ssh: m_connectionStack->setCurrentIndex(1); break;
+        case Protocol::Telnet: m_connectionStack->setCurrentIndex(2); break;
+        case Protocol::Serial: m_connectionStack->setCurrentIndex(3); break;
+        case Protocol::RawTcp: m_connectionStack->setCurrentIndex(4); break;
+    }
+    m_authTab->setEnabled(connection);
+    m_logonTab->setEnabled(connection);
+    m_sshOnlyLogon->setEnabled(ssh);
+    m_serialRts->setEnabled(m_serialFlow->currentData().toInt() != static_cast<int>(SerialFlowControl::RtsCts));
     m_executable->setEnabled(m_shell->currentData().toInt() == static_cast<int>(LocalShellKind::Custom));
     m_workDir->setEnabled(m_workDirMode->currentData().toInt() == static_cast<int>(WorkingDirMode::Configured));
     const auto method = static_cast<SshAuthMethod>(m_auth->currentData().toInt());
     const bool key = method == SshAuthMethod::PublicKey;
     m_keyFile->setEnabled(ssh && key);
     m_browseKey->setEnabled(ssh && key);
-    const bool secret = ssh && (method == SshAuthMethod::Automatic || method == SshAuthMethod::Password || key);
+    m_auth->setEnabled(ssh);
+    // Telnet, raw TCP and serial: the saved password exists only for "saved secret" logon steps.
+    const bool secret = (ssh && (method == SshAuthMethod::Automatic || method == SshAuthMethod::Password || key)) || (connection && !ssh);
     m_secret->setEnabled(secret);
     m_removeSecret->setEnabled(secret && !m_isNew);
-    m_secretLabel->setText(key ? tr("Key passphrase") : tr("Password"));
+    m_secretLabel->setText(ssh && key ? tr("Key passphrase") : (ssh ? tr("Password") : tr("Password for logon actions")));
 }
 
 SavedSession SessionEditorDialog::collect() const {
@@ -562,7 +748,7 @@ SavedSession SessionEditorDialog::collect() const {
         const QString value = m_sshEnv->item(r, 1) ? m_sshEnv->item(r, 1)->text() : QString();
         if (!name.isEmpty()) s.ssh.environment.emplace_back(u8(name), u8(value));
     }
-    s.ssh.logonActions.clear();
+    std::vector<st::sessions::LogonAction> actions;
     for (int r = 0; r < m_logon->rowCount(); ++r) {
         st::sessions::LogonAction a;
         a.expect = u8(m_logon->item(r, 0)->text());
@@ -572,8 +758,37 @@ SavedSession SessionEditorDialog::collect() const {
                                                                                                : LogonSendKind::Text;
         a.sendText = a.sendKind == LogonSendKind::Text ? u8(m_logon->item(r, 4)->text()) : std::string();
         a.appendEnter = m_logon->item(r, 5)->checkState() == Qt::Checked;
-        s.ssh.logonActions.push_back(std::move(a));
+        actions.push_back(std::move(a));
     }
+    if (auto* target = mutableLogonActionsOf(s)) *target = std::move(actions);
+    auto reconnect = [](const ReconnectRow& row, st::ssh::ReconnectMode& mode, int& attempts) {
+        mode = static_cast<st::ssh::ReconnectMode>(row.mode->currentData().toInt());
+        attempts = row.attempts->value();
+    };
+    s.telnet.host = u8(m_telnetHost->text().trimmed());
+    s.telnet.port = m_telnetPort->value();
+    s.telnet.terminalType = u8(m_telnetTerm->text().trimmed());
+    s.telnet.connectTimeoutSeconds = m_telnetTimeout->value();
+    reconnect(m_telnetReconnect, s.telnet.reconnectMode, s.telnet.reconnectMaxAttempts);
+    s.raw.host = u8(m_rawHost->text().trimmed());
+    s.raw.port = m_rawPort->value();
+    s.raw.connectTimeoutSeconds = m_rawTimeout->value();
+    s.raw.localEcho = m_rawEcho->isChecked();
+    s.raw.sendNewline = static_cast<NewlineMode>(m_rawNewline->currentData().toInt());
+    s.raw.receiveLfAsCrLf = m_rawLfCrLf->isChecked();
+    reconnect(m_rawReconnect, s.raw.reconnectMode, s.raw.reconnectMaxAttempts);
+    s.serial.port = u8(m_serialPort->currentText().trimmed().toUpper());
+    s.serial.baudRate = m_serialBaud->currentText().trimmed().toInt();
+    s.serial.dataBits = m_serialDataBits->currentData().toInt();
+    s.serial.parity = static_cast<SerialParity>(m_serialParity->currentData().toInt());
+    s.serial.stopBits = static_cast<SerialStopBits>(m_serialStopBits->currentData().toInt());
+    s.serial.flowControl = static_cast<SerialFlowControl>(m_serialFlow->currentData().toInt());
+    s.serial.dtr = m_serialDtr->isChecked();
+    s.serial.rts = m_serialRts->isChecked();
+    s.serial.localEcho = m_serialEcho->isChecked();
+    s.serial.sendNewline = static_cast<NewlineMode>(m_serialNewline->currentData().toInt());
+    s.serial.receiveLfAsCrLf = m_serialLfCrLf->isChecked();
+    reconnect(m_serialReconnect, s.serial.reconnectMode, s.serial.reconnectMaxAttempts);
     {
         // Edit the chain as text but keep what the text cannot express (credential references, per-hop authentication)
         // for hops that are unchanged.

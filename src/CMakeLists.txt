@@ -108,6 +108,47 @@ add_library(st_ssh_core STATIC
 target_include_directories(st_ssh_core PUBLIC ${ST_SRC_DIR})
 st_apply_compiler_settings(st_ssh_core)
 
+# Winsock helpers (connect with timeout over IPv4/IPv6, non-blocking I/O, wakeable poll). No libssh: used by SSH,
+# forwarding, Telnet and raw TCP alike.
+add_library(st_net STATIC ssh/net/Net.h ssh/net/SocketWin.cpp)
+target_include_directories(st_net PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_net PUBLIC st_ssh_core ws2_32)
+st_apply_compiler_settings(st_net)
+
+# Phase 10 connections. The core (configs, newline mapping, the Telnet state machine) is standard C++ only and fuzzable;
+# st_conn adds the Qt transports, the TCP device and the Win32 serial port.
+add_library(st_conn_core STATIC
+    conn/ConnConfig.cpp
+    conn/ConnConfig.h
+    conn/LineMapping.cpp
+    conn/LineMapping.h
+    conn/TelnetProtocol.cpp
+    conn/TelnetProtocol.h)
+target_include_directories(st_conn_core PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_conn_core PUBLIC st_ssh_core)
+st_apply_compiler_settings(st_conn_core)
+
+add_library(st_conn STATIC
+    conn/RawTcpTransport.cpp
+    conn/RawTcpTransport.h
+    conn/SerialDevice.cpp
+    conn/SerialDevice.h
+    conn/SerialPort.h
+    conn/SerialTransport.cpp
+    conn/SerialTransport.h
+    conn/StreamDevice.h
+    conn/StreamTransport.cpp
+    conn/StreamTransport.h
+    conn/TcpDevice.cpp
+    conn/TcpDevice.h
+    conn/TelnetTransport.cpp
+    conn/TelnetTransport.h
+    conn/WinSerialPort.cpp
+    conn/WinSerialPort.h)
+target_include_directories(st_conn PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_conn PUBLIC st_conn_core st_net st_terminal st_common Qt6::Core)
+st_apply_compiler_settings(st_conn)
+
 if(ST_HAVE_SSH)
     add_library(st_ssh STATIC
         ssh/JumpTunnel.cpp
@@ -128,11 +169,9 @@ if(ST_HAVE_SSH)
         ssh/SshSession.cpp
         ssh/SshSession.h
         ssh/SshTransport.cpp
-        ssh/SshTransport.h
-        ssh/net/Net.h
-        ssh/net/SocketWin.cpp)
+        ssh/SshTransport.h)
     target_include_directories(st_ssh PUBLIC ${ST_SRC_DIR})
-    target_link_libraries(st_ssh PUBLIC st_ssh_core st_security st_terminal st_common Qt6::Core ssh ws2_32)
+    target_link_libraries(st_ssh PUBLIC st_net st_ssh_core st_security st_terminal st_common Qt6::Core ssh ws2_32)
     st_apply_compiler_settings(st_ssh)
 endif()
 
@@ -225,7 +264,7 @@ add_library(st_sessions STATIC
     sessions/Validation.cpp
     sessions/Validation.h)
 target_include_directories(st_sessions PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_forwarding_core st_sshimport st_shell st_platform_windows st_common Qt6::Core)
+target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_conn_core st_forwarding_core st_sshimport st_shell st_platform_windows st_common Qt6::Core)
 st_apply_compiler_settings(st_sessions)
 
 add_library(st_app STATIC
@@ -293,7 +332,7 @@ add_library(st_ui STATIC
     ui/terminal/TerminalView.cpp
     ui/terminal/TerminalView.h)
 target_include_directories(st_ui PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace Qt6::Widgets)
+target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace st_conn Qt6::Widgets)
 if(ST_HAVE_SSH)
     target_sources(st_ui PRIVATE ui/SshDialogs.cpp ui/SshDialogs.h ui/SftpBrowser.cpp ui/SftpBrowser.h ui/SftpController.cpp ui/SftpController.h
         ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h)

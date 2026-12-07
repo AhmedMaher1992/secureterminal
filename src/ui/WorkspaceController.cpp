@@ -1,5 +1,9 @@
 #include "ui/WorkspaceController.h"
 
+#include "conn/RawTcpTransport.h"
+#include "conn/SerialTransport.h"
+#include "conn/TelnetTransport.h"
+
 #include <QDir>
 #include <QPointer>
 #include <algorithm>
@@ -343,6 +347,60 @@ std::optional<PaneId> WorkspaceController::openSsh(const st::ssh::SshSessionConf
     return id;
 }
 
+std::optional<PaneId> WorkspaceController::openUnsaved(std::string title, Origin origin, Placement placement) {
+    Pane seed;
+    seed.kind = PaneKind::Unsaved;
+    seed.title = std::move(title);
+    const auto id = place(std::move(seed), placement, std::move(origin));
+    if (id) {
+        launch(*id);
+    }
+    return id;
+}
+
+std::optional<PaneId> WorkspaceController::openTelnet(const st::conn::TelnetConfig& config, Placement placement) {
+    if (const auto problem = st::conn::validate(config.endpoint)) {
+        emit errorOccurred(tr("Cannot connect: %1").arg(QString::fromStdString(*problem)));
+        return std::nullopt;
+    }
+    Origin origin;
+    origin.telnet = config;
+    return openUnsaved("telnet " + st::conn::displayEndpoint(config.endpoint), std::move(origin), placement);
+}
+
+std::optional<PaneId> WorkspaceController::openRawTcp(const st::conn::RawTcpConfig& config, Placement placement) {
+    if (const auto problem = st::conn::validate(config.endpoint)) {
+        emit errorOccurred(tr("Cannot connect: %1").arg(QString::fromStdString(*problem)));
+        return std::nullopt;
+    }
+    Origin origin;
+    origin.raw = config;
+    return openUnsaved("raw " + st::conn::displayEndpoint(config.endpoint), std::move(origin), placement);
+}
+
+std::optional<PaneId> WorkspaceController::openSerial(const st::conn::SerialConfig& config, Placement placement) {
+    if (const auto problem = st::conn::validate(config)) {
+        emit errorOccurred(tr("Cannot open the serial port: %1").arg(QString::fromStdString(*problem)));
+        return std::nullopt;
+    }
+    Origin origin;
+    origin.serial = config;
+    return openUnsaved(st::conn::displaySerial(config), std::move(origin), placement);
+}
+
+void WorkspaceController::startPhase10(ActiveTerminal& term, const std::optional<st::conn::TelnetConfig>& telnet,
+                                       const std::optional<st::conn::RawTcpConfig>& raw, const std::optional<st::conn::SerialConfig>& serial) {
+    if (telnet) {
+        st::conn::TelnetConfig cfg = *telnet;
+        if (cfg.terminalType.empty()) cfg.terminalType = term.profile().terminalType;
+        term.startConnection(std::make_unique<st::conn::TelnetTransport>(cfg), QString::fromStdString(cfg.endpoint.host), true);
+    } else if (raw) {
+        term.startConnection(std::make_unique<st::conn::RawTcpTransport>(*raw), QString::fromStdString(raw->endpoint.host), true);
+    } else if (serial) {
+        term.startConnection(std::make_unique<st::conn::SerialTransport>(*serial), QString::fromStdString(serial->port), false);
+    }
+}
+
 std::optional<PaneId> WorkspaceController::openLoopback(Placement placement) {
     Pane seed;
     seed.kind = PaneKind::Unsaved;
@@ -457,10 +515,12 @@ void WorkspaceController::launch(PaneId pane) {
             t->fail(tr("The saved session no longer exists."));
             return;
         }
-        ssh = s.value().protocol == st::sessions::Protocol::Ssh;
+        // Network connections share the connect queue (serial ports and local shells do not need a slot).
+        const auto protocol = s.value().protocol;
+        ssh = protocol == st::sessions::Protocol::Ssh || protocol == st::sessions::Protocol::Telnet || protocol == st::sessions::Protocol::RawTcp;
     } else if (p->kind == PaneKind::Unsaved) {
         const auto it = m_origins.find(pane);
-        ssh = it != m_origins.end() && it->second.ssh.has_value();
+        ssh = it != m_origins.end() && (it->second.ssh.has_value() || it->second.telnet.has_value() || it->second.raw.has_value());
     }
     if (ssh && connectingCount() >= std::max(1, m_policy.maxConcurrentConnects)) {
         t->markQueued();
@@ -512,6 +572,8 @@ void WorkspaceController::launchNow(PaneId pane) {
                     }
                     t->startSsh(*plan.ssh, hostKeys(), std::move(plan.password), std::move(plan.passphrase), m_dialogParent, std::move(hopSecrets));
                 }
+            } else {
+                startPhase10(*t, plan.telnet, plan.raw, plan.serial);
             }
             break;
         }
@@ -523,6 +585,8 @@ void WorkspaceController::launchNow(PaneId pane) {
                 st::ssh::SshSessionConfig adHoc = *it->second.ssh;
                 adHoc.terminalType = t->profile().terminalType;
                 t->startSsh(adHoc, hostKeys(), {}, {}, m_dialogParent);
+            } else if (it != m_origins.end() && (it->second.telnet || it->second.raw || it->second.serial)) {
+                startPhase10(*t, it->second.telnet, it->second.raw, it->second.serial);
             } else {
                 t->startLoopback();
             }
@@ -559,12 +623,12 @@ void WorkspaceController::startLogonActions(PaneId pane) {
         return;
     }
     auto s = m_manager->getSession(p->savedSessionId);
-    if (!s.ok() || s.value().protocol != st::sessions::Protocol::Ssh || s.value().ssh.logonActions.empty()) {
+    if (!s.ok() || st::sessions::logonActionsOf(s.value()).empty()) {
         return;
     }
     const std::string sessionId = p->savedSessionId;
     auto* manager = m_manager;
-    auto runner = std::make_unique<LogonRunner>(s.value().ssh.logonActions, [manager, sessionId]() -> std::optional<st::security::SecureString> {
+    auto runner = std::make_unique<LogonRunner>(st::sessions::logonActionsOf(s.value()), [manager, sessionId]() -> std::optional<st::security::SecureString> {
         auto loaded = manager->loadSecret(sessionId);  // read when the step runs; never kept by the runner
         if (!loaded.ok() || !loaded.value().secret) return std::nullopt;
         return std::move(*loaded.value().secret);
@@ -595,12 +659,13 @@ std::optional<st::ssh::ReconnectSettings> WorkspaceController::reconnectSettings
         return std::nullopt;  // Quick Connect and local shells never reconnect on their own
     }
     auto s = m_manager->getSession(p->savedSessionId);
-    if (!s.ok() || s.value().protocol != st::sessions::Protocol::Ssh) {
+    const auto policy = s.ok() ? st::sessions::reconnectPolicyOf(s.value()) : std::nullopt;
+    if (!policy) {
         return std::nullopt;
     }
     st::ssh::ReconnectSettings settings = m_reconnectTiming;
-    settings.mode = s.value().ssh.reconnectMode;
-    settings.maxAttempts = s.value().ssh.reconnectMaxAttempts;
+    settings.mode = policy->mode;
+    settings.maxAttempts = policy->maxAttempts;
     return settings;
 }
 
@@ -664,7 +729,7 @@ bool WorkspaceController::canReconnect(PaneId pane) const {
         return true;
     }
     const auto it = m_origins.find(pane);
-    return it != m_origins.end() && it->second.ssh.has_value();
+    return it != m_origins.end() && (it->second.ssh || it->second.telnet || it->second.raw || it->second.serial);
 }
 
 void WorkspaceController::setBroadcastMode(BroadcastMode mode) {

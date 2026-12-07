@@ -32,3 +32,21 @@ record; RIS no longer empties the OSC 8 table (an old line could otherwise have 
 
 Part 1 Debug suite with Docker: 64/64 CTest entries passed; QtTest 1139 passed, 0 failed, 2 skipped
 (`test_localshell::realVimWhenAvailable`, `test_localshell::pwshWhenInstalled`: not installed).
+
+## Part 2: session types beyond Local and SSH
+
+* Model, schema v10 (rebuild of `sessions` with foreign keys off and `foreign_key_check` before commit; new
+  `telnet_settings`, `raw_settings`, `serial_settings`), repository, validation (COM1-COM256 only; stop-bit/data-bit
+  combinations; warning for a saved secret over an unencrypted protocol), export/import format 2 (version 1 still read),
+  editor pages, Quick Connect protocol selector with Save As, Sessions dock and menu entries, `--session` and workspace
+  restore (no change needed: panes store only the saved session id).
+* `src/conn`: `StreamTransport` (one worker per connection, 1 MiB staging high-water mark, pause on session backlog,
+  bounded stop), `TcpDevice` over the Winsock helpers now in `st_net`, raw TCP, a conservative Telnet baseline (refuses
+  all options; full negotiation is Part 3), serial over a `SerialPort` interface with the Win32 port behind it.
+* Reconnect: the Phase 9 policy unchanged; a remote close within 2 s of the user's own input is a normal end, any other
+  close is unexpected. A saved secret is dropped when the session's protocol changes.
+* Tests added: `test_conn` (12), `test_conn_ui` (9), `test_migrations::version10RebuildsSessionsWithoutLosingChildRows`,
+  three in `test_sessions`, one in `test_portability`. Measured: a black-holed connect with a 1 s timeout ended after
+  1,056 ms (`ConnectTimeout`); cancel during a connect took 61 ms; while output was paused the transport read 0 bytes of a
+  64 MiB flood, then delivered all of it.
+* Part 2 Debug suite with Docker: 66/66 CTest entries passed; QtTest 1165 passed, 0 failed, 2 skipped (the same two).

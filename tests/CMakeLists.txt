@@ -188,6 +188,18 @@ if(ST_HAVE_SSH)
     endforeach()
 endif()
 
+# Phase 10 connection layer (raw TCP, Telnet, serial transports) against in-test peers.
+st_add_test(test_conn st_conn)
+set_tests_properties(test_conn PROPERTIES TIMEOUT 300)
+st_add_test(test_conn_ui st_ui st_sessions st_conn)
+set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_tests_properties(test_conn_ui PROPERTIES TIMEOUT 300)
+if(ST_HAVE_SSH)
+    get_target_property(_ssh_dll_conn ssh IMPORTED_LOCATION_RELEASE)
+    get_filename_component(_ssh_bin_conn "${_ssh_dll_conn}" DIRECTORY)
+    set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+endif()
+
 # Terminal engine: pure C++, linked against st_termcore only.
 foreach(t IN ITEMS parser terminal unicode altscreen scrollback resize selection input corpus fuzz)
     st_add_test(test_${t} st_termcore)

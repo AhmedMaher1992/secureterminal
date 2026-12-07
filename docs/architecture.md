@@ -117,3 +117,19 @@ MainWindow -> WorkspaceController -> Workspace (pure model of tabs and split tre
 ## SFTP (Phase 6)
 
 A separate subsystem (`src/sftp`) with its own SSH connection per browser, sharing `SshHandshake` (host keys, auth) with the terminal. Not part of the workspace model. See [sftp/architecture.md](sftp/architecture.md).
+
+## Connections beyond SSH (Phase 10)
+
+`src/conn`: `st_conn_core` (standard C++ only: runtime configs, newline mapping, the Telnet state machine) and `st_conn`
+(Qt: `StreamTransport` and its Telnet, raw TCP and serial subclasses, the TCP device over `st_net`, the Win32 serial port
+behind the `SerialPort` interface). `st_net` (formerly part of `st_ssh`) holds the Winsock helpers without libssh, so
+Telnet and raw TCP do not need an SSH build.
+
+```
+TerminalSession <-> StreamTransport (GUI thread)  --queued-->  worker: StreamCodec (Telnet | raw mapping)
+                                                                          StreamDevice (TcpDevice | SerialDevice -> SerialPort)
+```
+
+Nothing protocol-specific reaches the engine or the workspace model: panes still store a saved session id, and
+`WorkspaceController` starts any of them through `ActiveTerminal::startConnection()`.
+

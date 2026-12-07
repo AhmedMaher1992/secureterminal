@@ -19,6 +19,11 @@ never exposed.
 | `logon_actions` (v9) | Ordered expect/send steps per SSH session; `send_kind` 'secret' rows hold no text (CHECK) |
 | `highlight_rules` (v9) | Ordered keyword-highlighting rules per terminal profile; `terminal_profiles.links_enabled` (v9) |
 | `session_environment` | Also holds SSH sessions' environment since v9 (same table, rows of the session) |
+| `sessions` (v10, rebuilt) | `protocol` CHECK widened to `'local', 'ssh', 'telnet', 'serial', 'raw'` |
+| `telnet_settings` (v10) | Host, port, TTYPE answer, connect timeout, reconnect mode and attempts per Telnet session |
+| `raw_settings` (v10) | Host, port, connect timeout, local echo, what Enter sends, LF to CR LF, reconnect per raw TCP session |
+| `serial_settings` (v10) | `port_name` (COM1-COM256 only, validated in code), baud rate (50-4,000,000), data bits (5-8), parity, stop bits, flow control, DTR/RTS at open, local echo, newline mapping, reconnect |
+| `logon_actions` | Since v10 also used by Telnet, raw TCP and serial sessions (it keys on the session, not on `ssh_settings`) |
 
 Indexes: `folders(parent_id)`, `sessions(folder_id)`, `sessions(modified_at)`, `sessions(last_used_at)`,
 `sessions(credential_ref)`, `sessions(profile_id)`, plus unique name indexes for folders, sessions and profiles. `loadAll` is four batched queries, never one per node.
@@ -32,6 +37,10 @@ Future features get their own tables in later migrations, referencing `sessions(
 * `application_id` is `0x53545452`; a non-empty database without it, with a newer version than the code knows, or
   with a gap in `schema_version` is **refused** (`IncompatibleSchema`), never altered.
 * Before upgrading a non-empty database a consistent backup `<db>.bak-v<N>-<stamp>` is written (last 3 kept).
+* `Migration::rebuildsReferencedTable` (v10): SQLite cannot widen a CHECK in place, and `sessions` is referenced by
+  seven tables with `ON DELETE CASCADE`, so dropping it inside the transaction would delete their rows. Such a step runs
+  with `PRAGMA foreign_keys = OFF` around its transaction (SQLite's documented rebuild procedure), must pass
+  `PRAGMA foreign_key_check` before it commits, and enforcement is switched back on however the step ends.
 * Tests: `test_migrations` (fresh create, step-by-step upgrade, failure rollback, newer/foreign/gapped refusal,
   backups and pruning) and `test_storage`.
 

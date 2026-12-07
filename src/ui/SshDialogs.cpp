@@ -32,6 +32,17 @@ std::string utf8(const QString& s) { return s.toUtf8().toStdString(); }
 QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(tr("Quick Connect"));
     auto* form = new QFormLayout;
+    m_form = form;
+    m_kind = new QComboBox(this);
+    m_kind->addItem(tr("SSH"), static_cast<int>(Kind::Ssh));
+    m_kind->addItem(tr("Telnet (not encrypted)"), static_cast<int>(Kind::Telnet));
+    m_kind->addItem(tr("Raw TCP (not encrypted)"), static_cast<int>(Kind::RawTcp));
+    m_kind->addItem(tr("Serial (COM port)"), static_cast<int>(Kind::Serial));
+    form->addRow(tr("Protocol"), m_kind);
+    m_cleartext = new QLabel(tr("Not encrypted: everything typed, including passwords, crosses the network in clear text."), this);
+    m_cleartext->setWordWrap(true);
+    m_cleartext->setStyleSheet(QStringLiteral("color: #a1260d;"));
+    form->addRow(m_cleartext);
     m_host = new QLineEdit(this);
     m_host->setPlaceholderText(tr("host name, address, or ssh://user@host:port"));
     m_port = new QSpinBox(this);
@@ -72,6 +83,30 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     form->addRow(tr("Key file"), m_keyRow);
     form->addRow(tr("Host keys"), m_hostKeyPolicy);
     form->addRow(tr("Terminal type"), m_term);
+    m_serialPort = new QComboBox(this);
+    m_serialPort->setEditable(true);
+    for (int i = 1; i <= 16; ++i) m_serialPort->addItem(QStringLiteral("COM%1").arg(i));
+    m_serialBaud = new QComboBox(this);
+    m_serialBaud->setEditable(true);
+    for (int b : {300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600}) m_serialBaud->addItem(QString::number(b));
+    m_serialBaud->setCurrentText(QStringLiteral("9600"));
+    m_serialFrame = new QComboBox(this);
+    for (const char* f : {"8N1", "7E1", "7O1", "8E1", "8O1", "8N2", "7N2"}) m_serialFrame->addItem(QString::fromLatin1(f));
+    m_serialFlow = new QComboBox(this);
+    m_serialFlow->addItem(tr("None"), static_cast<int>(st::conn::FlowControl::None));
+    m_serialFlow->addItem(tr("RTS/CTS"), static_cast<int>(st::conn::FlowControl::RtsCts));
+    m_serialFlow->addItem(tr("XON/XOFF"), static_cast<int>(st::conn::FlowControl::XonXoff));
+    m_newline = new QComboBox(this);
+    m_newline->addItem(tr("CR (\\r)"), static_cast<int>(st::conn::NewlineMode::Cr));
+    m_newline->addItem(tr("CR LF (\\r\\n)"), static_cast<int>(st::conn::NewlineMode::CrLf));
+    m_newline->addItem(tr("LF (\\n)"), static_cast<int>(st::conn::NewlineMode::Lf));
+    m_localEcho = new QCheckBox(tr("Local echo"), this);
+    form->addRow(tr("Serial port"), m_serialPort);
+    form->addRow(tr("Baud rate"), m_serialBaud);
+    form->addRow(tr("Data/parity/stop"), m_serialFrame);
+    form->addRow(tr("Flow control"), m_serialFlow);
+    form->addRow(tr("Enter sends"), m_newline);
+    form->addRow(QString(), m_localEcho);
     m_placement = new QComboBox(this);
     m_placement->addItem(tr("New tab"), 0);
     m_placement->addItem(tr("Current pane (replaces it)"), 1);
@@ -83,6 +118,8 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Connect"));
     auto* sftp = buttons->addButton(tr("Open SFTP"), QDialogButtonBox::ActionRole);
+    sftp->setObjectName(QStringLiteral("openSftp"));
+    connect(m_kind, &QComboBox::currentIndexChanged, sftp, [this, sftp] { sftp->setVisible(kind() == Kind::Ssh); });
     connect(sftp, &QPushButton::clicked, this, [this] {
         if (sessionConfig()) {
             m_sftpRequested = true;
@@ -91,7 +128,7 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     });
     auto* saveAs = buttons->addButton(tr("Save As..."), QDialogButtonBox::ActionRole);
     connect(saveAs, &QPushButton::clicked, this, [this] {
-        if (sessionConfig()) {
+        if (currentValid()) {
             m_saveRequested = true;
             QDialog::accept();
         }
@@ -107,7 +144,91 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     const auto updateKeyRow = [this] { m_keyRow->setEnabled(m_auth->currentData().toInt() == PublicKeyFile); };
     connect(m_auth, &QComboBox::currentIndexChanged, this, updateKeyRow);
     updateKeyRow();
+    connect(m_kind, &QComboBox::currentIndexChanged, this, [this] { updateRows(); });
+    updateRows();
     setMinimumWidth(480);
+}
+
+QuickConnectDialog::Kind QuickConnectDialog::kind() const { return static_cast<Kind>(m_kind->currentData().toInt()); }
+
+void QuickConnectDialog::setKind(Kind kind) { m_kind->setCurrentIndex(m_kind->findData(static_cast<int>(kind))); }
+
+void QuickConnectDialog::updateRows() {
+    const Kind k = kind();
+    const bool net = k != Kind::Serial;
+    const bool ssh = k == Kind::Ssh;
+    const bool raw = k == Kind::RawTcp || k == Kind::Serial;
+    m_form->setRowVisible(m_cleartext, k == Kind::Telnet || k == Kind::RawTcp);
+    m_form->setRowVisible(m_host, net);
+    m_form->setRowVisible(m_port, net);
+    for (QWidget* w : {static_cast<QWidget*>(m_user), static_cast<QWidget*>(m_auth), m_keyRow, static_cast<QWidget*>(m_hostKeyPolicy)}) {
+        m_form->setRowVisible(w, ssh);
+    }
+    m_form->setRowVisible(m_term, ssh || k == Kind::Telnet);
+    for (QWidget* w : {m_serialPort, m_serialBaud, m_serialFrame, m_serialFlow}) m_form->setRowVisible(w, k == Kind::Serial);
+    m_form->setRowVisible(m_newline, raw);
+    m_form->setRowVisible(m_localEcho, raw);
+    // The usual port of the protocol, unless the user already chose another one.
+    if (k == Kind::Ssh && m_port->value() == 23) m_port->setValue(22);
+    if (k == Kind::Telnet && m_port->value() == 22) m_port->setValue(23);
+    m_host->setPlaceholderText(ssh ? tr("host name, address, or ssh://user@host:port") : tr("host name or address"));
+}
+
+bool QuickConnectDialog::currentValid() const {
+    switch (kind()) {
+        case Kind::Ssh: return sessionConfig().has_value();
+        case Kind::Telnet: return telnetConfig().has_value();
+        case Kind::RawTcp: return rawConfig().has_value();
+        case Kind::Serial: return serialConfig().has_value();
+    }
+    return false;
+}
+
+std::optional<st::conn::TelnetConfig> QuickConnectDialog::telnetConfig() const {
+    st::conn::TelnetConfig c;
+    c.endpoint.host = utf8(m_host->text().trimmed());
+    c.endpoint.port = static_cast<std::uint16_t>(m_port->value());
+    c.terminalType = utf8(m_term->text().trimmed());
+    if (const auto problem = st::conn::validate(c.endpoint)) {
+        QMessageBox::warning(const_cast<QuickConnectDialog*>(this), tr("Quick Connect"), QString::fromStdString(*problem));
+        return std::nullopt;
+    }
+    return c;
+}
+
+std::optional<st::conn::RawTcpConfig> QuickConnectDialog::rawConfig() const {
+    st::conn::RawTcpConfig c;
+    c.endpoint.host = utf8(m_host->text().trimmed());
+    c.endpoint.port = static_cast<std::uint16_t>(m_port->value());
+    c.line.localEcho = m_localEcho->isChecked();
+    c.line.sendNewline = static_cast<st::conn::NewlineMode>(m_newline->currentData().toInt());
+    if (const auto problem = st::conn::validate(c.endpoint)) {
+        QMessageBox::warning(const_cast<QuickConnectDialog*>(this), tr("Quick Connect"), QString::fromStdString(*problem));
+        return std::nullopt;
+    }
+    return c;
+}
+
+std::optional<st::conn::SerialConfig> QuickConnectDialog::serialConfig() const {
+    st::conn::SerialConfig c;
+    c.port = utf8(m_serialPort->currentText().trimmed().toUpper());
+    c.baudRate = m_serialBaud->currentText().trimmed().toUInt();
+    const QString frame = m_serialFrame->currentText();  // e.g. "8N1"
+    c.dataBits = frame.at(0).digitValue();
+    switch (frame.at(1).toLatin1()) {
+        case 'E': c.parity = st::conn::Parity::Even; break;
+        case 'O': c.parity = st::conn::Parity::Odd; break;
+        default: c.parity = st::conn::Parity::None; break;
+    }
+    c.stopBits = frame.at(2) == QLatin1Char('2') ? st::conn::StopBits::Two : st::conn::StopBits::One;
+    c.flowControl = static_cast<st::conn::FlowControl>(m_serialFlow->currentData().toInt());
+    c.line.localEcho = m_localEcho->isChecked();
+    c.line.sendNewline = static_cast<st::conn::NewlineMode>(m_newline->currentData().toInt());
+    if (const auto problem = st::conn::validate(c)) {
+        QMessageBox::warning(const_cast<QuickConnectDialog*>(this), tr("Quick Connect"), QString::fromStdString(*problem));
+        return std::nullopt;
+    }
+    return c;
 }
 
 bool QuickConnectDialog::setTarget(const QString& text, QString* error) {
@@ -175,7 +296,7 @@ std::optional<SshSessionConfig> QuickConnectDialog::sessionConfig() const {
 int QuickConnectDialog::placement() const { return m_placement->currentData().toInt(); }
 
 void QuickConnectDialog::accept() {
-    if (sessionConfig()) {
+    if (currentValid()) {
         QDialog::accept();
     }
 }

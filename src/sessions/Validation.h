@@ -30,6 +30,8 @@ struct ValidationContext {
 [[nodiscard]] bool wouldCreateCycle(const std::vector<Folder>& folders, const Id& folder, const std::optional<Id>& newParent);
 
 /// Name without leading/trailing whitespace; used before validation and storage.
+/// "COM1".."COM256" (case-insensitive). Nothing else can be opened as a serial port.
+[[nodiscard]] bool isValidSerialPortName(const std::string& name);
 [[nodiscard]] std::string trimmed(const std::string& text);
 
 }  // namespace st::sessions
