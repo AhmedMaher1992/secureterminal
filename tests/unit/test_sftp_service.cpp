@@ -821,7 +821,16 @@ private slots:
         QVERIFY(rig->sawState(SftpState::Failed));
         QVERIFY(!QFileInfo::exists(local("dropped.bin")));
         QVERIFY(!QFileInfo::exists(local("never.bin")));
-        QVERIFY(QDir(m_work).entryList({"*.stpart"}, QDir::AllEntries | QDir::Hidden).isEmpty());
+        // Phase 9: the interrupted single-file download keeps its partial for a resume and says exactly where it is;
+        // the transfer that never started leaves nothing.
+        QVERIFY(pa.resume.has_value());
+        QVERIFY(!pb.resume.has_value());
+        QVERIFY(QFileInfo::exists(QString::fromStdString(pa.resume->partialPath)));
+        QCOMPARE(QString::fromStdString(pa.resume->targetPath), local("dropped.bin"));
+        QCOMPARE(QString::fromStdString(pa.resume->sourcePath), QString::fromStdString(first.remotePath.str()));
+        QCOMPARE(pa.resume->sourceSize, std::uint64_t(4 << 20));
+        QCOMPARE(QDir(m_work).entryList({"*.stpart"}, QDir::AllEntries | QDir::Hidden).size(), 1);
+        QFile::remove(QString::fromStdString(pa.resume->partialPath));
     }
 
     void gracefulCloseCancelsTransfersAndCleansUpRemoteTemporaries() {

@@ -31,6 +31,8 @@ st_add_test(test_transport st_terminal)
 st_add_test(test_recorder st_terminal)
 st_add_test(test_sshconfig st_ssh_core st_security)
 st_add_test(test_hostkeys st_security)
+st_add_test(test_portability st_sessions)
+set_tests_properties(test_portability PROPERTIES TIMEOUT 900)
 
 # Persistence (SQLite) and saved sessions. No network and no UI.
 st_add_test(test_storage st_storage)
@@ -128,6 +130,16 @@ if(ST_HAVE_SSH)
     set_property(TEST test_agent_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
     set_tests_properties(test_agent_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+
+    # Phase 9: SFTP resume against Docker.
+    st_add_test(test_sftp_resume_docker st_ui st_sessions st_sftp st_ssh)
+    target_compile_definitions(test_sftp_resume_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_sftp_resume_docker PRIVATE psapi ws2_32)
+    set_property(TEST test_sftp_resume_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen" "QTEST_FUNCTION_TIMEOUT=set:900000")
+    set_tests_properties(test_sftp_resume_docker PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
 
     # Phase 9: environment, startup command and logon actions against Docker.
     st_add_test(test_session_behaviour_docker st_ui st_sessions st_ssh)

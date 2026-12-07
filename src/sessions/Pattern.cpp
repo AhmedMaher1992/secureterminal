@@ -52,18 +52,29 @@ PatternCheck checkPattern(const std::string& pattern, bool regex, bool caseSensi
         return out;
     }
     re.optimize();
+    // Wall-clock time is noisy (a preempted thread, the first JIT compilation), so each row is timed three times after
+    // a warm-up and the fastest run counts. A pattern with catastrophic backtracking is slow on every run.
+    (void)re.match(adversarialRows().front());
     QElapsedTimer t;
     for (const QString& row : adversarialRows()) {
-        t.start();
-        auto it = re.globalMatch(row);
-        int matches = 0;
-        while (it.hasNext() && matches < 400) {
-            (void)it.next();
-            ++matches;
+        double best = -1;
+        for (int run = 0; run < 3; ++run) {
+            t.start();
+            auto it = re.globalMatch(row);
+            int matches = 0;
+            while (it.hasNext() && matches < 400) {
+                (void)it.next();
+                ++matches;
+            }
+            const double us = static_cast<double>(t.nsecsElapsed()) / 1000.0;
+            best = best < 0 ? us : std::min(best, us);
+            if (us > kPatternBudgetMicros * 20) {
+                break;  // clearly too slow; one run is enough
+            }
         }
-        out.worstMicros = std::max(out.worstMicros, static_cast<double>(t.nsecsElapsed()) / 1000.0);
+        out.worstMicros = std::max(out.worstMicros, best);
         if (out.worstMicros > kPatternBudgetMicros * 20) {
-            break;  // clearly too slow; no need to finish the sample
+            break;
         }
     }
     if (out.worstMicros > kPatternBudgetMicros) {

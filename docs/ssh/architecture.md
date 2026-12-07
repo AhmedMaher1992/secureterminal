@@ -109,8 +109,10 @@ continued with the remaining methods.
 
 Decision: **application-owned file in OpenSSH `known_hosts` format** (`<dataDir>/known_hosts`). It is interoperable
 (`ssh-keygen -F/-R` work on it) but the application never rewrites `~/.ssh/known_hosts`. Plain host entries, `[host]:port`,
-comma-separated names and `@revoked` are matched; hashed (`|1|`), wildcard and `@cert-authority` lines are preserved
-byte-for-byte on rewrite but not matched (documented limitation). Writes are atomic (temp file + rename) and serialized.
+comma-separated names, `@revoked` and (Phase 9) hashed `|1|salt|HMAC-SHA1` entries as written by OpenSSH's
+`HashKnownHosts` / `ssh-keygen -H` are matched; wildcard and `@cert-authority` lines are preserved byte-for-byte on
+rewrite but not matched (documented limitation). New entries are written in plain form; replacing a key removes a matching
+hashed line. Writes are atomic (temp file + rename) and serialized.
 `add()` never replaces a different key of the same type; replacing needs the explicit `replace()`.
 
 Flow in `SshSession::verifyHostKey`, after key exchange and before any credential is sent:
@@ -168,7 +170,7 @@ validated**: the TCP keepalive count option needs 1703+ and is ignored when unsu
 | Input validation | Host (no leading `-`, no spaces/control characters), user, port 1-65535, terminal type charset, key path control characters, URI without commands/passwords/paths; limited key file size (1 MB) |
 | Concurrency | One libssh user thread; cross-thread state is atomics or mutex-protected; generation counter for late events; destruction joins the worker (tested while connecting, during a flood and while a prompt is open) |
 | Resource exhaustion | 16 MB input cap, 1 MB output staging, 4 MB parse backlog cap, 256 MB recorder cap, 12 keyboard-interactive rounds |
-| Open items | No automatic redaction of terminal output in the recorder; hashed `known_hosts` entries not matched; libssh/mbedTLS must be kept up to date (they are built from source by `tools/libssh`) |
+| Open items | No automatic redaction of terminal output in the recorder; wildcard/CA `known_hosts` lines not matched; libssh/mbedTLS must be kept up to date (they are built from source by `tools/libssh`) |
 
 ## Limitations
 
@@ -184,8 +186,7 @@ Status after Phase 8b; items that Phase 9 addresses say so and are updated when 
 * Automatic reconnect is per saved session and off by default ([reconnect.md](reconnect.md)); Quick Connect is manual only.
 * Environment variables, a startup command and logon actions are per saved session ([sessions/logon.md](../sessions/logon.md));
   Quick Connect has none of them.
-* Hashed (`|1|`), wildcard and `@cert-authority` `known_hosts` lines are preserved but not matched (Phase 9 part 5 for
-  hashed entries).
+* Wildcard and `@cert-authority` `known_hosts` lines are preserved but not matched; hashed entries are matched.
 * Validated against Linux OpenSSH 9.7 on Alpine 3.20 in Docker, the asyncssh test double, Rebex and Wing FTP public
   endpoints and a portable Win32-OpenSSH; no other server implementations (Dropbear, network equipment) were tested.
 * Windows 10 is not validated (only Windows 11 builds 22631 and 26300).

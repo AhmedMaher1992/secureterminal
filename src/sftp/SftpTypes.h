@@ -119,12 +119,25 @@ enum class ConflictPolicy {
 /// Upload: `localPath` is the source (file or directory), `remotePath` the full destination path.
 /// Download: `remotePath` is the source, `localPath` the full destination path. Directories are merged into an
 /// existing destination directory (conflicts apply per file). Symlinks are never followed.
+/// What is needed to continue an interrupted single-file transfer (Phase 9). Produced when a transfer fails because the
+/// connection was lost, handed back with the retried request. The partial is only continued when the source still has
+/// the recorded size and modification time and the last bytes of the partial equal the source at that offset.
+struct ResumeInfo {
+    std::string partialPath;   // download: the local temporary (UTF-8); upload: the remote temporary
+    std::string targetPath;    // the resolved final name (local for downloads, remote for uploads)
+    std::string sourcePath;    // what is being copied (remote for downloads, local for uploads)
+    std::uint64_t sourceSize = 0;
+    std::optional<std::int64_t> sourceModified;  // seconds since the epoch
+    std::uint64_t offset = 0;  // bytes in the partial when it was kept (informational)
+};
+
 struct TransferRequest {
     TransferDirection direction = TransferDirection::Download;
     std::string localPath;  // UTF-8, native separators accepted
     SftpPath remotePath;
     bool isDirectory = false;
     ConflictPolicy conflict = ConflictPolicy::Fail;
+    std::optional<ResumeInfo> resume;  // single files only
 };
 
 struct TransferProgress {
@@ -141,6 +154,9 @@ struct TransferProgress {
     std::chrono::milliseconds elapsed{0};
     SftpError error;             // Failed / Cancelled
     std::string keptPartial;     // non-empty when a partial file could not be removed (connection lost)
+    std::optional<ResumeInfo> resume;  // Failed (connection lost): the partial was kept and can be continued
+    std::uint64_t resumedFrom = 0;     // the transfer continued a partial at this offset
+    bool restarted = false;            // a resume was requested but the source changed or the partial did not match
 };
 
 /// A remote name becomes a local file name only when Windows cannot read it as anything but one plain name. This is the

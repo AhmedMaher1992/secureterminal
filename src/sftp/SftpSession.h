@@ -38,6 +38,8 @@ public:
         [[nodiscard]] long read(char* buffer, std::size_t capacity, SftpError& error);
         /// Writes everything or fails: returns the byte count (== size) or <0.
         [[nodiscard]] long write(const char* data, std::size_t size, SftpError& error);
+        /// Moves the file position (resume).
+        [[nodiscard]] bool seek(std::uint64_t offset);
         SftpError close();
 
     private:
@@ -80,6 +82,8 @@ public:
     [[nodiscard]] std::variant<std::unique_ptr<File>, SftpError> openRead(const SftpPath& path);
     /// exclusive: fail if it exists (used for temporary files, so we never clobber a stranger's file).
     [[nodiscard]] std::variant<std::unique_ptr<File>, SftpError> openWrite(const SftpPath& path, bool exclusive, std::uint32_t mode);
+    /// Opens an existing file for writing without truncating it (resuming an upload).
+    [[nodiscard]] std::variant<std::unique_ptr<File>, SftpError> openExisting(const SftpPath& path);
 
     [[nodiscard]] SftpError makeDirectory(const SftpPath& path, std::uint32_t mode);
     [[nodiscard]] SftpError removeFile(const SftpPath& path);

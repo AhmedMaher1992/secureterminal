@@ -425,6 +425,63 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(p.browser->transferModel()->rowCount(), 0, 5000);
     }
 
+    // Phase 9: files and folders dropped from Explorer are uploaded into the current directory; other drops are refused.
+    void droppingLocalFilesAndFoldersUploadsThem() {
+        const QString d = fresh();
+        QVERIFY(sftptest::writeFile(m_work + "/drop1.txt", "DROPPED"));
+        QDir().mkpath(m_work + "/dropdir_" + d + "/inner");
+        QVERIFY(sftptest::writeFile(m_work + "/dropdir_" + d + "/inner/deep.txt", "DEEP"));
+        auto p = open("/" + d);
+        QTRY_VERIFY_WITH_TIMEOUT(listed(*p.browser, "/" + d), 30000);
+        QWidget* viewport = p.browser->directoryView()->viewport();
+        auto drop = [&](const QList<QUrl>& urls) {
+            QMimeData mime;
+            mime.setUrls(urls);
+            const QPointF at(50, 50);
+            QDragEnterEvent enter(at.toPoint(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(viewport, &enter);
+            if (!enter.isAccepted()) return false;
+            QDropEvent dropEvent(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(viewport, &dropEvent);
+            return dropEvent.isAccepted();
+        };
+        QVERIFY(!drop({QUrl("https://example.com/x.txt")}));  // only local files
+        QVERIFY(drop({QUrl::fromLocalFile(m_work + "/drop1.txt"), QUrl::fromLocalFile(m_work + "/dropdir_" + d)}));
+        QTRY_VERIFY_WITH_TIMEOUT(p.browser->transferModel()->rowCount() == 2 && p.browser->transferModel()->activeCount() == 0, 30000);
+        QCOMPARE(localText(m_root + "/" + d + "/drop1.txt"), QStringLiteral("DROPPED"));
+        QCOMPARE(localText(m_root + "/" + d + "/dropdir_" + d + "/inner/deep.txt"), QStringLiteral("DEEP"));
+    }
+
+    // Phase 9: a drag of remote rows to Explorer downloads only when the drop target asks for the file list.
+    void draggingToExplorerDownloadsWhenTheDataIsRequested() {
+        const QString d = fresh();
+        QVERIFY(sftptest::writeFile(m_root + "/" + d + "/a.txt", "AAA"));
+        QDir().mkpath(m_root + "/" + d + "/folder");
+        QVERIFY(sftptest::writeFile(m_root + "/" + d + "/folder/b.txt", "BBB"));
+        QString tempFolder;
+        {
+            auto p = open("/" + d);
+            QTRY_VERIFY_WITH_TIMEOUT(listed(*p.browser, "/" + d) && p.browser->directoryModel()->contains("folder"), 30000);
+            select(*p.browser, {"a.txt", "folder"});
+            std::unique_ptr<QMimeData> mime(p.browser->createDragData());
+            QVERIFY(mime->hasFormat("text/uri-list"));
+            QCOMPARE(p.browser->transferModel()->rowCount(), 0);  // nothing happens until the target asks
+            const QList<QUrl> urls = mime->urls();
+            QCOMPARE(urls.size(), 2);
+            QCOMPARE(p.browser->transferModel()->rowCount(), 2);
+            for (const QUrl& u : urls) QVERIFY(u.isLocalFile());
+            const QString a = urls[0].toLocalFile().endsWith("a.txt") ? urls[0].toLocalFile() : urls[1].toLocalFile();
+            const QString folder = urls[0].toLocalFile().endsWith("folder") ? urls[0].toLocalFile() : urls[1].toLocalFile();
+            QCOMPARE(localText(a), QStringLiteral("AAA"));
+            QCOMPARE(localText(folder + "/b.txt"), QStringLiteral("BBB"));
+            QCOMPARE(mime->urls(), urls);  // asked again: the same copies, no second download
+            QCOMPARE(p.browser->transferModel()->rowCount(), 2);
+            tempFolder = QFileInfo(a).absolutePath();
+            QVERIFY(QFileInfo(tempFolder).fileName().startsWith("SecureTerminal-drag-"));
+        }
+        QVERIFY(!QFileInfo::exists(tempFolder));  // removed with the browser
+    }
+
     void downloadSkipsSymlinksAndUnsafeNamesInsteadOfFollowingOrCreatingThem() {
         const QString d = fresh();
         QDir().mkpath(m_root + "/" + d + "/linkhost");

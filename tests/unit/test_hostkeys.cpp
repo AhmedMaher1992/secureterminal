@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "security/HostKeyStore.h"
+#include "security/Sha1.h"
 
 using namespace st::security;
 
@@ -150,6 +151,50 @@ private slots:
         QVERIFY(text.contains("192.0.2.7 ssh-ed25519 AAAAALPHA"));
         QVERIFY(!text.contains("alpha.example"));
         QVERIFY(!QFile::exists(path + ".tmp"));
+    }
+
+    // Phase 9: OpenSSH hashed entries (HashKnownHosts / ssh-keygen -H) are matched. The lines below were produced by
+    // Windows OpenSSH's `ssh-keygen -H` from "example.test" and "[example.test]:2222" entries.
+    void hashedEntriesAreMatched() {
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(st::security::sha1("abc").data()), 20).toHex(),
+                 QByteArray("a9993e364706816aba3e25717850c26c9cd0d89d"));
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(st::security::sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq").data()), 20).toHex(),
+                 QByteArray("84983e441c3bd26ebaae4aa1f95129e5e54670f1"));  // two padding blocks
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(st::security::hmacSha1(std::string(20, '\x0b'), "Hi There").data()), 20).toHex(),
+                 QByteArray("b617318655057264e28bc0b6fb378c8ef146be00"));  // RFC 2202 case 1
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(st::security::hmacSha1("Jefe", "what do ya want for nothing?").data()), 20).toHex(),
+                 QByteArray("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"));  // RFC 2202 case 2
+        QCOMPARE(st::security::base64Decode("TWFu"), std::optional<std::string>("Man"));
+        QVERIFY(!st::security::base64Decode("TW=u").has_value());
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath("known_hosts");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("|1|Mevdxau387HyfdsehIJvisVk73E=|inr24AiO/xVapx6+/6fc7ztBLbo= ssh-ed25519 "
+                "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+                "|1|y5F48M16DE1mPvHxoBbP/9BAEVE=|3ryLdnD9WkVyuVxIqKT+LKHbz9s= ssh-ed25519 "
+                "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJm\n"
+                "@revoked |1|Mevdxau387HyfdsehIJvisVk73E=|inr24AiO/xVapx6+/6fc7ztBLbo= ssh-rsa AAAAREVOKED\n");
+        f.close();
+        KnownHostsFile store(path.toStdString());
+        const char* key22 = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        const char* key2222 = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJm";
+        QCOMPARE(store.lookup(rec("example.test", 22, "ssh-ed25519", key22)).match, HostKeyMatch::Match);
+        QCOMPARE(store.lookup(rec("EXAMPLE.test", 22, "ssh-ed25519", key22)).match, HostKeyMatch::Match);  // names are lower-cased
+        QCOMPARE(store.lookup(rec("example.test", 2222, "ssh-ed25519", key2222)).match, HostKeyMatch::Match);
+        QCOMPARE(store.lookup(rec("example.test", 22, "ssh-ed25519", key2222)).match, HostKeyMatch::Changed);
+        QCOMPARE(store.lookup(rec("example.test", 22, "ssh-rsa", "AAAAREVOKED")).match, HostKeyMatch::Revoked);
+        QCOMPARE(store.lookup(rec("other.test", 22, "ssh-ed25519", key22)).match, HostKeyMatch::Unknown);
+        QCOMPARE(store.trustedKeyTypes("example.test", 22), std::vector<std::string>{"ssh-ed25519"});
+        // add() never duplicates a hashed entry; replace() removes the hashed line and stores the new key in plain form.
+        QVERIFY(store.add(rec("example.test", 22, "ssh-ed25519", key22)));
+        QVERIFY(store.replace(rec("example.test", 2222, "ssh-ed25519", "AAAANEWKEY")));
+        const QString text = readAll(path);
+        QVERIFY(!text.contains("y5F48M16DE1mPvHxoBbP"));
+        QVERIFY(text.contains("[example.test]:2222 ssh-ed25519 AAAANEWKEY"));
+        QVERIFY(text.contains("|1|Mevdxau387HyfdsehIJvisVk73E="));
+        QCOMPARE(text.count("\n"), 3);
     }
 
     void persistsAcrossInstances() {

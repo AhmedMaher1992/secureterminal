@@ -19,6 +19,9 @@ class QTableView;
 class QToolButton;
 class QSplitter;
 
+class QMimeData;
+class QUrl;
+
 namespace st::ui {
 
 /// Every question the browser asks the user goes through one of these hooks, so tests (and future automation) never block on
@@ -67,6 +70,14 @@ public:
     [[nodiscard]] QLineEdit* pathEdit() const noexcept { return m_path; }
     [[nodiscard]] QString overlayText() const;
     [[nodiscard]] QString statusText() const;
+    // ---- drag and drop (Phase 9)
+    /// Local files and folders dropped from Explorer: uploaded into the current directory (conflicts asked once).
+    void dropLocalPaths(const QStringList& paths);
+    /// The data a drag of the selection to Explorer offers: "text/uri-list" that downloads the items into a private
+    /// temporary folder only when the drop target asks for it, then lists the local copies.
+    [[nodiscard]] QMimeData* createDragData();
+    /// Interrupted transfers waiting for the next connection (resume, Phase 9).
+    [[nodiscard]] int pendingResumes() const noexcept { return static_cast<int>(m_pendingResume.size()); }
     [[nodiscard]] bool isReady() const;
     [[nodiscard]] const st::sftp::SftpPath& currentPath() const noexcept { return m_current; }
 
@@ -149,6 +160,9 @@ private:
     QPushButton* m_clearFinished = nullptr;
     QLabel* m_status = nullptr;
     ReconnectBar* m_reconnectBar = nullptr;
+    std::vector<st::sftp::TransferRequest> m_pendingResume;
+    QStringList m_dragFolders;  // private temporary folders of drags to Explorer; removed with the browser
+    QList<QUrl> downloadForDrag(const std::vector<std::pair<st::sftp::SftpFileInfo, st::sftp::SftpPath>>& items);  // interrupted transfers, resubmitted on the next Ready
     QLabel* m_overlay = nullptr;
     QTableView* m_view = nullptr;
     QTableView* m_transferView = nullptr;

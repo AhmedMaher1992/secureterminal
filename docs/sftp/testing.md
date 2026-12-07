@@ -17,3 +17,15 @@ Metrics printed by the tests (loopback; the Python server is the main bottleneck
 Not validated: real OpenSSH on Linux, Windows 10, interactive (visible-desktop) GUI use. `test_ssh_realworld` (Git
 MSYS sshd) skips itself after a 15 s probe because that sshd never runs shell commands. There is no separate
 `bench_sftp` executable; performance is measured inside the tests above.
+
+## Phase 9
+
+* `test_sftp_ui`: drops from Explorer (files and folders uploaded, non-local drops refused) and the lazy drag data
+  (nothing transferred until the list is requested; files and folders downloaded into a private folder that is removed
+  with the browser).
+* `test_sftp_service`: a connection-lost download keeps exactly one partial and reports its resume information.
+* `test_sftp_resume_docker` (Docker): a 96 MiB upload and a 100 MB download are interrupted by killing the server-side
+  session at 25-30 %; the browser reconnects and continues from the verified offset (2026-12-07: upload interrupted at
+  25,856 KiB and resumed at 29,120 KiB; download interrupted at 30,112 KiB and resumed at 33,152 KiB); sha256 equal on both
+  sides, no temporaries left. A source changed during the outage and a partial whose last byte was flipped both restart
+  and end with the correct content.

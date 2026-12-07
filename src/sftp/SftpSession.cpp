@@ -243,6 +243,16 @@ std::variant<std::unique_ptr<SftpSession::File>, SftpError> SftpSession::openWri
     return std::unique_ptr<File>(new File(*this, f, path.str()));
 }
 
+std::variant<std::unique_ptr<SftpSession::File>, SftpError> SftpSession::openExisting(const SftpPath& path) {
+    sftp_file f = sftp_open(m_sftp, path.str().c_str(), O_WRONLY, 0);
+    if (f == nullptr) {
+        return lastError("open(resume)", path.str());
+    }
+    return std::unique_ptr<File>(new File(*this, f, path.str()));
+}
+
+bool SftpSession::File::seek(std::uint64_t offset) { return sftp_seek64(m_handle, offset) == 0; }
+
 SftpError SftpSession::makeDirectory(const SftpPath& path, std::uint32_t mode) {
     if (sftp_mkdir(m_sftp, path.str().c_str(), static_cast<mode_t>(mode)) != SSH_OK) {
         SftpError e = lastError("mkdir", path.str());

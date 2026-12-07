@@ -1,0 +1,219 @@
+// Phase 9 part 5: interrupted SFTP transfers continue from the verified offset after the browser reconnects. The
+// connection is killed on the server (OpenSSH in Docker) while a large upload or download is running; the result is
+// compared by sha256 on both sides. A changed source or a damaged partial makes the transfer restart instead.
+// Skips (visibly) without Docker.
+#include <QCryptographicHash>
+#include <QtTest>
+#include <filesystem>
+
+#include "security/InMemoryCredentialStore.h"
+#include "sessions/SessionManager.h"
+#include "sftp/SftpConnection.h"
+#include "sftp/SftpTransferModel.h"
+#include "sftp_fixture.h"
+#include "ssh_fixture.h"
+#include "ui/ReconnectScheduler.h"
+#include "ui/SftpBrowser.h"
+#include "ui/SftpController.h"
+
+using namespace sshtest;
+using namespace std::chrono_literals;
+using st::sftp::SftpPath;
+using st::sftp::TransferProgress;
+using st::sftp::TransferState;
+
+namespace {
+QByteArray sha256File(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    h.addData(&f);
+    return h.result().toHex();
+}
+bool dropConnections(const DockerSshd& c) { return c.exec("pkill -f 'sshd: teste[r]'; true", true).ok(); }
+}  // namespace
+
+class TestSftpResumeDocker : public QObject {
+    Q_OBJECT
+    QTemporaryDir m_dir;
+    std::optional<KeyPair> m_key;
+    DockerSshd m_srv;
+    std::unique_ptr<st::sessions::SessionManager> m_manager;
+    std::string m_sessionId;
+
+    std::unique_ptr<st::ui::SftpController> open(st::ui::SftpController::Id& id, std::chrono::milliseconds firstDelay = 500ms) {
+        auto c = std::make_unique<st::ui::SftpController>();
+        c->setSessionManager(m_manager.get());
+        st::ssh::ReconnectSettings timing;
+        timing.initialDelay = firstDelay;
+        timing.maxDelay = 3000ms;
+        timing.jitter = 0.0;
+        c->setReconnectTiming(timing);
+        const auto opened = c->openForSaved(QString::fromStdString(m_sessionId));
+        if (!opened) return nullptr;
+        id = *opened;
+        return c;
+    }
+    // Waits for a transfer through browser `b` to pass `fraction` and kills the connection; returns the bytes done.
+    std::uint64_t interruptAt(st::ui::SftpController& c, st::ui::SftpController::Id id, double fraction) {
+        std::uint64_t at = 0;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 60000) {
+            const auto* model = c.browser(id)->transferModel();
+            for (int r = 0; r < model->rowCount(); ++r) {
+                const TransferProgress* p = model->find(model->idAt(r));
+                if (p != nullptr && p->state == TransferState::Running && p->bytesTotal > 0 &&
+                    p->bytesDone > static_cast<std::uint64_t>(fraction * static_cast<double>(p->bytesTotal))) {
+                    at = p->bytesDone;
+                    (void)dropConnections(m_srv);
+                    return at;
+                }
+            }
+            QTest::qWait(5);
+        }
+        return 0;
+    }
+    static const TransferProgress* completed(st::ui::SftpController& c, st::ui::SftpController::Id id) {
+        const auto* model = c.browser(id)->transferModel();
+        for (int r = 0; r < model->rowCount(); ++r) {
+            const TransferProgress* p = model->find(model->idAt(r));
+            // A row that failed with resume information is about to be continued: not finished yet.
+            if (p != nullptr && (p->state == TransferState::Completed || (p->state == TransferState::Failed && !p->resume))) return p;
+        }
+        return nullptr;
+    }
+
+private slots:
+    void initTestCase() {
+        QString why;
+        if (!DockerSshd::available(&why)) QSKIP(qPrintable("Docker SFTP resume tests need Docker: " + why));
+        QVERIFY(m_dir.isValid());
+        m_key = generateKey(m_dir.path(), "resume_ed25519", "ed25519");
+        QVERIFY(m_key);
+        QVERIFY(m_srv.start(*m_key));
+        auto opened = st::sessions::SessionManager::open(std::filesystem::path(m_dir.path().toStdWString()) / L"r.db",
+                                                         std::make_shared<st::security::InMemoryCredentialStore>());
+        QVERIFY(opened.ok());
+        m_manager = std::move(opened).value();
+        st::sessions::SavedSession s;
+        s.name = "resume";
+        s.protocol = st::sessions::Protocol::Ssh;
+        s.ssh.host = "127.0.0.1";
+        s.ssh.port = m_srv.port();
+        s.ssh.username = "tester";
+        s.ssh.auth = st::sessions::SshAuthMethod::PublicKey;
+        s.ssh.privateKeyPath = m_key->privatePath.toStdString();
+        s.ssh.hostKeyPolicy = st::sessions::KnownHostPolicy::AcceptNew;
+        s.ssh.reconnectMode = st::ssh::ReconnectMode::Automatic;
+        s.ssh.reconnectMaxAttempts = 20;
+        m_sessionId = m_manager->createSession(s).value().id;
+    }
+    void cleanupTestCase() {
+        m_srv.stop();
+        m_manager.reset();
+    }
+
+    void interruptedUploadContinuesFromTheVerifiedOffset() {
+        const QString local = m_dir.filePath("up.bin");
+        {
+            QFile f(local);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            for (int i = 0; i < 96; ++i) f.write(sftptest::pseudoRandom(1 << 20, static_cast<quint64>(i + 1)));
+        }
+        st::ui::SftpController::Id id = 0;
+        auto c = open(id);
+        QVERIFY(c);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->isReady(), 30000);
+        QVERIFY(c->connection(id)->upload(local, *SftpPath::parse("/home/tester/up.bin"), false, st::sftp::ConflictPolicy::Fail) != 0);
+        const std::uint64_t at = interruptAt(*c, id, 0.25);
+        QVERIFY2(at > 0, "the upload finished before it could be interrupted");
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->pendingResumes() > 0 || (completed(*c, id) && completed(*c, id)->resumedFrom > 0), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr, 120000);
+        const TransferProgress* p = completed(*c, id);
+        QVERIFY2(p->state == TransferState::Completed, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        QVERIFY2(p->resumedFrom > 0 && !p->restarted, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        qInfo() << "upload interrupted at" << at / 1024 << "KiB, resumed at" << p->resumedFrom / 1024 << "KiB of" << p->bytesTotal / 1024;
+        const QByteArray remoteHash = m_srv.exec("sha256sum /home/tester/up.bin | cut -d' ' -f1").out.trimmed();
+        QCOMPARE(remoteHash, sha256File(local));
+        QVERIFY(!m_srv.exec("ls -a /home/tester").out.contains(".stpart"));  // no temporary left behind
+        c->shutdown();
+    }
+
+    void interruptedDownloadContinuesFromTheVerifiedOffset() {
+        QVERIFY(m_srv.exec("head -c 100000000 /dev/urandom > /home/tester/down.bin").ok());
+        const QByteArray remoteHash = m_srv.exec("sha256sum /home/tester/down.bin | cut -d' ' -f1").out.trimmed();
+        const QString local = m_dir.filePath("down.bin");
+        st::ui::SftpController::Id id = 0;
+        auto c = open(id);
+        QVERIFY(c);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->isReady(), 30000);
+        QVERIFY(c->connection(id)->download(*SftpPath::parse("/home/tester/down.bin"), local, false, st::sftp::ConflictPolicy::Fail) != 0);
+        const std::uint64_t at = interruptAt(*c, id, 0.3);
+        QVERIFY2(at > 0, "the download finished before it could be interrupted");
+        QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr && completed(*c, id)->resumedFrom > 0, 120000);
+        const TransferProgress* p = completed(*c, id);
+        QVERIFY2(p->state == TransferState::Completed, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        qInfo() << "download interrupted at" << at / 1024 << "KiB, resumed at" << p->resumedFrom / 1024 << "KiB";
+        QCOMPARE(sha256File(local), remoteHash);
+        int partials = 0;
+        for (const auto& e : std::filesystem::directory_iterator(m_dir.path().toStdWString())) {
+            partials += e.path().extension() == ".stpart" ? 1 : 0;
+        }
+        QCOMPARE(partials, 0);
+        c->shutdown();
+    }
+
+    void aChangedSourceRestartsInsteadOfResuming() {
+        QVERIFY(m_srv.exec("head -c 80000000 /dev/urandom > /home/tester/change.bin").ok());
+        const QString local = m_dir.filePath("change.bin");
+        st::ui::SftpController::Id id = 0;
+        auto c = open(id, 4000ms);  // a slow first retry leaves time to change the file
+        QVERIFY(c);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->isReady(), 30000);
+        QVERIFY(c->connection(id)->download(*SftpPath::parse("/home/tester/change.bin"), local, false, st::sftp::ConflictPolicy::Fail) != 0);
+        QVERIFY(interruptAt(*c, id, 0.3) > 0);
+        QVERIFY(m_srv.exec("sleep 1; printf 'changed' >> /home/tester/change.bin").ok());  // new size and mtime
+        const QByteArray newHash = m_srv.exec("sha256sum /home/tester/change.bin | cut -d' ' -f1").out.trimmed();
+        QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr && completed(*c, id)->state == TransferState::Completed, 120000);
+        const TransferProgress* p = completed(*c, id);
+        QVERIFY2(p->restarted && p->resumedFrom == 0, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        QCOMPARE(sha256File(local), newHash);
+        c->shutdown();
+    }
+
+    void aDamagedPartialRestarts() {
+        QVERIFY(m_srv.exec("head -c 80000000 /dev/urandom > /home/tester/damage.bin").ok());
+        const QByteArray remoteHash = m_srv.exec("sha256sum /home/tester/damage.bin | cut -d' ' -f1").out.trimmed();
+        const QString local = m_dir.filePath("damage.bin");
+        st::ui::SftpController::Id id = 0;
+        auto c = open(id, 4000ms);
+        QVERIFY(c);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->isReady(), 30000);
+        QVERIFY(c->connection(id)->download(*SftpPath::parse("/home/tester/damage.bin"), local, false, st::sftp::ConflictPolicy::Fail) != 0);
+        QVERIFY(interruptAt(*c, id, 0.3) > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->pendingResumes() == 1, 20000);
+        // Flip the last byte of the kept partial before the retry.
+        bool flipped = false;
+        for (const auto& e : std::filesystem::directory_iterator(m_dir.path().toStdWString())) {
+            if (e.path().extension() == ".stpart" && e.path().filename().wstring().find(L"damage") != std::wstring::npos) {
+                QFile f(QString::fromStdWString(e.path().wstring()));
+                QVERIFY(f.open(QIODevice::ReadWrite));
+                f.seek(f.size() - 1);
+                char ch = 0;
+                f.getChar(&ch);
+                f.seek(f.size() - 1);
+                f.putChar(static_cast<char>(ch ^ 0x5a));
+                flipped = true;
+            }
+        }
+        QVERIFY(flipped);
+        QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr && completed(*c, id)->state == TransferState::Completed, 120000);
+        QVERIFY2(completed(*c, id)->restarted, qPrintable(st::sftp::SftpTransferModel::describe(*completed(*c, id))));
+        QCOMPARE(sha256File(local), remoteHash);
+        c->shutdown();
+    }
+};
+
+QTEST_MAIN(TestSftpResumeDocker)
+#include "test_sftp_resume_docker.moc"

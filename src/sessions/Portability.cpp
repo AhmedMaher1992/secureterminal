@@ -1,0 +1,715 @@
+#include "sessions/Portability.h"
+
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+#include "sessions/SessionManager.h"
+#include "sessions/Validation.h"
+
+namespace st::sessions {
+
+namespace {
+
+constexpr std::size_t kMaxFolders = 5000;
+constexpr std::size_t kMaxSessions = 20000;
+constexpr std::size_t kMaxProfiles = 500;
+
+QString q(const std::string& s) { return QString::fromStdString(s); }
+std::string u8(const QString& s) { return s.toStdString(); }
+
+std::string lowerAscii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+// ------------------------------------------------------------------------------------------------- export
+
+QJsonArray authArray(const std::vector<st::ssh::AuthMethod>& methods) {
+    QJsonArray a;
+    for (const auto& m : methods) {
+        QJsonObject o{{"kind", q(std::string(st::ssh::toString(m.kind)))}};
+        if (m.kind == st::ssh::AuthMethodKind::PublicKey) o["key"] = q(m.privateKeyPath);
+        a.append(o);
+    }
+    return a;
+}
+
+QJsonObject profileJson(const TerminalProfile& p) {
+    QJsonArray rules;
+    for (const auto& r : p.highlights) {
+        rules.append(QJsonObject{{"pattern", q(r.pattern)}, {"regex", r.regex}, {"caseSensitive", r.caseSensitive},
+                                 {"color", static_cast<qint64>(r.color)}, {"bold", r.bold}, {"underline", r.underline},
+                                 {"enabled", r.enabled}});
+    }
+    return QJsonObject{{"name", q(p.name)},
+                       {"fontFamily", q(p.fontFamily)},
+                       {"fontPointSize", p.fontPointSize},
+                       {"scrollbackLines", static_cast<qint64>(p.scrollbackLines)},
+                       {"copyOnSelect", p.copyOnSelect},
+                       {"colorScheme", toDb(p.colorScheme)},
+                       {"customPalette", q(p.customPalette)},
+                       {"cursorShape", toDb(p.cursorShape)},
+                       {"cursorBlink", p.cursorBlink},
+                       {"bell", toDb(p.bell)},
+                       {"terminalType", q(p.terminalType)},
+                       {"logAutoStart", p.logAutoStart},
+                       {"logFormat", toDb(p.logFormat)},
+                       {"logTimestamps", p.logTimestamps},
+                       {"logDirectory", q(p.logDirectory)},
+                       {"logFileTemplate", q(p.logFileTemplate)},
+                       {"linksEnabled", p.linksEnabled},
+                       {"highlights", rules}};
+}
+
+QJsonObject sessionJson(const SavedSession& s) {
+    QJsonObject o{{"name", q(s.name)}, {"protocol", toDb(s.protocol)}, {"description", q(s.description)}, {"favorite", s.favorite},
+                  {"enabled", s.enabled}};
+    if (s.protocol == Protocol::Ssh) {
+        const SshSettings& c = s.ssh;
+        QJsonArray env;
+        for (const auto& [n, v] : c.environment) env.append(QJsonObject{{"name", q(n)}, {"value", q(v)}});
+        QJsonArray actions;
+        for (const auto& a : c.logonActions) {
+            // A saved-secret step is exported as a reference kind only; the secret itself never leaves the machine.
+            actions.append(QJsonObject{{"expect", q(a.expect)}, {"regex", a.regex}, {"timeoutMs", a.timeoutMs},
+                                       {"send", toDb(a.sendKind)}, {"text", a.sendKind == LogonSendKind::Text ? q(a.sendText) : QString()},
+                                       {"enter", a.appendEnter}});
+        }
+        QJsonArray forwards;
+        for (const auto& r : c.forwards) {
+            forwards.append(QJsonObject{{"name", q(r.name)}, {"kind", st::forwarding::toString(r.kind)}, {"bindAddress", q(r.bindAddress)},
+                                        {"bindPort", r.bindPort}, {"destHost", q(r.destHost)}, {"destPort", r.destPort},
+                                        {"enabled", r.enabled}, {"allowExternalBind", r.allowExternalBind}});
+        }
+        QJsonArray hops;
+        for (const auto& h : c.jumpChain) {
+            // savedSessionId and credentialRef are local references and are never exported.
+            hops.append(QJsonObject{{"host", q(h.host)}, {"port", h.port}, {"username", q(h.username)}, {"auth", authArray(h.authMethods)}});
+        }
+        o["ssh"] = QJsonObject{{"host", q(c.host)},
+                               {"port", c.port},
+                               {"username", q(c.username)},
+                               {"auth", toDb(c.auth)},
+                               {"privateKeyPath", q(c.privateKeyPath)},
+                               {"hostKeyPolicy", toDb(c.hostKeyPolicy)},
+                               {"terminalType", q(c.terminalType)},
+                               {"connectTimeoutSeconds", c.connectTimeoutSeconds},
+                               {"keepaliveEnabled", c.keepaliveEnabled},
+                               {"keepaliveIntervalSeconds", c.keepaliveIntervalSeconds},
+                               {"keepaliveCountMax", c.keepaliveCountMax},
+                               {"sftpStartPath", q(c.sftpStartPath)},
+                               {"forwardingAutostart", c.forwardingAutostart},
+                               {"reconnectMode", st::ssh::toString(c.reconnectMode)},
+                               {"reconnectMaxAttempts", c.reconnectMaxAttempts},
+                               {"forwardAgent", c.forwardAgent},
+                               {"startupCommand", q(c.startupCommand)},
+                               {"environment", env},
+                               {"logonActions", actions},
+                               {"forwards", forwards},
+                               {"jumpChain", hops}};
+    } else {
+        QJsonArray env;
+        for (const auto& e : s.local.environment) {
+            QJsonObject eo{{"name", q(e.name)}};
+            eo["value"] = e.value ? QJsonValue(q(*e.value)) : QJsonValue(QJsonValue::Null);
+            env.append(eo);
+        }
+        o["local"] = QJsonObject{{"shell", toDb(s.local.shell)}, {"executable", q(s.local.executable)},
+                                 {"workingDirMode", toDb(s.local.workingDirMode)}, {"workingDirectory", q(s.local.workingDirectory)},
+                                 {"environment", env}};
+    }
+    return o;
+}
+
+// ------------------------------------------------------------------------------------------------- parsing
+
+struct Bad : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+const QJsonObject& object(const QJsonValue& v, const char* what, QJsonObject& storage) {
+    if (!v.isObject()) throw Bad(std::string(what) + " must be an object");
+    storage = v.toObject();
+    return storage;
+}
+QJsonArray array(const QJsonObject& o, const char* key, std::size_t max) {
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isUndefined() || v.isNull()) return {};
+    if (!v.isArray()) throw Bad(std::string(key) + " must be a list");
+    QJsonArray a = v.toArray();
+    if (static_cast<std::size_t>(a.size()) > max) throw Bad(std::string("too many entries in ") + key);
+    return a;
+}
+std::string str(const QJsonObject& o, const char* key, std::size_t maxLen, bool required = false) {
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isUndefined() || v.isNull()) {
+        if (required) throw Bad(std::string("missing ") + key);
+        return {};
+    }
+    if (!v.isString()) throw Bad(std::string(key) + " must be text");
+    std::string s = u8(v.toString());
+    if (s.size() > maxLen) throw Bad(std::string(key) + " is too long");
+    if (s.find('\0') != std::string::npos) throw Bad(std::string(key) + " contains a NUL character");
+    return s;
+}
+bool flag(const QJsonObject& o, const char* key, bool fallback) {
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isUndefined() || v.isNull()) return fallback;
+    if (!v.isBool()) throw Bad(std::string(key) + " must be true or false");
+    return v.toBool();
+}
+long long integer(const QJsonObject& o, const char* key, long long lo, long long hi, long long fallback) {
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isUndefined() || v.isNull()) return fallback;
+    if (!v.isDouble()) throw Bad(std::string(key) + " must be a number");
+    const double d = v.toDouble();
+    if (d != static_cast<double>(static_cast<long long>(d)) || d < static_cast<double>(lo) || d > static_cast<double>(hi)) {
+        throw Bad(std::string(key) + " is out of range");
+    }
+    return static_cast<long long>(d);
+}
+template <class E>
+E enumValue(const QJsonObject& o, const char* key, std::optional<E> (*parse)(const std::string&), E fallback) {
+    const std::string s = str(o, key, 64);
+    if (s.empty()) return fallback;
+    const auto v = parse(s);
+    if (!v) throw Bad(std::string("unknown value for ") + key + ": " + s);
+    return *v;
+}
+
+std::vector<st::ssh::AuthMethod> parseAuth(const QJsonArray& a) {
+    std::vector<st::ssh::AuthMethod> out;
+    for (const QJsonValue& v : a) {
+        QJsonObject storage;
+        const QJsonObject& o = object(v, "an authentication method", storage);
+        const std::string kind = str(o, "kind", 32, true);
+        if (kind == "password") out.push_back({st::ssh::AuthMethodKind::Password, {}});
+        else if (kind == "keyboard-interactive") out.push_back({st::ssh::AuthMethodKind::KeyboardInteractive, {}});
+        else if (kind == "agent") out.push_back({st::ssh::AuthMethodKind::Agent, {}});
+        else if (kind == "publickey") out.push_back({st::ssh::AuthMethodKind::PublicKey, str(o, "key", 1024)});
+        else throw Bad("unknown authentication method: " + kind);
+    }
+    return out;
+}
+
+TerminalProfile parseProfile(const QJsonObject& o) {
+    TerminalProfile p;
+    p.name = str(o, "name", 255, true);
+    p.fontFamily = str(o, "fontFamily", 128);
+    {
+        const QJsonValue v = o.value(QLatin1String("fontPointSize"));
+        if (v.isDouble()) p.fontPointSize = v.toDouble();
+        else if (!v.isUndefined()) throw Bad("fontPointSize must be a number");
+    }
+    p.scrollbackLines = integer(o, "scrollbackLines", 0, 10000000, p.scrollbackLines);
+    p.copyOnSelect = flag(o, "copyOnSelect", p.copyOnSelect);
+    p.colorScheme = enumValue<ColorScheme>(o, "colorScheme", &schemeFromDb, p.colorScheme);
+    p.customPalette = str(o, "customPalette", 4096);
+    p.cursorShape = enumValue<CursorShape>(o, "cursorShape", &cursorShapeFromDb, p.cursorShape);
+    p.cursorBlink = flag(o, "cursorBlink", p.cursorBlink);
+    p.bell = enumValue<BellMode>(o, "bell", &bellFromDb, p.bell);
+    if (const auto t = str(o, "terminalType", 64); !t.empty()) p.terminalType = t;
+    p.logAutoStart = flag(o, "logAutoStart", p.logAutoStart);
+    p.logFormat = enumValue<LogFormat>(o, "logFormat", &logFormatFromDb, p.logFormat);
+    p.logTimestamps = flag(o, "logTimestamps", p.logTimestamps);
+    p.logDirectory = str(o, "logDirectory", 1024);
+    if (const auto t = str(o, "logFileTemplate", 255); !t.empty()) p.logFileTemplate = t;
+    p.linksEnabled = flag(o, "linksEnabled", true);
+    for (const QJsonValue& v : array(o, "highlights", kMaxHighlightRules)) {
+        QJsonObject storage;
+        const QJsonObject& r = object(v, "a highlighting rule", storage);
+        HighlightRule rule;
+        rule.pattern = str(r, "pattern", 512, true);
+        rule.regex = flag(r, "regex", false);
+        rule.caseSensitive = flag(r, "caseSensitive", false);
+        rule.color = static_cast<std::uint32_t>(integer(r, "color", 0, 0xFFFFFF, 0xFFD700));
+        rule.bold = flag(r, "bold", false);
+        rule.underline = flag(r, "underline", false);
+        rule.enabled = flag(r, "enabled", true);
+        p.highlights.push_back(std::move(rule));
+    }
+    return p;
+}
+
+SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes) {
+    SavedSession s;
+    s.name = str(o, "name", 255, true);
+    s.protocol = enumValue<Protocol>(o, "protocol", &protocolFromDb, Protocol::Ssh);
+    s.description = str(o, "description", 4096);
+    s.favorite = flag(o, "favorite", false);
+    s.enabled = flag(o, "enabled", true);
+    if (s.protocol == Protocol::Ssh) {
+        QJsonObject storage;
+        const QJsonObject& c = object(o.value(QLatin1String("ssh")), "ssh", storage);
+        SshSettings& x = s.ssh;
+        x.host = str(c, "host", 255, true);
+        x.port = static_cast<int>(integer(c, "port", 1, 65535, 22));
+        x.username = str(c, "username", 255);
+        x.auth = enumValue<SshAuthMethod>(c, "auth", &authFromDb, x.auth);
+        x.privateKeyPath = str(c, "privateKeyPath", 1024);
+        x.hostKeyPolicy = enumValue<KnownHostPolicy>(c, "hostKeyPolicy", &policyFromDb, x.hostKeyPolicy);
+        if (const auto t = str(c, "terminalType", 64); !t.empty()) x.terminalType = t;
+        x.connectTimeoutSeconds = static_cast<int>(integer(c, "connectTimeoutSeconds", 1, 3600, x.connectTimeoutSeconds));
+        x.keepaliveEnabled = flag(c, "keepaliveEnabled", x.keepaliveEnabled);
+        x.keepaliveIntervalSeconds = static_cast<int>(integer(c, "keepaliveIntervalSeconds", 1, 86400, x.keepaliveIntervalSeconds));
+        x.keepaliveCountMax = static_cast<int>(integer(c, "keepaliveCountMax", 1, 100, x.keepaliveCountMax));
+        x.sftpStartPath = str(c, "sftpStartPath", 4096);
+        x.forwardingAutostart = flag(c, "forwardingAutostart", false);
+        {
+            const std::string m = str(c, "reconnectMode", 16);
+            if (!m.empty()) {
+                const auto mode = st::ssh::reconnectModeFromString(m);
+                if (!mode) throw Bad("unknown reconnect mode: " + m);
+                x.reconnectMode = *mode;
+            }
+        }
+        x.reconnectMaxAttempts = static_cast<int>(integer(c, "reconnectMaxAttempts", 1, 100, x.reconnectMaxAttempts));
+        if (flag(c, "forwardAgent", false)) {
+            notes.push_back("\"" + s.name + "\": agent forwarding was switched off (enable it again in the session editor)");
+        }
+        x.forwardAgent = false;  // never enabled by an import
+        x.startupCommand = str(c, "startupCommand", 4096);
+        for (const QJsonValue& v : array(c, "environment", 64)) {
+            QJsonObject es;
+            const QJsonObject& e = object(v, "an environment variable", es);
+            x.environment.emplace_back(str(e, "name", 255, true), str(e, "value", 4096));
+        }
+        for (const QJsonValue& v : array(c, "logonActions", kMaxLogonActions)) {
+            QJsonObject as;
+            const QJsonObject& a = object(v, "a logon action", as);
+            LogonAction action;
+            action.expect = str(a, "expect", 512);
+            action.regex = flag(a, "regex", false);
+            action.timeoutMs = static_cast<int>(integer(a, "timeoutMs", 100, 600000, 10000));
+            action.sendKind = enumValue<LogonSendKind>(a, "send", &logonSendFromDb, LogonSendKind::Text);
+            action.sendText = action.sendKind == LogonSendKind::Text ? str(a, "text", 1024) : std::string();
+            action.appendEnter = flag(a, "enter", true);
+            x.logonActions.push_back(std::move(action));
+        }
+        bool disabledRules = false;
+        for (const QJsonValue& v : array(c, "forwards", 64)) {
+            QJsonObject rs;
+            const QJsonObject& r = object(v, "a forwarding rule", rs);
+            st::forwarding::ForwardRule rule;
+            rule.name = str(r, "name", 255);
+            const std::string kind = str(r, "kind", 16, true);
+            const auto k = st::forwarding::forwardKindFromString(kind);
+            if (!k) throw Bad("unknown forwarding kind: " + kind);
+            rule.kind = *k;
+            if (const auto b = str(r, "bindAddress", 255); !b.empty()) rule.bindAddress = b;
+            rule.bindPort = static_cast<std::uint16_t>(integer(r, "bindPort", 0, 65535, 0));
+            rule.destHost = str(r, "destHost", 255);
+            rule.destPort = static_cast<std::uint16_t>(integer(r, "destPort", 0, 65535, 0));
+            rule.allowExternalBind = flag(r, "allowExternalBind", false);
+            disabledRules = disabledRules || flag(r, "enabled", true);
+            rule.enabled = false;  // imported rules start disabled
+            x.forwards.push_back(std::move(rule));
+        }
+        if (disabledRules || x.forwardingAutostart) {
+            notes.push_back("\"" + s.name + "\": forwarding rules were imported disabled");
+        }
+        x.forwardingAutostart = false;
+        for (const QJsonValue& v : array(c, "jumpChain", st::ssh::kMaxJumpHops)) {
+            QJsonObject hs;
+            const QJsonObject& h = object(v, "a jump host", hs);
+            st::ssh::JumpHop hop;
+            hop.host = str(h, "host", 255, true);
+            hop.port = static_cast<std::uint16_t>(integer(h, "port", 1, 65535, 22));
+            hop.username = str(h, "username", 255);
+            hop.authMethods = parseAuth(array(h, "auth", 8));
+            x.jumpChain.push_back(std::move(hop));
+        }
+    } else {
+        QJsonObject storage;
+        const QJsonObject& l = object(o.value(QLatin1String("local")), "local", storage);
+        s.local.shell = enumValue<LocalShellKind>(l, "shell", &shellKindFromDb, s.local.shell);
+        s.local.executable = str(l, "executable", 1024);
+        s.local.workingDirMode = enumValue<WorkingDirMode>(l, "workingDirMode", &workingDirFromDb, s.local.workingDirMode);
+        s.local.workingDirectory = str(l, "workingDirectory", 1024);
+        for (const QJsonValue& v : array(l, "environment", 256)) {
+            QJsonObject es;
+            const QJsonObject& e = object(v, "an environment variable", es);
+            EnvironmentEntry entry;
+            entry.name = str(e, "name", 255, true);
+            const QJsonValue value = e.value(QLatin1String("value"));
+            if (value.isString()) entry.value = str(e, "value", 32767);
+            else if (!value.isNull() && !value.isUndefined()) throw Bad("an environment value must be text or null");
+            s.local.environment.push_back(std::move(entry));
+        }
+    }
+    return s;
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------------------------------- export
+
+QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessionIds) {
+    const auto sessions = manager.listSessions();
+    const auto folders = manager.listFolders();
+    const auto profiles = manager.listProfiles();
+    if (!sessions.ok() || !folders.ok() || !profiles.ok()) return {};
+    std::set<Id> wanted(sessionIds.begin(), sessionIds.end());
+    std::map<Id, const Folder*> folderById;
+    for (const auto& f : folders.value()) folderById[f.id] = &f;
+    std::map<Id, const TerminalProfile*> profileById;
+    for (const auto& p : profiles.value()) profileById[p.id] = &p;
+
+    std::set<Id> usedFolders;
+    std::set<Id> usedProfiles;
+    QJsonArray sessionArray;
+    for (const auto& s : sessions.value()) {
+        if (!wanted.empty() && !wanted.count(s.id)) continue;
+        QJsonObject o = sessionJson(s);
+        if (s.folderId) {
+            o["folder"] = q(*s.folderId);
+            for (auto f = folderById.find(*s.folderId); f != folderById.end() && !usedFolders.count(f->first);
+                 f = f->second->parentId ? folderById.find(*f->second->parentId) : folderById.end()) {
+                usedFolders.insert(f->first);
+            }
+        }
+        if (s.profileId && profileById.count(*s.profileId)) {
+            o["profile"] = q(profileById[*s.profileId]->name);
+            usedProfiles.insert(*s.profileId);
+        }
+        sessionArray.append(o);
+    }
+    QJsonArray folderArray;
+    for (const auto& f : folders.value()) {
+        if (!wanted.empty() && !usedFolders.count(f.id)) continue;
+        QJsonObject o{{"key", q(f.id)}, {"name", q(f.name)}};
+        if (f.parentId) o["parent"] = q(*f.parentId);
+        folderArray.append(o);
+    }
+    QJsonArray profileArray;
+    for (const auto& p : profiles.value()) {
+        if (!wanted.empty() && !usedProfiles.count(p.id)) continue;
+        profileArray.append(profileJson(p));
+    }
+    const QJsonObject root{{"format", kExportFormat},
+                           {"version", kExportVersion},
+                           {"exported", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
+                           {"note", "No passwords, passphrases or credential references are included."},
+                           {"folders", folderArray},
+                           {"profiles", profileArray},
+                           {"sessions", sessionArray}};
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+// ------------------------------------------------------------------------------------------------ parse
+
+ParseResult parseExport(const QByteArray& json) {
+    ParseResult out;
+    if (static_cast<std::size_t>(json.size()) > kMaxImportBytes) {
+        out.error = "the file is larger than 16 MB";
+        return out;
+    }
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        out.error = "not a SecureTerminal export (invalid JSON: " + u8(err.errorString()) + ")";
+        return out;
+    }
+    try {
+        const QJsonObject root = doc.object();
+        if (str(root, "format", 64) != kExportFormat) throw Bad("not a SecureTerminal session export");
+        const long long version = integer(root, "version", 0, 1000000, 0);
+        if (version != kExportVersion) {
+            throw Bad(version > kExportVersion ? "the file was written by a newer version (format " + std::to_string(version) + ")"
+                                               : "unsupported format version " + std::to_string(version));
+        }
+        ImportBundle b;
+        std::set<std::string> keys;
+        for (const QJsonValue& v : array(root, "folders", kMaxFolders)) {
+            QJsonObject storage;
+            const QJsonObject& f = object(v, "a folder", storage);
+            ImportBundle::FolderEntry e;
+            e.key = str(f, "key", 64, true);
+            e.name = str(f, "name", 255, true);
+            if (const auto p = str(f, "parent", 64); !p.empty()) e.parent = p;
+            if (!keys.insert(e.key).second) throw Bad("duplicate folder key");
+            b.folders.push_back(std::move(e));
+        }
+        for (const auto& f : b.folders) {
+            if (f.parent && !keys.count(*f.parent)) throw Bad("a folder refers to a missing parent");
+            // Cycle check: walking up must end within the folder count.
+            std::optional<std::string> cur = f.parent;
+            for (std::size_t steps = 0; cur; ++steps) {
+                if (steps > b.folders.size()) throw Bad("the folder tree has a cycle");
+                const auto it = std::find_if(b.folders.begin(), b.folders.end(), [&](const auto& x) { return x.key == *cur; });
+                cur = it->parent;
+            }
+        }
+        std::set<std::string> profileNames;
+        for (const QJsonValue& v : array(root, "profiles", kMaxProfiles)) {
+            QJsonObject storage;
+            TerminalProfile p = parseProfile(object(v, "a profile", storage));
+            if (!profileNames.insert(lowerAscii(p.name)).second) throw Bad("duplicate profile name: " + p.name);
+            b.profiles.push_back(std::move(p));
+        }
+        for (const QJsonValue& v : array(root, "sessions", kMaxSessions)) {
+            QJsonObject storage;
+            const QJsonObject& o = object(v, "a session", storage);
+            ImportBundle::SessionEntry e;
+            e.session = parseSession(o, b.notes);
+            if (const auto f = str(o, "folder", 64); !f.empty()) {
+                if (!keys.count(f)) throw Bad("session \"" + e.session.name + "\" refers to a missing folder");
+                e.folderKey = f;
+            }
+            if (const auto p = str(o, "profile", 255); !p.empty()) e.profileName = p;
+            b.sessions.push_back(std::move(e));
+        }
+        out.bundle = std::move(b);
+    } catch (const Bad& e) {
+        out.error = e.what();
+    }
+    return out;
+}
+
+// ------------------------------------------------------------------------------------------------- plan
+
+int ImportPlan::count(Status s) const {
+    return static_cast<int>(std::count_if(items.begin(), items.end(), [s](const Item& i) { return i.status == s; }));
+}
+
+namespace {
+
+// "A/B/C" paths of the existing folders and of the bundle's folders.
+std::map<Id, std::string> existingFolderPaths(const std::vector<Folder>& folders) {
+    std::map<Id, const Folder*> byId;
+    for (const auto& f : folders) byId[f.id] = &f;
+    std::map<Id, std::string> out;
+    for (const auto& f : folders) {
+        std::string path = lowerAscii(f.name);
+        int guard = 0;
+        for (auto p = f.parentId; p && byId.count(*p) && guard < 1000; p = byId[*p]->parentId, ++guard) {
+            path = lowerAscii(byId[*p]->name) + "/" + path;
+        }
+        out[f.id] = path;
+    }
+    return out;
+}
+
+std::string bundleFolderPath(const ImportBundle& b, const std::string& key, bool lower = true) {
+    std::string path;
+    std::optional<std::string> cur = key;
+    while (cur) {
+        const auto it = std::find_if(b.folders.begin(), b.folders.end(), [&](const auto& f) { return f.key == *cur; });
+        if (it == b.folders.end()) break;
+        path = (lower ? lowerAscii(it->name) : it->name) + (path.empty() ? "" : "/" + path);
+        cur = it->parent;
+    }
+    return path;
+}
+
+}  // namespace
+
+ImportPlan planImport(SessionManager& manager, const ImportBundle& bundle) {
+    ImportPlan plan;
+    const auto folders = manager.listFolders();
+    const auto profiles = manager.listProfiles();
+    const auto sessions = manager.listSessions();
+    std::set<std::string> folderPaths;
+    std::map<std::string, Id> folderIdByPath;
+    if (folders.ok()) {
+        for (const auto& [id, path] : existingFolderPaths(folders.value())) {
+            folderPaths.insert(path);
+            folderIdByPath[path] = id;
+        }
+    }
+    for (std::size_t i = 0; i < bundle.folders.size(); ++i) {
+        ImportPlan::Item item;
+        item.kind = ImportPlan::Kind::Folder;
+        item.index = i;
+        item.displayName = bundleFolderPath(bundle, bundle.folders[i].key, false);
+        if (const auto issues = validateFolderName(bundle.folders[i].name); !issues.empty()) {
+            item.status = ImportPlan::Status::Invalid;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = issues.front().message;
+        } else if (folderPaths.count(bundleFolderPath(bundle, bundle.folders[i].key))) {
+            item.status = ImportPlan::Status::Existing;  // merged into the existing folder, nothing is changed
+            item.action = ImportPlan::Action::Skip;
+        }
+        plan.items.push_back(std::move(item));
+    }
+    std::map<std::string, const TerminalProfile*> profileByName;
+    if (profiles.ok()) {
+        for (const auto& p : profiles.value()) profileByName[lowerAscii(p.name)] = &p;
+    }
+    for (std::size_t i = 0; i < bundle.profiles.size(); ++i) {
+        ImportPlan::Item item;
+        item.kind = ImportPlan::Kind::Profile;
+        item.index = i;
+        item.displayName = bundle.profiles[i].name;
+        if (const auto issues = validate(bundle.profiles[i]); std::any_of(issues.begin(), issues.end(), [](const Issue& x) { return x.severity == Issue::Severity::Error; })) {
+            item.status = ImportPlan::Status::Invalid;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = issues.front().message;
+        } else if (const auto it = profileByName.find(lowerAscii(bundle.profiles[i].name));
+                   it != profileByName.end() && profileJson(*it->second) == profileJson(bundle.profiles[i])) {
+            item.status = ImportPlan::Status::Existing;  // the same settings are already there: nothing to do
+            item.action = ImportPlan::Action::Skip;
+        } else if (it != profileByName.end()) {
+            item.status = ImportPlan::Status::Conflict;
+            item.action = ImportPlan::Action::Skip;  // sessions then use the existing profile of that name
+            item.problem = "a profile with this name exists";
+        }
+        plan.items.push_back(std::move(item));
+    }
+    // Existing session names per folder path ("" = root).
+    std::set<std::pair<std::string, std::string>> taken;
+    if (sessions.ok() && folders.ok()) {
+        const auto paths = existingFolderPaths(folders.value());
+        for (const auto& s : sessions.value()) {
+            const std::string path = s.folderId && paths.count(*s.folderId) ? paths.at(*s.folderId) : std::string();
+            taken.emplace(path, lowerAscii(s.name));
+        }
+    }
+    for (std::size_t i = 0; i < bundle.sessions.size(); ++i) {
+        const auto& e = bundle.sessions[i];
+        ImportPlan::Item item;
+        item.kind = ImportPlan::Kind::Session;
+        item.index = i;
+        const std::string path = e.folderKey ? bundleFolderPath(bundle, *e.folderKey) : std::string();
+        item.displayName = (e.folderKey ? bundleFolderPath(bundle, *e.folderKey, false) + "/" : std::string()) + e.session.name;
+        const auto issues = validate(e.session);
+        const auto error = std::find_if(issues.begin(), issues.end(), [](const Issue& x) { return x.severity == Issue::Severity::Error; });
+        if (error != issues.end()) {
+            item.status = ImportPlan::Status::Invalid;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = error->message;
+        } else if (taken.count({path, lowerAscii(e.session.name)})) {
+            item.status = ImportPlan::Status::Conflict;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = "a session with this name exists in this folder";
+        }
+        plan.items.push_back(std::move(item));
+    }
+    return plan;
+}
+
+// ------------------------------------------------------------------------------------------------ apply
+
+ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, const ImportPlan& plan) {
+    ImportReport report;
+    auto actionFor = [&](ImportPlan::Kind kind, std::size_t index) -> const ImportPlan::Item* {
+        for (const auto& i : plan.items) {
+            if (i.kind == kind && i.index == index) return &i;
+        }
+        return nullptr;
+    };
+    // Folders: existing paths are reused; new ones are created parents first.
+    std::map<std::string, Id> folderIdByPath;
+    if (auto folders = manager.listFolders(); folders.ok()) {
+        for (const auto& [id, path] : existingFolderPaths(folders.value())) folderIdByPath[path] = id;
+    }
+    std::map<std::string, Id> folderIdByKey;
+    std::function<std::optional<Id>(const std::string&)> ensureFolder = [&](const std::string& key) -> std::optional<Id> {
+        if (folderIdByKey.count(key)) return folderIdByKey[key];
+        const auto it = std::find_if(bundle.folders.begin(), bundle.folders.end(), [&](const auto& f) { return f.key == key; });
+        if (it == bundle.folders.end()) return std::nullopt;
+        const std::string path = bundleFolderPath(bundle, key);
+        if (folderIdByPath.count(path)) return folderIdByKey[key] = folderIdByPath[path];
+        const auto* item = actionFor(ImportPlan::Kind::Folder, static_cast<std::size_t>(it - bundle.folders.begin()));
+        if (item != nullptr && item->status == ImportPlan::Status::Invalid) return std::nullopt;
+        std::optional<Id> parent;
+        if (it->parent) {
+            parent = ensureFolder(*it->parent);
+            if (!parent) return std::nullopt;
+        }
+        auto created = manager.createFolder(it->name, parent);
+        if (!created.ok()) {
+            report.errors.push_back("folder \"" + it->name + "\": " + created.error().message);
+            return std::nullopt;
+        }
+        ++report.folders;
+        folderIdByPath[path] = created.value().id;
+        return folderIdByKey[key] = created.value().id;
+    };
+    // Profiles: by name; a conflicting import either reuses the existing one (Skip) or becomes a copy.
+    std::map<std::string, Id> profileIdByName;
+    auto refreshProfiles = [&] {
+        if (auto profiles = manager.listProfiles(); profiles.ok()) {
+            for (const auto& p : profiles.value()) profileIdByName[lowerAscii(p.name)] = p.id;
+        }
+    };
+    refreshProfiles();
+    std::map<std::string, Id> importedProfile;  // name in the file -> id used
+    for (std::size_t i = 0; i < bundle.profiles.size(); ++i) {
+        const auto* item = actionFor(ImportPlan::Kind::Profile, i);
+        TerminalProfile p = bundle.profiles[i];
+        const std::string fileName = lowerAscii(p.name);
+        if (item == nullptr || item->status == ImportPlan::Status::Invalid || item->action == ImportPlan::Action::Skip) {
+            if (profileIdByName.count(fileName)) importedProfile[fileName] = profileIdByName[fileName];
+            ++report.skipped;
+            continue;
+        }
+        if (item->action == ImportPlan::Action::ImportAsCopy || profileIdByName.count(fileName)) {
+            std::string name = p.name + " (imported)";
+            for (int n = 2; profileIdByName.count(lowerAscii(name)) && n < 1000; ++n) name = p.name + " (imported " + std::to_string(n) + ")";
+            p.name = name;
+        }
+        p.id.clear();
+        auto created = manager.createProfile(p);
+        if (!created.ok()) {
+            report.errors.push_back("profile \"" + p.name + "\": " + created.error().message);
+            continue;
+        }
+        ++report.profiles;
+        profileIdByName[lowerAscii(p.name)] = created.value().id;
+        importedProfile[fileName] = created.value().id;
+    }
+    // Sessions.
+    std::set<std::pair<std::optional<Id>, std::string>> names;
+    if (auto sessions = manager.listSessions(); sessions.ok()) {
+        for (const auto& s : sessions.value()) names.emplace(s.folderId, lowerAscii(s.name));
+    }
+    for (std::size_t i = 0; i < bundle.sessions.size(); ++i) {
+        const auto* item = actionFor(ImportPlan::Kind::Session, i);
+        if (item == nullptr || item->status == ImportPlan::Status::Invalid || item->action == ImportPlan::Action::Skip) {
+            ++report.skipped;
+            continue;
+        }
+        const auto& e = bundle.sessions[i];
+        SavedSession s = e.session;
+        s.id.clear();
+        s.credentialRef.reset();
+        if (e.folderKey) {
+            const auto folder = ensureFolder(*e.folderKey);
+            if (!folder) {
+                report.errors.push_back("session \"" + s.name + "\": its folder could not be created");
+                continue;
+            }
+            s.folderId = folder;
+        }
+        if (e.profileName) {
+            const std::string key = lowerAscii(*e.profileName);
+            if (importedProfile.count(key)) s.profileId = importedProfile[key];
+            else if (profileIdByName.count(key)) s.profileId = profileIdByName[key];
+        }
+        if (item->action == ImportPlan::Action::ImportAsCopy || names.count({s.folderId, lowerAscii(s.name)})) {
+            const std::string base = s.name;
+            s.name = base + " (imported)";
+            for (int n = 2; names.count({s.folderId, lowerAscii(s.name)}) && n < 1000; ++n) s.name = base + " (imported " + std::to_string(n) + ")";
+        }
+        auto created = manager.createSession(s);
+        if (!created.ok()) {
+            report.errors.push_back("session \"" + s.name + "\": " + created.error().message);
+            continue;
+        }
+        names.emplace(s.folderId, lowerAscii(s.name));
+        ++report.sessions;
+    }
+    return report;
+}
+
+}  // namespace st::sessions

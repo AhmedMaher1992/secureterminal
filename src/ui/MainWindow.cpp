@@ -11,6 +11,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -50,6 +51,8 @@
 #include "ui/SftpController.h"
 #endif
 #include "ui/OpenSshImportDialog.h"
+#include "ui/SessionImportDialog.h"
+#include "sessions/Portability.h"
 #include "ui/TerminalDemos.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalView.h"
@@ -823,6 +826,40 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
         OpenSshImportDialog dialog(*m_manager, QString::fromStdString(st::sshimport::defaultConfigPath()), this);
         dialog.exec();
         m_browser->reload();
+    });
+    menu->addAction(tr("&Export Sessions..."), this, [this] {
+        const QString path = QFileDialog::getSaveFileName(this, tr("Export sessions"), QStringLiteral("securet-sessions.json"),
+                                                          tr("Session export (*.json)"));
+        if (path.isEmpty()) return;
+        QFile f(path);
+        const QByteArray json = st::sessions::exportSessions(*m_manager);
+        if (json.isEmpty() || !f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(json) != json.size()) {
+            QMessageBox::warning(this, tr("Export sessions"), tr("The export could not be written to %1.").arg(path));
+            return;
+        }
+        statusBar()->showMessage(tr("Sessions exported to %1 (no passwords or credential references).").arg(path), 8000);
+    });
+    menu->addAction(tr("Import &Sessions..."), this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import sessions"), QString(), tr("Session export (*.json)"));
+        if (path.isEmpty()) return;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly) || f.size() > static_cast<qint64>(st::sessions::kMaxImportBytes)) {
+            QMessageBox::warning(this, tr("Import sessions"), tr("The file cannot be read or is too large."));
+            return;
+        }
+        const auto parsed = st::sessions::parseExport(f.readAll());
+        if (!parsed.bundle) {
+            QMessageBox::warning(this, tr("Import sessions"), tr("The file cannot be imported: %1").arg(QString::fromStdString(parsed.error)));
+            return;
+        }
+        SessionImportDialog dialog(*m_manager, *parsed.bundle, this);
+        if (dialog.exec() == QDialog::Accepted) {
+            const auto& r = dialog.report();
+            statusBar()->showMessage(tr("Imported %1 session(s), %2 folder(s), %3 profile(s); %4 skipped%5.")
+                                         .arg(r.sessions).arg(r.folders).arg(r.profiles).arg(r.skipped)
+                                         .arg(r.errors.empty() ? QString() : tr(", %1 error(s)").arg(r.errors.size())), 10000);
+            m_browser->reload();
+        }
     });
     menu->addSeparator();
     menu->addAction(tr("Terminal &Profiles..."), this, [this] {

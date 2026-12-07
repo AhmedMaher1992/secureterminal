@@ -169,6 +169,16 @@ void SftpConnection::cancelRequest(RequestId id) {
     }
 }
 
+TransferId SftpConnection::submit(const TransferRequest& request) {
+    ST_SFTP_REQUIRE_SERVICE();
+    auto id = m_service->startTransfer(request);
+    if (std::holds_alternative<SftpError>(id)) {
+        emit operationRefused(std::get<SftpError>(id));
+        return 0;
+    }
+    return std::get<TransferId>(id);
+}
+
 TransferId SftpConnection::upload(const QString& localPath, const SftpPath& remotePath, bool isDirectory, ConflictPolicy policy) {
     ST_SFTP_REQUIRE_SERVICE();
     TransferRequest r;

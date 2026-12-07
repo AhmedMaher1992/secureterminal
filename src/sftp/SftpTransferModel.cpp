@@ -30,6 +30,14 @@ QString SftpTransferModel::describe(const TransferProgress& p) {
         case TransferState::Cancelled: text = tr("Cancelled"); break;
         default: text = tr(toString(p.state)); break;
     }
+    if (p.resumedFrom > 0) {
+        text += tr(" (resumed at %1 KiB)").arg(p.resumedFrom / 1024);
+    } else if (p.restarted) {
+        text += tr(" (restarted: the source changed since the interruption)");
+    }
+    if (p.state == TransferState::Failed && p.resume) {
+        text += tr(" — will resume after reconnecting");
+    }
     if (!p.keptPartial.empty()) {
         text += tr(" — a partial file was left behind: %1").arg(decode(p.keptPartial));
     }

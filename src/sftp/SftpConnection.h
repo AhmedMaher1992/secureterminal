@@ -58,6 +58,8 @@ public:
 
     TransferId upload(const QString& localPath, const SftpPath& remotePath, bool isDirectory, ConflictPolicy policy);
     TransferId download(const SftpPath& remotePath, const QString& localPath, bool isDirectory, ConflictPolicy policy);
+    /// Any prepared request (used to resume an interrupted transfer).
+    TransferId submit(const TransferRequest& request);
     void cancelTransfer(TransferId id);
     void cancelAllTransfers();
     void setMaxActiveTransfers(int n);

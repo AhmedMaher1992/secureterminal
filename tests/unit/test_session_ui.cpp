@@ -21,6 +21,8 @@
 #include "sessions/SessionManager.h"
 #include "ui/SessionBrowser.h"
 #include "ui/SessionEditorDialog.h"
+#include "ui/SessionImportDialog.h"
+#include "sessions/Portability.h"
 
 using namespace st::sessions;
 using st::security::InMemoryCredentialStore;
@@ -209,6 +211,31 @@ private slots:
         QVERIFY(saved.ssh.logonActions[1].sendKind == st::sessions::LogonSendKind::SavedSecret);
         QVERIFY(saved.ssh.logonActions[1].sendText.empty());
         QCOMPARE(saved.ssh.logonActions[1].timeoutMs, 7500);
+    }
+
+    // Phase 9: the import preview lists every item with its status; a conflict is skipped unless switched to a copy.
+    void importPreviewDialogSkipsConflictsUnlessCopied() {
+        auto existing = m_manager->createSession(sshDraft("Shared")).value();
+        const QByteArray json = st::sessions::exportSessions(*m_manager, {existing.id});
+        const auto parsed = st::sessions::parseExport(json);
+        QVERIFY(parsed.bundle);
+        st::ui::SessionImportDialog dialog(*m_manager, *parsed.bundle);
+        QTableWidget* t = dialog.table();
+        int conflictRow = -1;
+        for (int r = 0; r < t->rowCount(); ++r) {
+            if (t->item(r, 2)->text().startsWith("Conflict")) conflictRow = r;
+        }
+        QVERIFY(conflictRow >= 0);
+        auto* action = qobject_cast<QComboBox*>(t->cellWidget(conflictRow, 3));
+        QVERIFY(action);
+        QCOMPARE(action->currentText(), QString("Skip"));
+        action->setCurrentIndex(1);  // Import as copy
+        const auto report = dialog.importNow();
+        QCOMPARE(report.sessions, 1);
+        bool copy = false;
+        const auto all = m_manager->listSessions();
+        for (const auto& s : all.value()) copy = copy || s.name == "Shared (imported)";
+        QVERIFY(copy);
     }
 
     void cancelWithChangesAsksAndKeepsOriginal() {

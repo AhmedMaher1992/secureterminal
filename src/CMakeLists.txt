@@ -6,7 +6,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(st_common PUBLIC Threads::Threads)
 st_apply_compiler_settings(st_common)
 
-add_library(st_security STATIC security/HostKeyStore.cpp security/HostKeyStore.h security/SecureString.h
+add_library(st_security STATIC security/HostKeyStore.cpp security/HostKeyStore.h security/SecureString.h security/Sha1.cpp security/Sha1.h
     security/CredentialStore.h security/CredentialStore.cpp security/InMemoryCredentialStore.cpp
     security/InMemoryCredentialStore.h)
 target_include_directories(st_security PUBLIC ${ST_SRC_DIR})
@@ -204,6 +204,8 @@ st_apply_compiler_settings(st_storage)
 add_library(st_sessions STATIC
     sessions/Model.cpp
     sessions/Model.h
+    sessions/Portability.cpp
+    sessions/Portability.h
     sessions/Pattern.cpp
     sessions/Pattern.h
     sessions/Repositories.cpp
@@ -261,6 +263,8 @@ add_library(st_ui STATIC
     ui/TerminalDemos.h
     ui/SessionBrowser.cpp
     ui/SessionBrowser.h
+    ui/SessionImportDialog.cpp
+    ui/SessionImportDialog.h
     ui/SessionEditorDialog.cpp
     ui/SessionEditorDialog.h
     ui/ProfilesDialog.cpp

@@ -91,6 +91,7 @@ public:
 
 private:
     struct Line;
+    [[nodiscard]] static bool lineMatchesHost(const Line& line, const std::string& pattern);
     std::vector<Line> load() const;
     bool save(const std::vector<Line>& lines) const;
 

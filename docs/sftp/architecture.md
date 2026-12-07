@@ -89,11 +89,29 @@ Status after Phase 8b; items that Phase 9 addresses say so and are updated when 
   one-time passwords prompt again.
 * Requests are synchronous libssh SFTP calls, one 32 KiB block in flight per transfer (no read-ahead/pipelining), so a
   single transfer's throughput is bounded by the round-trip time; up to 2 transfers run in parallel by default.
-* Permissions editor is octal text only (no ACLs); ownership and timestamps are not preserved on transfer.
+* Permissions editor is octal text only (no ACLs). Downloads keep the remote modification time; uploads and ownership
+  are not adjusted.
 * Symlinks are listed but never followed in recursive transfers or deletes (skipped and counted).
-* No remote editing. Not yet: drag-and-drop and resume (Phase 9 part 5: retry currently restarts from zero). Automatic
-  reconnect follows the saved session's policy ([ssh/reconnect.md](../ssh/reconnect.md)); transfers that were running
-  when the connection dropped fail and are not resubmitted.
+* No remote editing. Resume covers single files; an interrupted directory transfer restarts its remaining files.
+  Automatic reconnect follows the saved session's policy ([ssh/reconnect.md](../ssh/reconnect.md)).
+* Dragging rows to Explorer downloads them into a private temporary folder when Explorer asks for the data (at the drop);
+  the drag waits for those downloads, and the temporary copies are removed when the browser closes.
 * Validated against the asyncssh test double and Linux OpenSSH `internal-sftp` in Docker (Phase 8b), plus read-only
   listings on two public SFTP services.
 * `ST_ENABLE_SSH=OFF` excludes the SFTP and forwarding transports and their UI sources. The SFTP path helpers and transfer scheduling core remain available for non-SSH builds.
+
+## Phase 9: drag-and-drop and resume
+
+**Drag-and-drop.** Files and folders dropped from Explorer onto the listing are uploaded into the current directory with
+the usual conflict question (once per drop); links are not followed; drops of anything but local files, and drops of the
+browser's own rows, are refused. Dragging selected rows (files and folders; links and names Windows cannot store are
+left out) offers Explorer a `text/uri-list` that is produced only when the drop target asks for it: the items are
+downloaded into `%TEMP%\SecureTerminal-drag-<random>` and the local copies are listed. That folder is removed with the
+browser.
+
+**Resume.** A single-file transfer that fails because the connection was lost keeps its `.stpart` partial (local for
+downloads, remote for uploads) and reports a `ResumeInfo`: partial path, resolved target, source path, source size and
+modification time. The browser keeps these and resubmits them when the next connection is ready (automatic or manual
+reconnect). A resumed transfer continues from the partial's size only when the source still has the recorded size and
+mtime **and** the last 64 KiB of the partial equal the source at that offset; otherwise it deletes the partial and
+restarts, and the transfer list says so ("resumed at N KiB" / "restarted: the source changed").

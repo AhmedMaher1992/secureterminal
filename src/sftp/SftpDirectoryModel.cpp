@@ -194,7 +194,7 @@ Qt::ItemFlags SftpDirectoryModel::flags(const QModelIndex& index) const {
     if (!index.isValid()) {
         return Qt::NoItemFlags;
     }
-    return Qt::ItemIsEnabled | (isParentRow(index) ? Qt::ItemFlags() : Qt::ItemIsSelectable);
+    return Qt::ItemIsEnabled | (isParentRow(index) ? Qt::ItemFlags() : (Qt::ItemIsSelectable | Qt::ItemIsDragEnabled));
 }
 
 bool SftpDirectoryModel::less(const Row& a, const Row& b) const {

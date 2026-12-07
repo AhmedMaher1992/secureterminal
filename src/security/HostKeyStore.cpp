@@ -1,5 +1,7 @@
 #include "security/HostKeyStore.h"
 
+#include "security/Sha1.h"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -148,6 +150,8 @@ struct KnownHostsFile::Line {
     bool parsed = false;  // a plain-text host entry we understand
     std::string marker;   // "", "@revoked", "@cert-authority"
     std::vector<std::string> hosts;
+    std::string hashSalt;    // hashed entry (|1|salt|hash): decoded salt and HMAC-SHA1 digest
+    std::string hashDigest;
     std::string keyType;
     std::string keyBase64;
     std::string rest;     // trailing comment, kept verbatim
@@ -184,7 +188,21 @@ std::vector<KnownHostsFile::Line> KnownHostsFile::load() const {
             }
             const bool hashed = t.size() > i && t[i].rfind("|", 0) == 0;
             const bool wildcard = t.size() > i && t[i].find_first_of("*?!") != std::string::npos;
-            if (t.size() >= i + 3 && !hashed && !wildcard && (line.marker.empty() || line.marker == "@revoked")) {
+            if (t.size() >= i + 3 && hashed && (line.marker.empty() || line.marker == "@revoked")) {
+                // OpenSSH HashKnownHosts: |1|base64(salt)|base64(HMAC-SHA1(salt, "host" or "[host]:port")).
+                const auto parts = split(t[i], '|');
+                if (parts.size() == 4 && parts[0].empty() && parts[1] == "1") {
+                    const auto salt = base64Decode(parts[2]);
+                    const auto digest = base64Decode(parts[3]);
+                    if (salt && digest && digest->size() == 20) {
+                        line.hashSalt = *salt;
+                        line.hashDigest = *digest;
+                        line.keyType = t[i + 1];
+                        line.keyBase64 = t[i + 2];
+                        line.parsed = true;
+                    }
+                }
+            } else if (t.size() >= i + 3 && !hashed && !wildcard && (line.marker.empty() || line.marker == "@revoked")) {
                 line.hosts = split(t[i], ',');
                 for (auto& h : line.hosts) {
                     h = lower(h);
@@ -229,9 +247,18 @@ bool KnownHostsFile::save(const std::vector<Line>& lines) const {
 }
 
 namespace {
-bool lineMatchesHost(const std::vector<std::string>& hosts, const std::string& pat) {
-    return std::find(hosts.begin(), hosts.end(), pat) != hosts.end();
+}  // namespace
+
+bool KnownHostsFile::lineMatchesHost(const Line& line, const std::string& pat) {
+    if (!line.hashDigest.empty()) {
+        const Sha1Digest mac = hmacSha1(line.hashSalt, pat);
+        return std::equal(mac.begin(), mac.end(), line.hashDigest.begin(), line.hashDigest.end(),
+                          [](std::uint8_t a, char b) { return a == static_cast<std::uint8_t>(b); });
+    }
+    return std::find(line.hosts.begin(), line.hosts.end(), pat) != line.hosts.end();
 }
+
+namespace {
 }  // namespace
 
 HostKeyLookup KnownHostsFile::lookup(const HostKeyRecord& presented) {
@@ -240,7 +267,7 @@ HostKeyLookup KnownHostsFile::lookup(const HostKeyRecord& presented) {
     std::vector<HostKeyRecord> keys;
     std::vector<HostKeyRecord> revoked;
     for (const auto& l : load()) {
-        if (!l.parsed || !lineMatchesHost(l.hosts, pat)) {
+        if (!l.parsed || !lineMatchesHost(l, pat)) {
             continue;
         }
         HostKeyRecord r{presented.host, presented.port, l.keyType, l.keyBase64};
@@ -254,7 +281,7 @@ std::vector<std::string> KnownHostsFile::trustedKeyTypes(const std::string& host
     const std::string pat = pattern(host, port);
     std::vector<std::string> out;
     for (const auto& l : load()) {
-        if (l.parsed && l.marker.empty() && lineMatchesHost(l.hosts, pat) &&
+        if (l.parsed && l.marker.empty() && lineMatchesHost(l, pat) &&
             std::find(out.begin(), out.end(), l.keyType) == out.end()) {
             out.push_back(l.keyType);
         }
@@ -270,7 +297,7 @@ bool KnownHostsFile::add(const HostKeyRecord& record) {
     const std::string pat = pattern(record.host, record.port);
     auto lines = load();
     for (const auto& l : lines) {
-        if (l.parsed && l.marker.empty() && lineMatchesHost(l.hosts, pat) && l.keyType == record.keyType) {
+        if (l.parsed && l.marker.empty() && lineMatchesHost(l, pat) && l.keyType == record.keyType) {
             return l.keyBase64 == record.keyBase64;  // never overwrite a different key of the same type
         }
     }
@@ -287,7 +314,7 @@ std::size_t KnownHostsFile::remove(const std::string& host, std::uint16_t port) 
     std::size_t removed = 0;
     std::vector<Line> kept;
     for (auto& l : lines) {
-        if (!l.parsed || l.marker == "@revoked" || !lineMatchesHost(l.hosts, pat)) {
+        if (!l.parsed || l.marker == "@revoked" || !lineMatchesHost(l, pat)) {
             kept.push_back(std::move(l));
             continue;
         }

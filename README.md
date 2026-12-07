@@ -35,7 +35,8 @@ File → New Local Terminal, or Ctrl+Shift+T for the default shell.
 keyboard-interactive and agent authentication. Unknown host keys always ask, changed keys are rejected, and
 passwords/passphrases are never stored in SQLite or written to logs. libssh is optional at build time.
 
-**Saved sessions**: a folder tree in the Sessions dock backed by SQLite (`<data>/sessions.db`), with favourites and a
+**Saved sessions**: export/import as versioned JSON without secrets ([sessions/portability.md](docs/sessions/portability.md));
+a folder tree in the Sessions dock backed by SQLite (`<data>/sessions.db`), with favourites and a
 Recent (50) scope. Secrets are optional and live only in Windows Credential Manager. OpenSSH `~/.ssh/config` import
 (File → Import) never executes `ProxyCommand`, `LocalCommand` or `Match exec`.
 
@@ -43,8 +44,8 @@ Recent (50) scope. Secrets are optional and live only in Windows Credential Mana
 queue and optional layout restore.
 
 **SFTP**: a browser in the SFTP dock with its own SSH connection, upload/download of files and folders,
-mkdir/rename/delete/chmod, bounded concurrent transfers with progress and cancellation. Not yet: drag-and-drop,
-remote editing, resume.
+mkdir/rename/delete/chmod, bounded concurrent transfers with progress and cancellation, drag-and-drop to and from Explorer, resume of interrupted
+file transfers (Phase 9). Not yet: remote editing.
 
 **Forwarding**: local, remote and SOCKS5 dynamic forwarding per saved session, ordered ProxyJump chains.
 Listeners bind to loopback unless configured otherwise; imported rules start disabled.
