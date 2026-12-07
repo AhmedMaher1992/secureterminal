@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "forwarding/ForwardTypes.h"
+#include "ssh/Reconnect.h"
 #include "ssh/SshConfig.h"
 
 namespace st::sessions {
@@ -121,6 +122,9 @@ struct SshSettings {
     bool forwardingAutostart = false;               // start the enabled rules when the session's forwarding connection opens
     std::vector<st::forwarding::ForwardRule> forwards;  // ids are UUID text; sessionId is implied by the owner
     std::vector<st::ssh::JumpHop> jumpChain;            // ProxyJump hops in connection order (credentials by reference)
+    // Phase 9 (migration 7): what the terminal, SFTP browser and forwarding connection do after an unexpected end.
+    st::ssh::ReconnectMode reconnectMode = st::ssh::ReconnectMode::Off;
+    int reconnectMaxAttempts = 8;  // ReconnectSettings::kMinAttempts..kMaxAttempts
 };
 
 struct EnvironmentEntry {

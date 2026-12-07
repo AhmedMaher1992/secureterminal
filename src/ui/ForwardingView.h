@@ -71,6 +71,9 @@ private:
 
 /// The forwarding tab of one saved session: rule table, actions and connection state. Pure UI: every action is a
 /// signal, ForwardingController performs it (and persists edits).
+class ReconnectBar;
+class ReconnectScheduler;
+
 class ForwardingView final : public QWidget {
     Q_OBJECT
 public:
@@ -81,6 +84,9 @@ public:
     [[nodiscard]] QString connectionText() const { return m_connection->text(); }
     [[nodiscard]] QTableView* table() const noexcept { return m_table; }
     [[nodiscard]] QStringList selectedIds() const;
+    /// Automatic reconnect countdown above the rules (nullptr hides it).
+    void setReconnectScheduler(ReconnectScheduler* scheduler);
+    [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
 
     // actions usable from tests
     void addRuleInteractively();
@@ -103,6 +109,7 @@ private:
 
     ForwardingRulesModel* m_model;
     QTableView* m_table;
+    ReconnectBar* m_reconnectBar = nullptr;
     QLabel* m_connection;
     QPushButton* m_connect;
     QPushButton* m_disconnect;

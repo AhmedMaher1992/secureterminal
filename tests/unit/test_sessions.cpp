@@ -11,6 +11,7 @@
 
 #include "security/InMemoryCredentialStore.h"
 #include "sessions/SessionLauncher.h"
+#include "sessions/Schema.h"
 #include "sessions/SessionManager.h"
 #include "storage/Database.h"
 
@@ -471,7 +472,7 @@ private slots:
         r.reopen();
         QCOMPARE(r.m().listFolders().value().size(), std::size_t(2));
         QCOMPARE(S(r.m().getSession(id).value().name), QString("srv"));
-        QCOMPARE(r.m().schemaVersion(), 6);
+        QCOMPARE(r.m().schemaVersion(), static_cast<int>(st::sessions::sessionMigrations().size()));
         QCOMPARE(S(r.m().journalMode()), QString("wal"));
     }
 
@@ -1181,6 +1182,30 @@ private slots:
         return r;
     }
 
+    // Phase 9: reconnect policy per SSH session (migration 7).
+    void reconnectPolicyRoundTripsAndIsValidated() {
+        Rig r;
+        SavedSession s = sshSession("flaky-link");
+        QCOMPARE(s.ssh.reconnectMode, st::ssh::ReconnectMode::Off);  // default: today's behaviour
+        s.ssh.reconnectMode = st::ssh::ReconnectMode::Automatic;
+        s.ssh.reconnectMaxAttempts = 15;
+        const Id id = r.add(s);
+        QVERIFY(!id.empty());
+        r.reopen();
+        auto got = r.m().getSession(id);
+        OK(got);
+        QCOMPARE(got.value().ssh.reconnectMode, st::ssh::ReconnectMode::Automatic);
+        QCOMPARE(got.value().ssh.reconnectMaxAttempts, 15);
+        got.value().ssh.reconnectMode = st::ssh::ReconnectMode::Ask;
+        OK(r.m().updateSession(got.value()));
+        QCOMPARE(r.m().getSession(id).value().ssh.reconnectMode, st::ssh::ReconnectMode::Ask);
+        for (int bad : {0, 101, -3}) {
+            SavedSession b = sshSession("bad-" + std::to_string(bad + 10));
+            b.ssh.reconnectMaxAttempts = bad;
+            FAILS(r.m().createSession(b), ErrorCode::Validation);
+        }
+    }
+
     void forwardingRulesAndJumpChainsRoundTripAndSurviveARestart() {
         Rig r;
         SavedSession s = sshSession("bastioned");
@@ -1341,7 +1366,8 @@ private slots:
         r.manager.reset();
         {
             auto raw = st::storage::Database::open(r.dbPath());
-            raw->exec("INSERT INTO schema_version(version, name, applied_at) VALUES (7, 'from the future', 0)");
+            const auto future = std::to_string(st::sessions::sessionMigrations().size() + 1);
+            raw->exec("INSERT INTO schema_version(version, name, applied_at) VALUES (" + future + ", 'from the future', 0)");
         }
         auto again = SessionManager::open(r.dbPath(), r.store, r.options());
         FAILS(again, ErrorCode::Incompatible);

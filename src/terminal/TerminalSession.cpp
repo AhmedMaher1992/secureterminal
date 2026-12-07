@@ -45,6 +45,7 @@ TerminalSession::~TerminalSession() = default;
 
 void TerminalSession::attachTransport(TerminalTransport* transport) {
     m_transport = transport;
+    m_outputPaused = false;  // a replacement transport starts reading; flow control re-evaluates on the next enqueue
     connect(transport, &TerminalTransport::dataReceived, this, &TerminalSession::enqueue);
     connect(this, &TerminalSession::outputReady, transport, &TerminalTransport::write);
     connect(this, &TerminalSession::resized, transport, [transport](int cols, int rows) {

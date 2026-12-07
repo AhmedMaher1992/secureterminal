@@ -1,4 +1,5 @@
 #include "ui/ForwardingView.h"
+#include "ui/ReconnectScheduler.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -235,6 +236,8 @@ ForwardingView::ForwardingView(QWidget* parent) : QWidget(parent) {
     bar->addWidget(m_connection);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
+    m_reconnectBar = new ReconnectBar(this);
+    layout->addWidget(m_reconnectBar);
     layout->addLayout(bar);
     layout->addWidget(m_table);
 
@@ -267,6 +270,8 @@ QStringList ForwardingView::selectedIds() const {
     }
     return ids;
 }
+
+void ForwardingView::setReconnectScheduler(ReconnectScheduler* scheduler) { m_reconnectBar->setScheduler(scheduler); }
 
 void ForwardingView::setConnectionText(const QString& text, bool connected) {
     m_connection->setText(text);

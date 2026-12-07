@@ -37,6 +37,9 @@ struct SftpBrowserDialogs {
 /// The SFTP browser: path bar, directory table (SftpDirectoryModel), toolbar, transfer table (SftpTransferModel).
 /// It owns no connection (the controller does) and knows nothing about SSH or libssh: it asks its SftpConnection to
 /// do things and renders what comes back. Everything here runs on the GUI thread and nothing blocks.
+class ReconnectBar;
+class ReconnectScheduler;
+
 class SftpBrowser : public QWidget {
     Q_OBJECT
 public:
@@ -48,6 +51,9 @@ public:
     [[nodiscard]] st::sftp::SftpConnection* connection() const noexcept { return m_connection; }
     /// Directory shown first (absolute remote path); empty = the login directory.
     void setStartPath(const QString& path) { m_startPath = path; }
+    /// Automatic reconnect countdown shown above the listing (nullptr hides it).
+    void setReconnectScheduler(ReconnectScheduler* scheduler);
+    [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
     void setTitle(const QString& title) { m_title = title; }
     [[nodiscard]] const QString& title() const noexcept { return m_title; }
 
@@ -142,6 +148,7 @@ private:
     QPushButton* m_cancelAll = nullptr;
     QPushButton* m_clearFinished = nullptr;
     QLabel* m_status = nullptr;
+    ReconnectBar* m_reconnectBar = nullptr;
     QLabel* m_overlay = nullptr;
     QTableView* m_view = nullptr;
     QTableView* m_transferView = nullptr;

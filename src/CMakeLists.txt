@@ -93,6 +93,8 @@ st_apply_compiler_settings(st_shell)
 # SSH: configuration, URI parsing and error model have no external dependencies; the transport
 # itself needs libssh and Winsock.
 add_library(st_ssh_core STATIC
+    ssh/Reconnect.cpp
+    ssh/Reconnect.h
     ssh/SshConfig.cpp
     ssh/SshConfig.h
     ssh/SshTypes.cpp
@@ -133,6 +135,7 @@ add_library(st_sftp_core STATIC
     sftp/SftpTypes.cpp
     sftp/SftpTypes.h)
 target_include_directories(st_sftp_core PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_sftp_core PUBLIC st_ssh_core)
 st_apply_compiler_settings(st_sftp_core)
 
 if(ST_HAVE_SSH)
@@ -252,6 +255,8 @@ add_library(st_ui STATIC
     ui/SessionEditorDialog.h
     ui/ProfilesDialog.cpp
     ui/ProfilesDialog.h
+    ui/ReconnectScheduler.cpp
+    ui/ReconnectScheduler.h
     ui/OpenSshImportDialog.cpp
     ui/OpenSshImportDialog.h
     ui/terminal/KeyMapper.cpp

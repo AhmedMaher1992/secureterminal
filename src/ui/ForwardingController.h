@@ -6,8 +6,10 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 
 #include "forwarding/ForwardingConnection.h"
+#include "ssh/Reconnect.h"
 
 class QWidget;
 
@@ -18,6 +20,7 @@ class SessionManager;
 namespace st::ui {
 
 class ForwardingView;
+class ReconnectScheduler;
 
 /// Application service for forwarding: one ForwardingConnection (one SSH connection through the session's jump chain)
 /// per saved SSH session. It loads and saves the session's rules, mirrors them into the running service and keeps the
@@ -43,6 +46,11 @@ public:
     [[nodiscard]] int count() const noexcept { return static_cast<int>(m_active.size()); }
     [[nodiscard]] ForwardingView* view(const QString& sessionId) const;
     [[nodiscard]] st::forwarding::ForwardingConnection* connection(const QString& sessionId) const;
+    /// Automatic reconnect state of a session's forwarding connection (reconnect mode not Off), else nullptr.
+    [[nodiscard]] ReconnectScheduler* reconnectScheduler(const QString& sessionId) const;
+    void setReconnectSeed(std::optional<std::uint64_t> seed) noexcept { m_reconnectSeed = seed; }
+    /// Timing (delays, factor, jitter) of reconnects; mode and attempt cap always come from the saved session.
+    void setReconnectTiming(const st::ssh::ReconnectSettings& timing) noexcept { m_reconnectTiming = timing; }
 
 signals:
     void opened(const QString& sessionId, st::ui::ForwardingView* view, const QString& title);
@@ -56,8 +64,13 @@ private:
         QPointer<ForwardingView> view;
         std::unique_ptr<st::forwarding::ForwardingConnection> connection;
         bool autostart = false;
+        std::unique_ptr<ReconnectScheduler> reconnect;
+        QStringList listening;    // rules that reached Active and were not stopped by the user since
+        QStringList resumeRules;  // `listening` when the connection was lost; restarted after a reconnect
     };
     bool connectActive(Active& a);
+    void onConnectionFinished(const QString& sessionId, const st::forwarding::ForwardingConnection* connection,
+                              const st::ssh::SshError& error);
     Active* find(const QString& sessionId);
     bool saveRules(Active& a, const std::vector<st::forwarding::ForwardRule>& rules);
     void retire(std::unique_ptr<st::forwarding::ForwardingConnection> connection, bool graceful);
@@ -69,6 +82,8 @@ private:
     std::vector<std::unique_ptr<Active>> m_active;
     std::vector<std::unique_ptr<st::forwarding::ForwardingConnection>> m_closing;
     bool m_shuttingDown = false;
+    std::optional<std::uint64_t> m_reconnectSeed;
+    st::ssh::ReconnectSettings m_reconnectTiming;
 };
 
 }  // namespace st::ui

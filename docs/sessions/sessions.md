@@ -55,3 +55,9 @@ configuration only; live listeners/channels and runtime state are not persisted.
 configuration import. The forwarding dock manages local, remote and dynamic rules independently of workspace panes.
 See [forwarding architecture](../forwarding/architecture.md), [import behavior](../forwarding/config-import.md) and
 [migration details](../storage/migrations.md).
+
+## Phase 9: reconnect policy
+
+Schema v7 adds the per-session reconnect mode (off / ask / automatic) and attempt cap for SSH sessions. Existing sessions
+migrate to "off". The setting applies to the session's terminal panes, SFTP browsers and forwarding connection; see
+[ssh/reconnect.md](../ssh/reconnect.md).

@@ -202,6 +202,25 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     sform->addRow(tr("Jump hosts"), m_jumpHosts);
     m_forwardingAutostart = new QCheckBox(tr("Start the enabled forwarding rules when the forwarding connection opens"), ssh);
     sform->addRow(QString(), m_forwardingAutostart);
+    m_reconnectMode = new QComboBox(ssh);
+    m_reconnectMode->addItem(tr("Off"), static_cast<int>(st::ssh::ReconnectMode::Off));
+    m_reconnectMode->addItem(tr("Ask"), static_cast<int>(st::ssh::ReconnectMode::Ask));
+    m_reconnectMode->addItem(tr("Automatic"), static_cast<int>(st::ssh::ReconnectMode::Automatic));
+    m_reconnectMode->setToolTip(tr("After a lost connection (terminal, SFTP and forwarding). Never after an authentication "
+                                   "failure, a changed host key or a cancel. Saved credentials are reused; typed ones are "
+                                   "asked for again."));
+    m_reconnectAttempts = new QSpinBox(ssh);
+    m_reconnectAttempts->setRange(st::ssh::ReconnectSettings::kMinAttempts, st::ssh::ReconnectSettings::kMaxAttempts);
+    m_reconnectAttempts->setSuffix(tr(" attempts"));
+    auto* reconnectRow = new QHBoxLayout;
+    reconnectRow->addWidget(m_reconnectMode);
+    reconnectRow->addWidget(m_reconnectAttempts);
+    reconnectRow->addStretch();
+    sform->addRow(tr("Reconnect"), reconnectRow);
+    connect(m_reconnectMode, &QComboBox::currentIndexChanged, this, [this] {
+        m_reconnectAttempts->setEnabled(m_reconnectMode->currentData().toInt() == static_cast<int>(st::ssh::ReconnectMode::Automatic));
+        markDirty();
+    });
     m_connectionStack->addWidget(ssh);
 
     tabs->addTab(m_connectionStack, tr("Connection"));
@@ -289,6 +308,9 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_sftpStart->setText(q(s.ssh.sftpStartPath));
     m_jumpHosts->setText(q(st::ssh::toProxyJump(s.ssh.jumpChain)));
     m_forwardingAutostart->setChecked(s.ssh.forwardingAutostart);
+    m_reconnectMode->setCurrentIndex(std::max(0, m_reconnectMode->findData(static_cast<int>(s.ssh.reconnectMode))));
+    m_reconnectAttempts->setValue(s.ssh.reconnectMaxAttempts);
+    m_reconnectAttempts->setEnabled(s.ssh.reconnectMode == st::ssh::ReconnectMode::Automatic);
     m_originalJumpChain = s.ssh.jumpChain;
     m_auth->setCurrentIndex(std::max(0, m_auth->findData(static_cast<int>(s.ssh.auth))));
     m_keyFile->setText(q(s.ssh.privateKeyPath));
@@ -372,6 +394,8 @@ SavedSession SessionEditorDialog::collect() const {
     s.ssh.keepaliveCountMax = m_keepaliveCount->value();
     s.ssh.sftpStartPath = u8(m_sftpStart->text().trimmed());
     s.ssh.forwardingAutostart = m_forwardingAutostart->isChecked();
+    s.ssh.reconnectMode = static_cast<st::ssh::ReconnectMode>(m_reconnectMode->currentData().toInt());
+    s.ssh.reconnectMaxAttempts = m_reconnectAttempts->value();
     {
         // Edit the chain as text but keep what the text cannot express (credential references, per-hop authentication)
         // for hops that are unchanged.

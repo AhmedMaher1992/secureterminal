@@ -158,6 +158,7 @@ void ActiveTerminal::fail(const QString& message) {
 }
 
 void ActiveTerminal::requestShutdown() {
+    m_shutdownRequested = true;
     if (m_local) {
         m_local->kill();
     }
@@ -251,6 +252,9 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     using st::ssh::SshTransport;
     st::ssh::SshSessionConfig cfg = config;
     m_autoLogDone = false;
+    m_failed = false;
+    m_ended = false;
+    m_shutdownRequested = false;
     m_logHost = QString::fromStdString(cfg.host);
     cfg.columns = static_cast<std::uint16_t>(m_session->terminal().cols());
     cfg.rows = static_cast<std::uint16_t>(m_session->terminal().rows());
@@ -278,17 +282,23 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
             case SshState::Disconnected: setStatus(m_failed ? PaneStatus::Failed : PaneStatus::Disconnected); break;
         }
     });
-    connect(ssh, &SshTransport::connectionFailed, this, [this](int, const QString& m) {
+    connect(ssh, &SshTransport::connectionFailed, this, [this](int kind, const QString& m) {
         m_failed = true;
         m_lastMessage = m;
         note(tr("[Connection failed: %1]").arg(m), 31);
         setStatus(PaneStatus::Failed);
+        emit connectionEnded({st::ssh::EndCause::Failure, static_cast<st::ssh::SshErrorKind>(kind)}, m);
     });
     connect(ssh, &SshTransport::disconnected, this, [this](int exitStatus) {
         m_ended = true;
         if (!m_failed) {
             note(exitStatus >= 0 ? tr("[Session ended, exit status %1]").arg(exitStatus) : tr("[Disconnected]"), 2);
             setStatus(PaneStatus::Disconnected);
+            const st::ssh::EndCause cause = m_shutdownRequested ? st::ssh::EndCause::LocalRequest
+                                            : exitStatus >= 0   ? st::ssh::EndCause::RemoteExit
+                                                                : st::ssh::EndCause::UnexpectedEnd;
+            emit connectionEnded({cause, st::ssh::SshErrorKind::None},
+                                 cause == st::ssh::EndCause::UnexpectedEnd ? tr("the server closed the session") : QString());
         }
     });
     attach(std::move(transport));

@@ -1,5 +1,7 @@
 #include "ui/ForwardingController.h"
 
+#include <utility>
+
 #include <QDir>
 #include <QTimer>
 
@@ -8,6 +10,7 @@
 #include "sessions/SessionLauncher.h"
 #include "sessions/SessionManager.h"
 #include "ui/ForwardingView.h"
+#include "ui/ReconnectScheduler.h"
 #include "ui/SshDialogs.h"
 
 namespace st::ui {
@@ -127,6 +130,52 @@ bool ForwardingController::openForSaved(const QString& sessionId) {
     return connectActive(ref);
 }
 
+ReconnectScheduler* ForwardingController::reconnectScheduler(const QString& sessionId) const {
+    for (const auto& a : m_active) {
+        if (a->sessionId == sessionId) return a->reconnect.get();
+    }
+    return nullptr;
+}
+
+void ForwardingController::onConnectionFinished(const QString& sessionId, const st::forwarding::ForwardingConnection* connection,
+                                                const st::ssh::SshError& error) {
+    Active* a = find(sessionId);
+    if (a == nullptr || a->connection.get() != connection || m_shuttingDown || m_manager == nullptr) return;
+    auto session = m_manager->getSession(sessionId.toStdString());
+    if (!session.ok() || session.value().ssh.reconnectMode == st::ssh::ReconnectMode::Off) {
+        if (a->reconnect) {
+            a->reconnect.reset();
+            if (a->view) a->view->setReconnectScheduler(nullptr);
+        }
+        return;
+    }
+    // Remember what was listening, so a successful reconnect restores exactly that (never more).
+    a->resumeRules = a->listening;
+    st::ssh::ReconnectSettings settings = m_reconnectTiming;
+    settings.mode = session.value().ssh.reconnectMode;
+    settings.maxAttempts = session.value().ssh.reconnectMaxAttempts;
+    if (!a->reconnect) {
+        a->reconnect = std::make_unique<ReconnectScheduler>(settings, nullptr, m_reconnectSeed);
+        connect(a->reconnect.get(), &ReconnectScheduler::attemptRequested, this, [this, sessionId] {
+            if (Active* x = find(sessionId); x != nullptr && !m_shuttingDown) connectActive(*x);
+        });
+        connect(a->reconnect.get(), &ReconnectScheduler::cancelled, this, [this, sessionId] {
+            if (Active* x = find(sessionId); x != nullptr) {
+                x->resumeRules.clear();
+                if (x->connection && !x->connection->isFinished()) x->connection->abort();
+            }
+        });
+        if (a->view) a->view->setReconnectScheduler(a->reconnect.get());
+    } else if (a->reconnect->settings().mode != settings.mode || a->reconnect->maxAttempts() != settings.maxAttempts) {
+        a->reconnect->setSettings(settings);
+    }
+    const st::ssh::ConnectionEnd end = error ? st::ssh::ConnectionEnd{st::ssh::EndCause::Failure, error.kind}
+                                             : st::ssh::ConnectionEnd{st::ssh::EndCause::LocalRequest, st::ssh::SshErrorKind::None};
+    if (end.cause == st::ssh::EndCause::LocalRequest) a->resumeRules.clear();
+    a->listening.clear();  // the next connection reports its own listeners
+    a->reconnect->connectionEnded(end, q(error.message));
+}
+
 bool ForwardingController::saveRules(Active& a, const std::vector<st::forwarding::ForwardRule>& rules) {
     auto session = m_manager->getSession(a.sessionId.toStdString());
     if (!session.ok()) {
@@ -185,12 +234,17 @@ bool ForwardingController::connectActive(Active& a) {
         const bool ready = s == st::forwarding::ServiceState::Ready;
         a->view->setConnectionText(QString::fromLatin1(st::forwarding::toString(s)), ready);
         if (ready) {
-            // A listener only starts here when the user opted in for this session.
+            // A listener only starts here when the user opted in for this session, or when it was listening before an
+            // automatic reconnect.
             if (a->autostart) {
                 for (const auto& r : a->view->model()->rules()) {
                     if (r.enabled) (void)a->connection->startRule(q(r.id));
                 }
             }
+            for (const QString& rid : std::exchange(a->resumeRules, {})) {
+                (void)a->connection->startRule(rid);
+            }
+            if (a->reconnect) a->reconnect->connected();
         }
     });
     connect(raw, &st::forwarding::ForwardingConnection::notice, this, [view](const QString& text) {
@@ -198,11 +252,20 @@ bool ForwardingController::connectActive(Active& a) {
     });
     connect(raw, &st::forwarding::ForwardingConnection::ruleStatusChanged, view,
             [view](const QString& rid, const st::forwarding::ForwardStatus& st) { view->model()->setStatus(rid, st); });
-    connect(raw, &st::forwarding::ForwardingConnection::finished, this, [this, id](const st::ssh::SshError& e) {
+    connect(raw, &st::forwarding::ForwardingConnection::ruleStatusChanged, this,
+            [this, id, raw](const QString& rid, const st::forwarding::ForwardStatus& st) {
+                Active* a = find(id);
+                if (a == nullptr || a->connection.get() != raw) return;
+                using st::forwarding::ForwardState;
+                if (st.state == ForwardState::Active && !a->listening.contains(rid)) a->listening << rid;
+                if (st.state == ForwardState::Stopped || st.state == ForwardState::Disabled) a->listening.removeAll(rid);
+            });
+    connect(raw, &st::forwarding::ForwardingConnection::finished, this, [this, id, raw](const st::ssh::SshError& e) {
         Active* a = find(id);
         if (a == nullptr || !a->view) return;
         a->view->setConnectionText(e ? tr("Disconnected: %1").arg(q(e.message)) : tr("Disconnected"), false);
         if (e) emit errorOccurred(q(e.message));
+        onConnectionFinished(id, raw, e);
     });
     if (a.connection) retire(std::move(a.connection), false);
     a.connection = std::move(connection);
@@ -241,6 +304,10 @@ void ForwardingController::close(const QString& sessionId) {
 
 void ForwardingController::shutdown() {
     m_shuttingDown = true;
+    for (auto& a : m_active) {
+        if (a->view) a->view->setReconnectScheduler(nullptr);
+        a->reconnect.reset();
+    }
     for (auto& a : m_active) {
         if (a->connection) a->connection->abort();
     }

@@ -90,7 +90,9 @@ scheduler. Restoration additionally launches one pane per event-loop tick (`rest
 `reconnect(pane)`: destroy the old `ActiveTerminal` (non-blocking stop), create a fresh one in the same pane, run the normal
 launch path (saved session re-read; secret re-fetched from the credential store; a deleted session shows
 "The saved session no longer exists"). Quick Connect panes keep only the unsaved SSH config (no secrets) and prompt again
-(Phase 3 prompts). There is no automatic reconnect.
+(Phase 3 prompts). Automatic reconnect (Phase 9, per saved session) is different: it keeps the terminal and starts a new
+SSH connection in it, through the connect queue; see [ssh/reconnect.md](../ssh/reconnect.md). The pane frame shows its
+countdown bar above the terminal.
 
 ## Shutdown
 

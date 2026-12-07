@@ -14,6 +14,8 @@ namespace st::ui {
 
 class WorkspaceController;
 class TerminalView;
+class ReconnectBar;
+class ReconnectScheduler;
 
 /// Hosts one terminal view inside a split and draws the active-pane highlight.
 class PaneFrame : public QFrame {
@@ -25,6 +27,9 @@ public:
     [[nodiscard]] bool isActive() const noexcept { return m_active; }
     [[nodiscard]] TerminalView* terminalView() const noexcept { return m_view; }
     void setTerminalView(TerminalView* view);
+    /// Shows the reconnect countdown above the terminal (nullptr hides it).
+    void setReconnectScheduler(ReconnectScheduler* scheduler);
+    [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
     void setActive(bool active, bool showBorder);
 
 protected:
@@ -34,6 +39,7 @@ private:
     st::workspace::PaneId m_pane;
     st::workspace::TabId m_tab;
     QPointer<TerminalView> m_view;
+    ReconnectBar* m_reconnectBar = nullptr;
     bool m_active = false;
     bool m_border = false;
 };

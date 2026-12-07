@@ -1,4 +1,5 @@
 #include "ui/SftpBrowser.h"
+#include "ui/ReconnectScheduler.h"
 
 #include <QApplication>
 #include <QDir>
@@ -115,9 +116,13 @@ SftpBrowser::~SftpBrowser() = default;
 
 // ------------------------------------------------------------------------------------------------- UI
 
+void SftpBrowser::setReconnectScheduler(ReconnectScheduler* scheduler) { m_reconnectBar->setScheduler(scheduler); }
+
 void SftpBrowser::buildUi() {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(4, 4, 4, 4);
+    m_reconnectBar = new ReconnectBar(this);
+    root->addWidget(m_reconnectBar);
 
     auto* top = new QHBoxLayout;
     m_up = new QToolButton(this);
@@ -347,6 +352,8 @@ void SftpBrowser::navigate(const SftpPath& path) {
     if (id == 0) {
         return;
     }
+    // The newest navigation wins: a start-directory lookup still in flight must not pull the user back.
+    m_homeRequest = 0;
     m_current = path;
     m_dir->beginLoad(path, id);
     m_path->setText(q(path.str()));

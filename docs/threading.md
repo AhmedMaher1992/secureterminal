@@ -63,3 +63,9 @@ handshake, then a bridge thread owns their channels. See [forwarding/threading.m
 Search runs incrementally on the GUI event loop in bounded line batches. It reads terminal state directly through the line-source abstraction and does not create a whole-scrollback text copy. Terminal output parsing remains time-sliced in `TerminalSession`. When enabled by the user, raw output is copied into an 8 MiB bounded queue and written/rotated by a recorder worker. If that queue fills, the recorder reports failure and drains already queued data; transport reading and terminal parsing are not backpressured by log disk throughput. Broadcast input is routed synchronously by the GUI-thread-only `WorkspaceController` to each eligible `TerminalSession`; it performs no network calls or blocking I/O.
 
 Phase 8b: plain-text transcripts are produced on the GUI thread inside the parse slice (the engine calls `lineScrolledOut` synchronously from `feed()`); the formatted text is appended to the recorder once per slice, so the recorder worker remains the only thread touching the file. Shortcut bindings (`activeShortcuts()`), the bell rate limiter and automatic log starts are GUI-thread only. Measured worst event-loop gap with 50 streaming terminals: 43.9 ms (productivity/testing.md).
+
+## Phase 9
+
+Reconnect schedulers (`ui/ReconnectScheduler`) are GUI-thread objects driven by `QTimer`s; an attempt is an ordinary
+launch (terminal: through the connect queue; SFTP/forwarding: a new connection object with its own worker). Nothing waits
+on the network on the GUI thread, and a cancelled attempt is stopped with the same non-blocking close/abort as before.

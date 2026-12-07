@@ -179,7 +179,7 @@ Status after Phase 8b; items that Phase 9 addresses say so and are updated when 
 * Not implemented: GSSAPI/Kerberos, certificates (`@cert-authority`, user certificates), HTTP/SOCKS proxies in front of
   the first hop (`proxy` is a reserved field), X11 forwarding. Compression is a configuration flag passed to libssh but
   has no UI and is untested.
-* Automatic reconnect does not exist; reconnect is manual (Phase 9 part 2).
+* Automatic reconnect is per saved session and off by default ([reconnect.md](reconnect.md)); Quick Connect is manual only.
 * The environment (`env` requests) and startup command exist in the model but are not wired to the UI (Phase 9 part 4).
 * Hashed (`|1|`), wildcard and `@cert-authority` `known_hosts` lines are preserved but not matched (Phase 9 part 5 for
   hashed entries).

@@ -201,6 +201,14 @@ void applyV5(storage::Database& db) {
 // Version 6: richer terminal profiles (Phase 8b). SQLite cannot widen a CHECK constraint, so the table is rebuilt.
 // Inside the migration transaction foreign keys stay enforced, which makes DROP TABLE run an implicit DELETE that
 // sets sessions.profile_id to NULL (ON DELETE SET NULL). The assignments are saved first and put back afterwards.
+// Phase 9: reconnect policy. Existing sessions keep today's behaviour (off).
+void applyV7(storage::Database& db) {
+    db.exec(R"sql(
+ALTER TABLE ssh_settings ADD COLUMN reconnect_mode TEXT NOT NULL DEFAULT 'off' CHECK (reconnect_mode IN ('off', 'ask', 'automatic'));
+ALTER TABLE ssh_settings ADD COLUMN reconnect_max_attempts INTEGER NOT NULL DEFAULT 8 CHECK (reconnect_max_attempts BETWEEN 1 AND 100);
+)sql");
+}
+
 void applyV6(storage::Database& db) {
     db.exec(R"sql(
 CREATE TEMP TABLE v6_profile_refs AS SELECT id, profile_id FROM sessions WHERE profile_id IS NOT NULL;
@@ -253,6 +261,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {4, "port forwarding rules and jump-host chains", applyV4},
         {5, "session favorites", applyV5},
         {6, "terminal profiles: cursor, bell, terminal type, colour schemes, logging defaults", applyV6},
+        {7, "automatic reconnect policy per SSH session", applyV7},
     };
     return migrations;
 }

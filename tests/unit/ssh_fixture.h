@@ -451,6 +451,43 @@ public:
         return state == 1;
     }
 
+    /// Options for containers that are stopped/started or paused during a test (reconnect tests).
+    struct Restartable {
+        bool keepHostKeys = true;  // the restarted server presents the same host keys
+    };
+    /// Starts a published container on a fixed free 127.0.0.1 port that survives `docker stop` / `docker start`
+    /// (no --rm; stop() still removes it).
+    bool startRestartable(const KeyPair& key, Restartable options = {}) {
+        m_fixedPort = freeLoopbackPort();
+        m_autoRemove = false;
+        m_keepHostKeys = options.keepHostKeys;
+        const bool ok = start(key, true);
+        m_fixedPort = 0;
+        m_autoRemove = true;
+        m_keepHostKeys = false;
+        return ok;
+    }
+    /// `docker stop` (SIGTERM, then SIGKILL after `graceSeconds`). The container and its port mapping stay.
+    bool dockerStop(int graceSeconds = 1) const { return docker({"stop", "-t", QString::number(graceSeconds), m_name}, 60000).ok(); }
+    /// `docker start` and wait until sshd listens again (and the published port accepts).
+    bool dockerStart() const {
+        const int before = listeningCount();
+        if (!docker({"start", m_name}, 60000).ok()) return false;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 30000) {
+            if (listeningCount() > before) return tcpPortAccepts(m_port, 2000);
+            QThread::msleep(150);
+        }
+        return false;
+    }
+    bool pause() const { return docker({"pause", m_name}).ok(); }
+    bool unpause() const { return docker({"unpause", m_name}).ok(); }
+    /// Replaces the authorized key inside the running container (the next login with the old key fails).
+    bool replaceAuthorizedKey(const KeyPair& key) const {
+        return exec(QString("printf '%s\n' '%1 %2 replaced' > /home/tester/.ssh/authorized_keys").arg(key.type, key.base64)).ok();
+    }
+
     /// Starts a container that authorizes `key`. publish: bind port 22 to a free 127.0.0.1 port.
     /// network/alias: also attach to that user-defined Docker network under that name.
     bool start(const KeyPair& key, bool publish = true, const QString& network = {}, const QString& alias = {}) {
@@ -461,9 +498,14 @@ public:
             return false;
         }
         m_name = QString("securet-sshd-%1-%2").arg(QCoreApplication::applicationPid()).arg(QRandomGenerator::global()->generate(), 8, 16, QChar('0'));
-        QStringList args = {"run", "-d", "--rm", "--name", m_name, "--label", "securet-test=1",
-                            "-e", "ST_AUTHORIZED_KEY=" + key.type + " " + key.base64 + " securet-test"};
-        if (publish) {
+        QStringList args = {"run", "-d"};
+        if (m_autoRemove) args << "--rm";
+        args << "--name" << m_name << "--label" << "securet-test=1"
+             << "-e" << "ST_AUTHORIZED_KEY=" + key.type + " " + key.base64 + " securet-test";
+        if (m_keepHostKeys) args << "-e" << "ST_KEEP_HOST_KEYS=1";
+        if (publish && m_fixedPort != 0) {
+            args << "-p" << QString("127.0.0.1:%1:22").arg(m_fixedPort);  // loopback only, stable across restarts
+        } else if (publish) {
             args << "-p" << "127.0.0.1::22";  // loopback only, Docker picks a free port
         } else if (!network.isEmpty()) {
             args << "--network" << network;  // internal network only: unreachable from the host
@@ -553,9 +595,22 @@ public:
     [[nodiscard]] static QString userName() { return QStringLiteral("tester"); }
 
 private:
+    int listeningCount() const {
+        const DockerResult logs = docker({"logs", m_name}, 10000);
+        return static_cast<int>((logs.out + logs.err).count("Server listening on 0.0.0.0"));
+    }
+    static quint16 freeLoopbackPort() {
+        auto l = st::ssh::net::listenTcp("127.0.0.1", 0, 1);
+        if (auto* s = std::get_if<st::ssh::net::UniqueSocket>(&l)) return st::ssh::net::localPort(s->get());
+        return 0;
+    }
+
     QString m_name;
     quint16 m_port = 0;
     bool m_started = false;
+    quint16 m_fixedPort = 0;
+    bool m_autoRemove = true;
+    bool m_keepHostKeys = false;
 };
 
 /// A user-defined Docker network for multi-container topologies (ProxyJump chains). Removed on destruction.

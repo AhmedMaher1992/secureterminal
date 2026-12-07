@@ -14,6 +14,8 @@ using namespace st::storage;
 
 namespace {
 
+int latestVersion() { return static_cast<int>(st::sessions::sessionMigrations().size()); }
+
 std::filesystem::path pathIn(const QTemporaryDir& dir, const char* name) { return std::filesystem::path(dir.filePath(name).toStdWString()); }
 
 QByteArray hashOf(const std::filesystem::path& p) {
@@ -240,7 +242,7 @@ private slots:
         auto db = Database::open(path);
         const auto r = migrate(*db, st::sessions::sessionMigrations());
         QCOMPARE(r.fromVersion, 1);
-        QCOMPARE(r.toVersion, 6);
+        QCOMPARE(r.toVersion, latestVersion());
         QVERIFY(!r.backup.empty());
         QCOMPARE(db->queryInt("SELECT count(*) FROM pragma_table_info('ssh_settings') WHERE name='sftp_start_path'").value_or(0), std::int64_t(1));  // a backup of the v1 file was taken first
         QCOMPARE(db->queryInt("SELECT count(*) FROM application_settings WHERE key='keep'").value_or(0), std::int64_t(1));
@@ -267,13 +269,40 @@ private slots:
         auto db = Database::open(path);
         const auto r = migrate(*db, st::sessions::sessionMigrations());
         QCOMPARE(r.fromVersion, 3);
-        QCOMPARE(r.toVersion, 6);
+        QCOMPARE(r.toVersion, latestVersion());
         QVERIFY(!r.backup.empty());
         QCOMPARE(text(*db, "SELECT sftp_start_path FROM ssh_settings"), QString("/srv"));
         QCOMPARE(db->queryInt("SELECT favorite FROM sessions WHERE id='11111111-1111-1111-1111-111111111111'").value_or(-1), std::int64_t(0));
         QCOMPARE(db->queryInt("SELECT forwarding_autostart FROM ssh_settings").value_or(-1), std::int64_t(0));  // listeners are opt-in
         QCOMPARE(db->queryInt("SELECT count(*) FROM forwarding_rules").value_or(-1), std::int64_t(0));
         QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+    }
+
+    // Migration 7 (Phase 9): reconnect policy columns. Existing SSH sessions keep today's behaviour (off, 8 attempts).
+    void version7AddsReconnectPolicyWithOffAsDefault() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v6.db");
+        {
+            auto db = Database::open(path);
+            auto all = st::sessions::sessionMigrations();
+            all.resize(6);  // exactly what Phase 8b created
+            migrate(*db, all);
+            db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('44444444-4444-4444-8444-444444444444', 'srv', 'ssh', 1, 1)");
+            db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, keepalive_enabled, keepalive_interval_s, keepalive_count_max) VALUES ('44444444-4444-4444-8444-444444444444', 'h', 22, 'u', 'automatic', 'ask', 'xterm', 15, 1, 30, 3)");
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, st::sessions::sessionMigrations());
+        QCOMPARE(r.fromVersion, 6);
+        QVERIFY(r.toVersion >= 7);
+        QCOMPARE(text(*db, "SELECT reconnect_mode FROM ssh_settings"), QString("off"));
+        QCOMPARE(db->queryInt("SELECT reconnect_max_attempts FROM ssh_settings").value_or(-1), std::int64_t(8));
+        bool rejected = false;
+        try {
+            db->exec("UPDATE ssh_settings SET reconnect_mode = 'always'");
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        QVERIFY2(rejected, "the CHECK constraint must reject unknown modes");
     }
 
     // Migration 6 rebuilds terminal_profiles (a CHECK constraint cannot be widened in SQLite). With foreign keys
@@ -296,7 +325,7 @@ private slots:
         auto db = Database::open(path);
         const auto r = migrate(*db, st::sessions::sessionMigrations());
         QCOMPARE(r.fromVersion, 5);
-        QCOMPARE(r.toVersion, 6);
+        QCOMPARE(r.toVersion, latestVersion());
         QCOMPARE(text(*db, "SELECT profile_id FROM sessions WHERE id='" + sessionId + "'"), QString::fromStdString(profileId));
         QCOMPARE(text(*db, "SELECT font_family || '/' || font_point_size || '/' || scrollback_lines || '/' || copy_on_select || '/' || "
                            "color_scheme FROM terminal_profiles WHERE id='" + profileId + "'"),
@@ -322,7 +351,7 @@ private slots:
         QTemporaryDir dir;
         auto db = Database::open(pathIn(dir, "a.db"));
         const auto r = migrate(*db, st::sessions::sessionMigrations());
-        QCOMPARE(r.toVersion, 6);
+        QCOMPARE(r.toVersion, latestVersion());
         for (const char* table : {"workspace_state", "folders", "sessions", "ssh_settings", "local_settings", "session_environment", "terminal_profiles",
                                   "credentials", "application_settings", "schema_version"}) {
             QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='") + table + "'").value_or(0),

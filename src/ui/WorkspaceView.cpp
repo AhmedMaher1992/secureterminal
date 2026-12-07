@@ -13,6 +13,7 @@
 #include <unordered_set>
 
 #include "ui/ActiveTerminal.h"
+#include "ui/ReconnectScheduler.h"
 #include "ui/WorkspaceController.h"
 #include "ui/terminal/TerminalView.h"
 
@@ -26,7 +27,11 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
     layout->setSpacing(0);
+    m_reconnectBar = new ReconnectBar(this);  // hidden until a reconnect needs attention
+    layout->addWidget(m_reconnectBar);
 }
+
+void PaneFrame::setReconnectScheduler(ReconnectScheduler* scheduler) { m_reconnectBar->setScheduler(scheduler); }
 
 void PaneFrame::setTerminalView(TerminalView* view) {
     if (m_view == view) {
@@ -125,6 +130,11 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
     connect(&m_controller, &WorkspaceController::tabAdded, this, &WorkspaceView::onTabAdded);
     connect(&m_controller, &WorkspaceController::tabRemoved, this, &WorkspaceView::onTabRemoved);
     connect(&m_controller, &WorkspaceController::layoutChanged, this, &WorkspaceView::rebuild);
+    connect(&m_controller, &WorkspaceController::reconnectStateChanged, this, [this](PaneId pane) {
+        if (PaneFrame* f = frameFor(pane)) {
+            f->setReconnectScheduler(m_controller.reconnectScheduler(pane));
+        }
+    });
     connect(&m_controller, &WorkspaceController::tabAppearanceChanged, this, &WorkspaceView::updateAppearance);
     connect(&m_controller, &WorkspaceController::tabMoved, this, [this](TabId tab, int index) {
         const int from = m_tabs->indexOf(pageFor(tab));
@@ -237,6 +247,7 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setTerminalView(t->view());
         }
+        frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
         return frame;
     }
     auto* splitter = new QSplitter(node.direction == SplitDirection::Horizontal ? Qt::Vertical : Qt::Horizontal);

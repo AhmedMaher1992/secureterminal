@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "security/HostKeyStore.h"
+#include "ssh/Reconnect.h"
 #include "ssh/SshConfig.h"
 
 class QWidget;
@@ -18,11 +19,13 @@ class SessionManager;
 }
 namespace st::sftp {
 class SftpConnection;
+struct SftpError;
 }
 
 namespace st::ui {
 
 class SftpBrowser;
+class ReconnectScheduler;
 
 /// Application service for SFTP browsers, the counterpart of WorkspaceController for terminals. It creates one
 /// SftpConnection (its own SSH connection) and one SftpBrowser per "open SFTP", launches them from saved sessions through the
@@ -55,6 +58,11 @@ public:
     void close(Id id);
     /// Fresh connection for the same browser (manual reconnect).
     bool reconnect(Id id);
+    /// Automatic reconnect state of a browser opened from a saved session whose reconnect mode is not Off.
+    [[nodiscard]] ReconnectScheduler* reconnectScheduler(Id id) const;
+    void setReconnectSeed(std::optional<std::uint64_t> seed) noexcept { m_reconnectSeed = seed; }
+    /// Timing (delays, factor, jitter) of reconnects; mode and attempt cap always come from the saved session.
+    void setReconnectTiming(const st::ssh::ReconnectSettings& timing) noexcept { m_reconnectTiming = timing; }
     /// Immediate teardown of everything (application exit). Never blocks beyond joining workers that were told to stop.
     void shutdown();
 
@@ -82,6 +90,9 @@ private:
         Launch launch;
         std::unique_ptr<st::sftp::SftpConnection> connection;
         QPointer<SftpBrowser> browser;
+        std::unique_ptr<ReconnectScheduler> reconnect;
+        bool listed = false;   // the current connection has shown a directory
+        QString resumePath;    // where the last working connection was; reconnects continue there
     };
 
     Active* find(Id id);
@@ -89,6 +100,8 @@ private:
     /// Builds and opens the connection of `a` (re-reading the saved session and its secret); false when impossible.
     bool start(Active& a, QString& error);
     void retire(std::unique_ptr<st::sftp::SftpConnection> connection, bool graceful);
+    void onConnectionFinished(Id id, const st::sftp::SftpConnection* connection, const st::sftp::SftpError& error);
+    void autoReconnect(Id id);
 
     st::sessions::SessionManager* m_manager = nullptr;
     QWidget* m_dialogParent = nullptr;
@@ -98,6 +111,8 @@ private:
     std::vector<std::unique_ptr<Active>> m_active;
     std::vector<std::unique_ptr<st::sftp::SftpConnection>> m_closing;  // finishing their graceful close
     Id m_next = 0;
+    std::optional<std::uint64_t> m_reconnectSeed;
+    st::ssh::ReconnectSettings m_reconnectTiming;
     bool m_shuttingDown = false;
 };
 

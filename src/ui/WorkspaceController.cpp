@@ -13,6 +13,7 @@
 #include "sessions/SessionManager.h"
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
+#include "ui/ReconnectScheduler.h"
 #include "workspace/WorkspaceState.h"
 
 namespace st::ui {
@@ -152,6 +153,8 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     connect(term.get(), &ActiveTerminal::statusChanged, this, [this, pane](PaneStatus s) { onStatusChanged(pane, s); });
     connect(term.get(), &ActiveTerminal::titleChanged, this, [this, pane](const QString& t) { onTitleChanged(pane, t); });
     connect(term.get(), &ActiveTerminal::focused, this, [this, pane] { focusPane(pane); });
+    connect(term.get(), &ActiveTerminal::connectionEnded, this,
+            [this, pane](const st::ssh::ConnectionEnd& end, const QString& reason) { onConnectionEnded(pane, end, reason); });
     connect(term.get(), &ActiveTerminal::cleanExit, this, [this, pane] {
         QTimer::singleShot(0, this, [this, pane] {
             if (m_ws.pane(pane) != nullptr) {
@@ -163,6 +166,9 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
 }
 
 void WorkspaceController::destroyTerminal(PaneId pane) {
+    if (m_reconnect.erase(pane) > 0) {
+        emit reconnectStateChanged(pane);
+    }
     m_broadcastPanes.erase(pane);
     if (m_broadcastPanes.empty() && m_broadcastMode == BroadcastMode::SelectedPanes) setBroadcastMode(BroadcastMode::Disabled);
     const auto it = m_terminals.find(pane);
@@ -184,6 +190,11 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
     ST_INFO("workspace", "pane {} status {}", pane, toString(status));
     if (status == PaneStatus::Disconnected || status == PaneStatus::Failed) {
         ST_INFO("workspace", "session {} on pane {} ended", p->savedSessionId.empty() ? std::string("(unsaved)") : p->savedSessionId, pane);
+    }
+    if (status == PaneStatus::Running) {
+        if (const auto it = m_reconnect.find(pane); it != m_reconnect.end()) {
+            it->second->connected();
+        }
     }
     emit paneStatusChanged(pane, status);
     emit tabAppearanceChanged(p->tab);
@@ -522,6 +533,77 @@ void WorkspaceController::pumpQueue() {
         }
     }
     m_pumping = false;
+}
+
+ReconnectScheduler* WorkspaceController::reconnectScheduler(PaneId pane) const {
+    const auto it = m_reconnect.find(pane);
+    return it == m_reconnect.end() ? nullptr : it->second.get();
+}
+
+std::optional<st::ssh::ReconnectSettings> WorkspaceController::reconnectSettingsFor(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr || p->kind != PaneKind::Saved || m_manager == nullptr) {
+        return std::nullopt;  // Quick Connect and local shells never reconnect on their own
+    }
+    auto s = m_manager->getSession(p->savedSessionId);
+    if (!s.ok() || s.value().protocol != st::sessions::Protocol::Ssh) {
+        return std::nullopt;
+    }
+    st::ssh::ReconnectSettings settings = m_reconnectTiming;
+    settings.mode = s.value().ssh.reconnectMode;
+    settings.maxAttempts = s.value().ssh.reconnectMaxAttempts;
+    return settings;
+}
+
+void WorkspaceController::onConnectionEnded(PaneId pane, const st::ssh::ConnectionEnd& end, const QString& reason) {
+    if (m_shuttingDown) {
+        return;
+    }
+    auto it = m_reconnect.find(pane);
+    const auto settings = reconnectSettingsFor(pane);  // re-read: an edit of the saved session applies to the next end
+    if (!settings || settings->mode == st::ssh::ReconnectMode::Off) {
+        if (it != m_reconnect.end()) {
+            m_reconnect.erase(it);
+            emit reconnectStateChanged(pane);
+        }
+        return;
+    }
+    if (it == m_reconnect.end()) {
+        auto scheduler = std::make_unique<ReconnectScheduler>(*settings, this, m_reconnectSeed);
+        connect(scheduler.get(), &ReconnectScheduler::attemptRequested, this, [this, pane] { reconnectInPlace(pane); });
+        connect(scheduler.get(), &ReconnectScheduler::cancelled, this, [this, pane] {
+            if (ActiveTerminal* t = terminal(pane); t != nullptr && (isConnecting(t->status()) || t->status() == PaneStatus::Queued)) {
+                m_queue.erase(std::remove(m_queue.begin(), m_queue.end(), pane), m_queue.end());
+                t->requestShutdown();
+                if (t->status() == PaneStatus::Queued) {
+                    t->fail(tr("Reconnect cancelled."));
+                }
+            }
+        });
+        connect(scheduler.get(), &ReconnectScheduler::changed, this, [this, pane] { emit reconnectStateChanged(pane); });
+        it = m_reconnect.emplace(pane, std::move(scheduler)).first;
+    } else if (it->second->settings().mode != settings->mode || it->second->maxAttempts() != settings->maxAttempts) {
+        it->second->setSettings(*settings);
+    }
+    it->second->connectionEnded(end, reason);
+    if (ActiveTerminal* t = terminal(pane); t != nullptr && it->second->phase() == ReconnectScheduler::Phase::Stopped) {
+        t->note(QStringLiteral("[%1]").arg(it->second->stopReason()), 33);
+    }
+    emit reconnectStateChanged(pane);
+}
+
+void WorkspaceController::reconnectInPlace(PaneId pane) {
+    Pane* p = m_ws.pane(pane);
+    ActiveTerminal* t = terminal(pane);
+    ReconnectScheduler* s = reconnectScheduler(pane);
+    if (p == nullptr || t == nullptr || m_shuttingDown) {
+        return;
+    }
+    ST_INFO("workspace", "automatic reconnect of pane {} (attempt {})", pane, s != nullptr ? s->attempt() : 0);
+    if (s != nullptr) {
+        t->note(tr("[Reconnecting, attempt %1 of %2]").arg(s->attempt()).arg(s->maxAttempts()), 33);
+    }
+    launch(pane);  // through the connect queue; launchNow() starts SSH again in the same terminal
 }
 
 bool WorkspaceController::canReconnect(PaneId pane) const {
@@ -1022,6 +1104,7 @@ void WorkspaceController::shutdown() {
     m_restoreTimer.stop();
     m_queue.clear();
     m_restoreQueue.clear();
+    m_reconnect.clear();
     for (auto& [id, t] : m_terminals) {
         t->requestShutdown();
     }

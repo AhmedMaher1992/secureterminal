@@ -140,6 +140,10 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
         if (c.keepaliveCountMax < 1 || c.keepaliveCountMax > 100) {
             error(out, "ssh.keepaliveCount", "Keepalive count must be between 1 and 100");
         }
+        if (c.reconnectMaxAttempts < st::ssh::ReconnectSettings::kMinAttempts ||
+            c.reconnectMaxAttempts > st::ssh::ReconnectSettings::kMaxAttempts) {
+            error(out, "ssh.reconnectMaxAttempts", "Reconnect attempts must be between 1 and 100");
+        }
         if (!c.sftpStartPath.empty() && (c.sftpStartPath.front() != '/' || c.sftpStartPath.size() > 4096 || hasControl(c.sftpStartPath))) {
             error(out, "ssh.sftpStartPath", "The SFTP start directory must be an absolute path (starting with /) or empty");
         }

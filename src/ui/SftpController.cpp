@@ -8,6 +8,7 @@
 #include "sessions/SessionLauncher.h"
 #include "sessions/SessionManager.h"
 #include "sftp/SftpConnection.h"
+#include "ui/ReconnectScheduler.h"
 #include "ui/SftpBrowser.h"
 #include "ui/SshDialogs.h"
 
@@ -102,6 +103,17 @@ bool SftpController::start(Active& a, QString& error) {
     }
     new SshPromptHandler(connection->interaction(), connection.get(), m_dialogParent);  // the terminal's dialogs, unchanged
     a.browser->setStartPath(startPath);
+    const Id id = a.id;
+    const SftpConnection* raw = connection.get();
+    connect(connection.get(), &SftpConnection::finished, this,
+            [this, id, raw](const st::sftp::SftpError& e) { onConnectionFinished(id, raw, e); });
+    connect(connection.get(), &SftpConnection::stateChanged, this, [this, id, raw](st::sftp::SftpState s) {
+        Active* active = find(id);
+        if (s == st::sftp::SftpState::Ready && active != nullptr && active->connection.get() == raw) {
+            active->listed = true;
+            if (active->reconnect) active->reconnect->connected();
+        }
+    });
     a.connection = std::move(connection);
     a.browser->setConnection(a.connection.get());
     a.connection->open();
@@ -223,6 +235,81 @@ void SftpController::close(Id id) {
     delete a->browser.data();
 }
 
+ReconnectScheduler* SftpController::reconnectScheduler(Id id) const {
+    const Active* a = find(id);
+    return a != nullptr ? a->reconnect.get() : nullptr;
+}
+
+namespace {
+st::ssh::ConnectionEnd classify(const st::sftp::SftpError& e) {
+    using st::sftp::SftpErrorKind;
+    using st::ssh::EndCause;
+    using K = st::ssh::SshErrorKind;
+    if (!e) return {EndCause::LocalRequest, K::None};
+    if (e.sshKind != K::None) return {EndCause::Failure, e.sshKind};
+    switch (e.kind) {
+        case SftpErrorKind::ConnectionLost: return {EndCause::UnexpectedEnd, K::None};
+        case SftpErrorKind::Cancelled: return {EndCause::LocalRequest, K::None};
+        case SftpErrorKind::AuthenticationFailed: return {EndCause::Failure, K::AuthenticationFailed};
+        case SftpErrorKind::HostKeyRejected: return {EndCause::Failure, K::HostKeyRejected};
+        case SftpErrorKind::HostKeyChanged: return {EndCause::Failure, K::HostKeyChanged};
+        default: return {EndCause::Failure, K::Internal};
+    }
+}
+}  // namespace
+
+void SftpController::onConnectionFinished(Id id, const SftpConnection* connection, const st::sftp::SftpError& error) {
+    Active* a = find(id);
+    if (a == nullptr || a->connection.get() != connection || m_shuttingDown || !a->launch.savedSessionId || m_manager == nullptr) {
+        return;  // closed, replaced, Quick Connect, or no database: no automatic reconnect
+    }
+    if (a->listed && a->browser) {
+        a->resumePath = QString::fromStdString(a->browser->currentPath().str());
+    }
+    a->listed = false;
+    auto session = m_manager->getSession(*a->launch.savedSessionId);
+    if (!session.ok() || session.value().ssh.reconnectMode == st::ssh::ReconnectMode::Off) {
+        if (a->reconnect) {
+            a->reconnect.reset();
+            if (a->browser) a->browser->setReconnectScheduler(nullptr);
+        }
+        return;
+    }
+    st::ssh::ReconnectSettings settings = m_reconnectTiming;
+    settings.mode = session.value().ssh.reconnectMode;
+    settings.maxAttempts = session.value().ssh.reconnectMaxAttempts;
+    if (!a->reconnect) {
+        a->reconnect = std::make_unique<ReconnectScheduler>(settings, nullptr, m_reconnectSeed);
+        connect(a->reconnect.get(), &ReconnectScheduler::attemptRequested, this, [this, id] { autoReconnect(id); });
+        connect(a->reconnect.get(), &ReconnectScheduler::cancelled, this, [this, id] {
+            if (Active* x = find(id); x != nullptr && x->connection && !x->connection->isFinished()) x->connection->abort();
+        });
+        if (a->browser) a->browser->setReconnectScheduler(a->reconnect.get());
+    } else if (a->reconnect->settings().mode != settings.mode || a->reconnect->maxAttempts() != settings.maxAttempts) {
+        a->reconnect->setSettings(settings);
+    }
+    a->reconnect->connectionEnded(classify(error), QString::fromStdString(error.message));
+}
+
+void SftpController::autoReconnect(Id id) {
+    Active* a = find(id);
+    if (a == nullptr || m_shuttingDown) {
+        return;
+    }
+    // Continue where the user was, not at the session's start directory.
+    const QString resumePath = a->resumePath;
+    ST_INFO("sftp", "automatic reconnect of SFTP browser {} (attempt {})", id, a->reconnect ? a->reconnect->attempt() : 0);
+    retire(std::move(a->connection), false);
+    QString error;
+    if (!start(*a, error)) {
+        if (a->reconnect) {
+            a->reconnect->connectionEnded({st::ssh::EndCause::Failure, st::ssh::SshErrorKind::InvalidConfiguration}, error);
+        }
+        return;
+    }
+    if (a->browser && !resumePath.isEmpty()) a->browser->setStartPath(resumePath);
+}
+
 bool SftpController::reconnect(Id id) {
     Active* a = find(id);
     if (a == nullptr || m_shuttingDown) {
@@ -240,6 +327,10 @@ bool SftpController::reconnect(Id id) {
 
 void SftpController::shutdown() {
     m_shuttingDown = true;
+    for (auto& a : m_active) {
+        if (a->browser) a->browser->setReconnectScheduler(nullptr);
+        a->reconnect.reset();
+    }
     for (auto& a : m_active) {
         if (a->browser) {
             a->browser->setConnection(nullptr);

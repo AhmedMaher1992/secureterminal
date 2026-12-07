@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "sftp/SftpPath.h"
+#include "ssh/SshTypes.h"
 
 namespace st::sftp {
 
@@ -82,6 +83,8 @@ struct SftpError {
     SftpErrorKind kind = SftpErrorKind::None;
     std::string message;
     std::string detail;
+    /// The SSH failure behind a connection error (None for SFTP-level errors); used by the reconnect policy.
+    st::ssh::SshErrorKind sshKind = st::ssh::SshErrorKind::None;
     [[nodiscard]] explicit operator bool() const noexcept { return kind != SftpErrorKind::None; }
 };
 

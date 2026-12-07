@@ -3,7 +3,7 @@
 #  * one unprivileged user `tester`, public-key authentication only (no passwords, no keyboard-interactive)
 #  * the authorized key is passed at run time in ST_AUTHORIZED_KEY, so the image holds no key material and
 #    every test run uses a freshly generated key
-#  * host keys are regenerated on every container start
+#  * host keys are regenerated on every container start (ST_KEEP_HOST_KEYS=1 keeps them across a restart)
 #  * TCP forwarding allowed (local, remote, dynamic), internal-sftp, real bash/vim/less/nano/tmux/htop
 #
 # The test fixture runs it bound to 127.0.0.1 only. Never publish this container on another interface.

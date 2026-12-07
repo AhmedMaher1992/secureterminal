@@ -51,6 +51,8 @@ public:
     QComboBox* protocolCombo() const noexcept { return m_protocol; }
     QLineEdit* hostEdit() const noexcept { return m_host; }
     QSpinBox* portSpin() const noexcept { return m_port; }
+    QComboBox* reconnectModeCombo() const noexcept { return m_reconnectMode; }
+    QSpinBox* reconnectAttemptsSpin() const noexcept { return m_reconnectAttempts; }
     QLineEdit* userEdit() const noexcept { return m_user; }
     QComboBox* authCombo() const noexcept { return m_auth; }
     QLineEdit* keyFileEdit() const noexcept { return m_keyFile; }
@@ -107,6 +109,8 @@ private:
     QLineEdit* m_sftpStart = nullptr;
     QLineEdit* m_jumpHosts = nullptr;
     QCheckBox* m_forwardingAutostart = nullptr;
+    QComboBox* m_reconnectMode = nullptr;
+    QSpinBox* m_reconnectAttempts = nullptr;
     std::vector<st::ssh::JumpHop> m_originalJumpChain;
     mutable QString m_jumpError;
     // local shell

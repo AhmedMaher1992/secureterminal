@@ -8,6 +8,7 @@
 #include "security/SecureString.h"
 #include "shell/LocalShellConfig.h"
 #include "sessions/Model.h"
+#include "ssh/Reconnect.h"
 #include "ssh/SshConfig.h"
 #include "ui/terminal/TerminalPalette.h"
 #include "ui/terminal/TerminalView.h"
@@ -59,6 +60,8 @@ public:
     [[nodiscard]] const QString& lastMessage() const noexcept { return m_lastMessage; }
 
     void startLocal(const st::shell::LocalShellConfig& config);
+    /// Starts an SSH connection. Calling it again after the previous connection ended replaces the transport and keeps
+    /// the terminal (screen and scrollback): this is how an automatic reconnect continues in the same pane.
     void startSsh(const st::ssh::SshSessionConfig& config, std::shared_ptr<st::security::HostKeyStore> hostKeys,
                   st::security::SecureString password, st::security::SecureString passphrase, QWidget* dialogParent,
                   std::vector<std::pair<st::security::SecureString, st::security::SecureString>> hopSecrets = {});
@@ -87,6 +90,8 @@ signals:
     void cleanExit();                          // a local shell exited with code 0
     void loggingStarted(const QString& path);  // the profile's automatic logging started
     void loggingFailed(const QString& message);
+    /// An SSH connection ended (failed, ended remotely, or was closed here). Never emitted for local shells.
+    void connectionEnded(const st::ssh::ConnectionEnd& end, const QString& reason);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -109,6 +114,7 @@ private:
     QString m_lastMessage;
     bool m_ended = false;
     bool m_failed = false;
+    bool m_shutdownRequested = false;  // requestShutdown() was called for the current connection
     st::sessions::TerminalProfile m_profile;
     QString m_logSessionName;
     QString m_logHost;

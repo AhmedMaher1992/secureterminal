@@ -74,6 +74,7 @@ SftpError mapSshError(const st::ssh::SshError& e) {
     SftpError out;
     out.message = e.message;
     out.detail = e.detail.empty() ? std::string(st::ssh::toString(e.kind)) : e.detail;
+    out.sshKind = e.kind;
     switch (e.kind) {
         case K::HostKeyRejected: out.kind = SftpErrorKind::HostKeyRejected; break;
         case K::HostKeyChanged:

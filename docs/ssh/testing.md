@@ -10,6 +10,8 @@
 | `test_ssh_integration` | Python + `asyncssh`, `ssh-keygen` | Full client against a scriptable server: every state, host-key policies, passwords, keyboard-interactive, ed25519/RSA/ECDSA keys, encrypted keys, errors, PTY size and `TERM`, Unicode, resize coalescing, Ctrl+C, exit status, network loss, disconnect, reconnect, destruction races, flow control, recorder, log scan for secrets |
 | `test_ssh_realworld` | Docker (preferred) or Git for Windows `sshd.exe`; `ssh-keygen` | A genuine OpenSSH server with a real login shell and real programs: vim, less, nano, tmux (split, detach, attach, resize), htop, `yes`, `seq`, Ctrl+C, exit status, host-key fingerprint. **Skips** only when neither server exists |
 | `test_ssh_docker` | Docker | Linux OpenSSH: SFTP upload/download/rename/chmod round trips (checked with `sha256sum`/`stat` inside the container), local/remote/dynamic forwarding to services inside the container, a two-container ProxyJump chain to a target with no published port, and a two-hop chain (three containers: the final target sits on a second internal network that only the middle hop can reach) carrying a terminal and a 200 KB forwarded echo |
+| `test_reconnect` | nothing | Reconnect policy: retry classification, backoff growth/cap/jitter, scheduler phases, countdown bar |
+| `test_reconnect_docker` | Docker | Automatic reconnect against Linux OpenSSH: stop/start, dropped connection, `exit`, pause, new host keys, replaced authorized key, Cancel, Ask, stored vs typed passphrase, 10-pane storm through the connect queue, SFTP browser, forwarding listener ([reconnect.md](reconnect.md)) |
 | `test_public_sftp` | opt-in; credentials in environment | Read-only SSH/SFTP smoke against a selected public endpoint; optionally opens a terminal channel |
 
 Tests that need an external program skip with a message when it is missing, so the suite never depends on a particular
@@ -137,3 +139,12 @@ No Windows service or firewall rule is required. The 2025-10-22 `10.0.0.0p2-Prev
 SHA-256 `23F50F3458C4C5D0B12217C6A5DDFDE0137210A30FA870E98B29827F7B43ABA5`; generated host/client private keys and
 the temporary server configuration were removed after testing. This Windows server was exercised with the same app
 smoke target for public-key SSH, PTY channel, and SFTP listing.
+
+### Reconnect results (2026-12-07, Debug, same Docker setup)
+
+`test_reconnect_docker` 12/12 cases plus init/cleanup. Recorded: a stopped container is noticed 352-357 ms after
+`docker stop -t 1`; after `docker start` the pane is back in the same terminal within 8.0-8.4 s of the stop, using 3
+attempts (500 ms initial delay in the test, 2 s cap). Ten panes lost at once all reconnect within 251-352 ms after the
+server listens again, with at most 4 connection attempts in flight (the connect-queue limit) and 6 queued. Finding: the
+SFTP browser case exposed a race in the browser itself (a start-directory reply arriving after the user navigated pulled
+the view back to the home directory); `navigate()` now discards a pending start-directory lookup.

@@ -14,6 +14,7 @@
 
 #include "sessions/Model.h"
 #include "shell/ShellDiscovery.h"
+#include "ssh/Reconnect.h"
 #include "ssh/SshConfig.h"
 #include "workspace/WorkspaceModel.h"
 
@@ -29,6 +30,7 @@ class SessionManager;
 namespace st::ui {
 
 class ActiveTerminal;
+class ReconnectScheduler;
 
 /// Where a launch puts its terminal.
 enum class Placement {
@@ -116,6 +118,13 @@ public:
     /// Manual reconnect: a fresh runtime session in the same pane (the saved session is re-read and its secret reloaded).
     bool reconnect(st::workspace::PaneId pane);
     [[nodiscard]] bool canReconnect(st::workspace::PaneId pane) const;
+    /// Automatic reconnect state of a pane (saved SSH sessions whose reconnect mode is not Off), else nullptr.
+    /// Attempts continue in the same terminal, so the screen and scrollback survive; they go through the connect queue.
+    [[nodiscard]] ReconnectScheduler* reconnectScheduler(st::workspace::PaneId pane) const;
+    /// Seed for the jitter of schedulers created from now on (tests); random by default.
+    void setReconnectSeed(std::optional<std::uint64_t> seed) noexcept { m_reconnectSeed = seed; }
+    /// Timing (delays, factor, jitter) of reconnects; mode and attempt cap always come from the saved session.
+    void setReconnectTiming(const st::ssh::ReconnectSettings& timing) noexcept { m_reconnectTiming = timing; }
     void setBroadcastMode(BroadcastMode mode);
     void setBroadcastPanes(std::vector<st::workspace::PaneId> panes);
     [[nodiscard]] BroadcastMode broadcastMode() const noexcept { return m_broadcastMode; }
@@ -161,6 +170,7 @@ signals:
     void errorOccurred(const QString& text);
     void broadcastModeChanged(st::ui::BroadcastMode mode);
     void broadcastInputSuppressed(const QString& reason);
+    void reconnectStateChanged(st::workspace::PaneId pane);  // a scheduler appeared, vanished or changed phase
 
 private:
     struct Origin {
@@ -179,6 +189,9 @@ private:
     [[nodiscard]] int connectingCount() const;
     void onStatusChanged(st::workspace::PaneId pane, st::workspace::PaneStatus status);
     void onTitleChanged(st::workspace::PaneId pane, const QString& title);
+    void onConnectionEnded(st::workspace::PaneId pane, const st::ssh::ConnectionEnd& end, const QString& reason);
+    void reconnectInPlace(st::workspace::PaneId pane);
+    [[nodiscard]] std::optional<st::ssh::ReconnectSettings> reconnectSettingsFor(st::workspace::PaneId pane) const;
     void afterTabClosed(st::workspace::TabId tab, bool remember);
     void rememberClosedTab(st::workspace::TabId tab);
     void instantiate(const st::workspace::Workspace::Imported& imported, bool launchPanes);
@@ -192,6 +205,9 @@ private:
     std::deque<st::workspace::PaneId> m_queue;          // SSH launches waiting for a slot
     std::deque<st::workspace::PaneId> m_restoreQueue;   // panes waiting to be started after a restore
     std::deque<st::workspace::TabSnapshot> m_closedTabs;
+    std::unordered_map<st::workspace::PaneId, std::unique_ptr<ReconnectScheduler>> m_reconnect;
+    std::optional<std::uint64_t> m_reconnectSeed;
+    st::ssh::ReconnectSettings m_reconnectTiming;
 
     st::sessions::SessionManager* m_manager = nullptr;
     std::vector<st::shell::ShellInfo> m_shells;
