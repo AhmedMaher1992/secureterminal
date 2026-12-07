@@ -19,7 +19,7 @@ Comparison with the local ConPTY transport (Phase 2, [../windows/conpty.md](../w
 out at about 1 MB/s because conhost re-renders everything it forwards. The SSH path has no such stage and moved
 bulk data at roughly 25x that rate while staying responsive, so the transport, flow control and engine are not the
 limit; the engine's own parse throughput was measured in Phase 1 (about 100-130 MB/s). No application-side bottleneck was
-found. Memory stays flat: staging is capped at 1 MB, the parse queue at 4 MB, input at 16 MB.
+found. Memory stays flat: staging is capped at 1 MB, the parse queue at 4 MB (since Phase 9: about 250 ms of measured parsing, at most 4 MB), input at 16 MB.
 
 Not measured: a real LAN or WAN server, many simultaneous sessions, and CPU percentages (the Windows process-time
 counters under-report on this machine, see Phase 1).

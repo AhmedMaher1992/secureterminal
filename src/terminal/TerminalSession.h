@@ -44,6 +44,12 @@ public:
     // Parses immediately, bypassing the queue (tests, harness, benchmarks).
     void feedNow(const QByteArray& data);
     [[nodiscard]] qint64 pendingBytes() const noexcept { return m_pendingBytes; }
+    /// Flow control: the transport is paused when the parse backlog reaches highWater() and resumed at a quarter of
+    /// it. The mark is the backlog this machine parses in about 250 ms (measured), between 64 KB and 4 MB.
+    [[nodiscard]] qint64 highWater() const noexcept;
+    /// Measured parse rate in bytes per second (smoothed); 0 until something was parsed.
+    [[nodiscard]] double parseRate() const noexcept { return m_parseRate; }
+    [[nodiscard]] qsizetype parseStep() const noexcept { return m_step; }
     void setSliceBudget(std::chrono::microseconds budget) noexcept { m_budget = budget; }
 
     // --- User input -> application ---
@@ -100,6 +106,7 @@ private slots:
 private:
     void parse(const char* data, qsizetype size);
     void updateFlowControl();
+    void adaptStep(qsizetype bytes, double seconds);
     void transcribe(std::span<const st::term::Cell> cells, bool wrapped);
     void flushTranscript();
 
@@ -113,6 +120,8 @@ private:
     qsizetype m_frontOffset = 0;
     bool m_scheduled = false;
     std::chrono::microseconds m_budget{8000};
+    qsizetype m_step = 4 * 1024;  // adaptive parse step, see adaptStep()
+    double m_parseRate = 0.0;     // bytes per second, smoothed
     RecordingOptions::Format m_recordFormat = RecordingOptions::Format::Raw;
     bool m_transcriptTimestamps = false;
     bool m_transcriptMidLine = false;  // the last transcribed row was soft-wrapped: the next one continues it

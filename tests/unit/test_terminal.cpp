@@ -247,6 +247,50 @@ private slots:
         QCOMPARE(h.term().cursor().col, 1);
     }
 
+    // The screen is a ring: whole-screen scrolls move its base. Everything that addresses rows (scroll regions,
+    // reverse index, insert/delete lines, resize, history) must see logical rows after the base moved.
+    void ringBaseIsInvisibleToEveryRowOperation() {
+        TerminalHarness h(10, 4, 100);
+        h.feedScript(R"(1\r\n2\r\n3\r\n4\r\n5\r\n6)");  // two whole-screen scrolls
+        COMPARE_TEXT(h.rowText(0), "3");
+        COMPARE_TEXT(h.rowText(3), "6");
+        QCOMPARE(h.term().scrollbackSize(), std::size_t{2});
+        h.feedScript(R"(\e[2;3r\e[3;1H\n)");  // scroll region 2-3, line feed on its bottom row
+        COMPARE_TEXT(h.rowText(0), "3");
+        COMPARE_TEXT(h.rowText(1), "5");
+        COMPARE_TEXT(h.rowText(2), "");
+        COMPARE_TEXT(h.rowText(3), "6");
+        QCOMPARE(h.term().scrollbackSize(), std::size_t{2});  // partial regions never feed history
+        h.feedScript(R"(\e[r\e[1;1H\eM)");  // reset region, reverse index at the top: whole-screen scroll down
+        COMPARE_TEXT(h.rowText(0), "");
+        COMPARE_TEXT(h.rowText(1), "3");
+        COMPARE_TEXT(h.rowText(3), "");
+        h.feedScript(R"(\e[4;1H\n\n\e[2S)");  // two line feeds and CSI 2 S at the bottom
+        COMPARE_TEXT(h.rowText(0), "");
+        COMPARE_TEXT(h.rowText(1), "");
+        h.feedScript(R"(\e[1;1HA\e[2;1HB\e[3;1HC\e[4;1HD\e[2;1H\e[L)");  // insert a line inside the ring
+        COMPARE_TEXT(h.rowText(0), "A");
+        COMPARE_TEXT(h.rowText(1), "");
+        COMPARE_TEXT(h.rowText(2), "B");
+        COMPARE_TEXT(h.rowText(3), "C");
+        h.term().resize(12, 4);  // a resize after the base moved keeps the logical order
+        COMPARE_TEXT(h.rowText(0), "A");
+        COMPARE_TEXT(h.rowText(2), "B");
+    }
+
+    void floodOfLineFeedsKeepsTheLastLinesInOrder() {
+        TerminalHarness h(8, 5, 1000);
+        std::string data;
+        for (int i = 0; i < 2000; ++i) {
+            data += std::to_string(i) + "\r\n";
+        }
+        h.feed(data);
+        COMPARE_TEXT(h.rowText(0), "1996");
+        COMPARE_TEXT(h.rowText(3), "1999");
+        COMPARE_TEXT(h.rowText(4), "");
+        QCOMPARE(h.term().scrollbackSize(), std::size_t{1000});
+    }
+
     void scrollRegionConfinesScrolling() {
         auto h = make(5, 5);
         h.feedScript(R"(a\r\nb\r\nc\r\nd\r\ne)");

@@ -9,7 +9,7 @@ the standard library. Single-threaded and deterministic: all calls come from one
 |---|---|---|
 | `Parser` | Parser.h/.cpp | VT500 state machine (Ground, Escape, EscapeIntermediate, CsiEntry/Param/Intermediate/Ignore, OscString, DcsString, SosPmApcString) plus a streaming UTF-8 decoder. Emits events to a `ParserSink`. |
 | `Terminal` | Terminal*.cpp | The `ParserSink`: modes, cursor, pen, charsets, tab stops, scroll regions, alternate screen, device replies, resize/reflow. Also implements `LineSource`. |
-| `Screen` | Screen.h/.cpp | Grid of `Row`s (each a `std::vector<Cell>`, a soft-wrap flag and a dirty flag) with the scroll region. |
+| `Screen` | Screen.h/.cpp | Grid of `Row`s (each a `std::vector<Cell>`, a soft-wrap flag and a dirty flag) with the scroll region. The grid is a ring (Phase 9): a whole-screen scroll moves the base index instead of rotating rows; partial scroll regions normalise the ring and rotate. |
 | `Scrollback` | Scrollback.h/.cpp | Packed history in a chunked arena. |
 | `Cell` | Cell.h | 16-byte cell. |
 | `Selection` | Selection.h/.cpp | Character/word/line/rectangular selection over stable line ids, and text extraction. |

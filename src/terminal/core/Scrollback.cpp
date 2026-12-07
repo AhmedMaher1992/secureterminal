@@ -17,12 +17,6 @@ constexpr std::uint8_t kFlagWrapped = 1;
 constexpr std::size_t kMaxCells = 0xFFFF;
 
 template <typename T>
-void put(std::vector<std::uint8_t>& buf, T value) {
-    const auto* p = reinterpret_cast<const std::uint8_t*>(&value);
-    buf.insert(buf.end(), p, p + sizeof(T));
-}
-
-template <typename T>
 T get(const std::uint8_t* p) noexcept {
     T value;
     std::memcpy(&value, p, sizeof(T));
@@ -96,64 +90,79 @@ void Scrollback::evictFront() {
     }
 }
 
+// Hot path (every line that scrolls off the screen): the record is encoded with raw pointer writes into reusable
+// buffers and copied once into the chunk, so no allocation or checked container operation happens per cell.
 void Scrollback::push(std::span<const Cell> cells, bool wrapped) {
     if (m_maxLines == 0) {
         return;
     }
+    const Cell* const data = cells.data();
     std::size_t n = std::min(cells.size(), kMaxCells);
-    while (n > 0 && cells[n - 1].isVisuallyBlank()) {
+    while (n > 0 && data[n - 1].isVisuallyBlank()) {
         --n;
     }
 
-    m_text.clear();
-    m_runs.clear();
-    m_text.reserve(n + 16);
+    if (m_runs.size() < (n + 1) * kRunBytes) {
+        m_runs.resize((n + 1) * kRunBytes);
+    }
+    if (m_text.size() < n + 16) {
+        m_text.resize(n + 16);
+    }
+    std::size_t textLen = 0;
+    std::size_t runLen = 0;
     std::uint16_t runCount = 0;
     Style previous{};
-    std::string utf8;
     for (std::size_t col = 0; col < n; ++col) {
-        const Cell& cell = cells[col];
+        const Cell& cell = data[col];
         if (cell.isContinuation()) {
             continue;
         }
         const Style style = cell.style();
         if (!(style == previous)) {
-            put<std::uint16_t>(m_runs, static_cast<std::uint16_t>(col));
-            put<std::uint16_t>(m_runs, style.attrs);
-            put<std::uint32_t>(m_runs, style.fg);
-            put<std::uint32_t>(m_runs, style.bg);
+            std::uint8_t* run = m_runs.data() + runLen;
+            const auto start = static_cast<std::uint16_t>(col);
+            std::memcpy(run, &start, 2);
+            std::memcpy(run + 2, &style.attrs, 2);
+            std::memcpy(run + 4, &style.fg, 4);
+            std::memcpy(run + 8, &style.bg, 4);
+            runLen += kRunBytes;
             ++runCount;
             previous = style;
         }
         if (cell.cp < 0x80) {  // fast path: ASCII (and empty cells, stored as a space)
-            m_text.push_back(cell.cp == 0 ? std::uint8_t{' '} : static_cast<std::uint8_t>(cell.cp));
+            if (textLen >= m_text.size()) {
+                m_text.resize(m_text.size() * 2);
+            }
+            m_text.data()[textLen++] = cell.cp == 0 ? std::uint8_t{' '} : static_cast<std::uint8_t>(cell.cp);
             continue;
         }
-        utf8.clear();
-        appendCellText(utf8, cell, m_clusters);
-        m_text.insert(m_text.end(), utf8.begin(), utf8.end());
+        m_utf8.clear();
+        appendCellText(m_utf8, cell, m_clusters);
+        if (textLen + m_utf8.size() > m_text.size()) {
+            m_text.resize(std::max(m_text.size() * 2, textLen + m_utf8.size()));
+        }
+        std::memcpy(m_text.data() + textLen, m_utf8.data(), m_utf8.size());
+        textLen += m_utf8.size();
     }
 
-    m_scratch.clear();
-    put<std::uint16_t>(m_scratch, static_cast<std::uint16_t>(n));
-    put<std::uint16_t>(m_scratch, static_cast<std::uint16_t>(m_text.size()));
-    put<std::uint16_t>(m_scratch, runCount);
-    put<std::uint8_t>(m_scratch, wrapped ? kFlagWrapped : std::uint8_t{0});
-    put<std::uint8_t>(m_scratch, std::uint8_t{0});
-    m_scratch.insert(m_scratch.end(), m_text.begin(), m_text.end());
-    m_scratch.insert(m_scratch.end(), m_runs.begin(), m_runs.end());
-
-    if (m_scratch.size() > kChunkBytes || m_text.size() > 0xFFFF) {
+    const std::size_t recordBytes = kHeaderBytes + textLen + runLen;
+    if (recordBytes > kChunkBytes || textLen > 0xFFFF) {
         return;  // pathological line; cannot be represented
     }
-    if (m_chunks.empty() || m_chunks.back().used + m_scratch.size() > kChunkBytes) {
+    if (m_chunks.empty() || m_chunks.back().used + recordBytes > kChunkBytes) {
         m_chunks.push_back(newChunk());
     }
     Chunk& chunk = m_chunks.back();
     const auto seq = static_cast<std::uint32_t>(m_firstChunkSeq + m_chunks.size() - 1);
-    std::memcpy(chunk.data.get() + chunk.used, m_scratch.data(), m_scratch.size());
+    std::uint8_t* out = chunk.data.get() + chunk.used;
+    const std::uint16_t header[3] = {static_cast<std::uint16_t>(n), static_cast<std::uint16_t>(textLen), runCount};
+    std::memcpy(out, header, sizeof header);
+    out[6] = wrapped ? kFlagWrapped : std::uint8_t{0};
+    out[7] = 0;
+    std::memcpy(out + kHeaderBytes, m_text.data(), textLen);
+    std::memcpy(out + kHeaderBytes + textLen, m_runs.data(), runLen);
     m_lines.push_back(LineRef{seq, chunk.used});
-    chunk.used += static_cast<std::uint32_t>(m_scratch.size());
+    chunk.used += static_cast<std::uint32_t>(recordBytes);
     ++chunk.live;
 
     if (m_lines.size() > m_maxLines) {

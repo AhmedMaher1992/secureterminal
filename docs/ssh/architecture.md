@@ -74,8 +74,10 @@ once, last. A session object is single use. `SshTransport::open()` after `Closed
 
 Same scheme as the local shell: the worker reads at most 16 x 64 KB per loop pass; output is appended to a staging
 buffer under a mutex and one queued `drain()` is posted per burst. At 1 MB staged the worker stops reading the channel,
-so the remote side is throttled by the SSH window. `TerminalSession` pauses the transport at a 4 MB parse backlog through
-`setOutputPaused()`. While paused the worker does not poll the socket (a readable socket would otherwise turn the wait
+so the remote side is throttled by the SSH window. `TerminalSession` pauses the transport through `setOutputPaused()`
+when its parse backlog reaches about 250 ms of measured parsing (between 64 KB and 4 MB; Phase 9) and resumes it at a
+quarter of that. What is still in flight after a pause is bounded by bytes, not time: the 1 MB staging buffer and
+libssh's fixed 2 MB channel window (`WINDOW_DEFAULT`, not configurable in 0.11). While paused the worker does not poll the socket (a readable socket would otherwise turn the wait
 into a busy loop). Tested with a 40 MB transfer to a paused terminal (received < 12 MB until resumed) and 300k lines.
 
 ## Terminal channel
@@ -98,7 +100,8 @@ keyboard-interactive, password; Quick Connect can pick one method or a key file.
 | Keyboard-interactive | Prompts, echo flags and instruction come from the server and go to the UI; any number of prompts and rounds (max 12); answers are `SecureString` |
 | Agent | Through libssh: AF_UNIX agent socket (`SSH_AUTH_SOCK` or `agentSocketPath`). Skipped when no socket is configured. **Limitation:** the Windows OpenSSH agent uses a named pipe, which libssh 0.11.1 cannot open; Pageant is not supported. Tested only for the "no agent" path |
 
-`~/.ssh/config` is never read implicitly (`SSH_OPTIONS_PROCESS_CONFIG` is off); OpenSSH config import is a later phase.
+`~/.ssh/config` is never read implicitly (`SSH_OPTIONS_PROCESS_CONFIG` is off); it can be imported explicitly (Phase 7,
+[forwarding/config-import.md](../forwarding/config-import.md)).
 A denied method falls through to the next; a transport failure or cancellation stops immediately. Partial success is
 continued with the remaining methods.
 
@@ -158,7 +161,7 @@ validated**: the TCP keepalive count option needs 1703+ and is ignored when unsu
 |---|---|
 | Credentials in memory | Passwords/passphrases live in `SecureString` (wiped on destruction, move and clear; moves copy-then-wipe because a moved `std::string` keeps SSO bytes). Residual copies exist inside libssh/mbedTLS and in Qt's `QInputDialog` text; the dialog value is cleared. `QString`/`std::string` temporaries in the Quick Connect form never hold secrets. Key file contents are wiped after import |
 | Logs / errors | Redacting async logger from Phase 0; SSH code logs only states, fingerprints (public) and method names. Integration test scans the trace-level log for the password, passphrase and `PRIVATE KEY` |
-| Storage | No credential is persisted: not in SQLite, not in files; `known_hosts` holds public keys only. The `CredentialStore` (Windows Credential Manager) integration is a later phase |
+| Storage | No credential is persisted in SQLite or files; `known_hosts` holds public keys only. Saved secrets live in the Windows Credential Manager behind `CredentialStore` (Phase 4) |
 | Host keys | Verified before authentication; unknown needs confirmation; changed rejected by default; revoked rejected; fingerprints verified against ssh-keygen; a failed save is reported, never silently ignored |
 | Authentication | Methods only if offered; no downgrade to a method the user did not configure; limited retries; cancellation stops everything; no "none" success is hidden (an accepting server is logged) |
 | Networking | Non-inheritable sockets (`WSA_FLAG_NO_HANDLE_INHERIT`); every name is validated before use; DNS and connect are cancellable and time limited; IPv6 literals and zone ids are validated; the libssh-owned descriptor is closed exactly once (ownership handed over at `ssh_connect`) |
@@ -169,9 +172,17 @@ validated**: the TCP keepalive count option needs 1703+ and is ignored when unsu
 
 ## Limitations
 
-* Windows OpenSSH agent (named pipe) and Pageant are not supported by libssh 0.11.1.
-* No SSH-level keepalive replies (libssh API), see above.
-* GSSAPI, compression, proxy/jump host, port forwarding, SFTP, `~/.ssh/config`, automatic reconnect: later phases.
-* The environment (`env` requests) and startup command exist in the model but are not wired to the UI.
-* No Linux/WSL/Docker server was available (see [testing.md](testing.md)); full-screen programs could not be run over
-  a real OpenSSH PTY in this environment.
+Status after Phase 8b; items that Phase 9 addresses say so and are updated when that part lands.
+
+* Windows OpenSSH agent (named pipe) and Pageant are not reachable through libssh 0.11.1 (Phase 9 part 3).
+* No SSH-level keepalive request/reply (libssh has no API for it): a dead peer is found by TCP keepalive and I/O errors.
+* Not implemented: GSSAPI/Kerberos, certificates (`@cert-authority`, user certificates), HTTP/SOCKS proxies in front of
+  the first hop (`proxy` is a reserved field), X11 forwarding. Compression is a configuration flag passed to libssh but
+  has no UI and is untested.
+* Automatic reconnect does not exist; reconnect is manual (Phase 9 part 2).
+* The environment (`env` requests) and startup command exist in the model but are not wired to the UI (Phase 9 part 4).
+* Hashed (`|1|`), wildcard and `@cert-authority` `known_hosts` lines are preserved but not matched (Phase 9 part 5 for
+  hashed entries).
+* Validated against Linux OpenSSH 9.7 on Alpine 3.20 in Docker, the asyncssh test double, Rebex and Wing FTP public
+  endpoints and a portable Win32-OpenSSH; no other server implementations (Dropbear, network equipment) were tested.
+* Windows 10 is not validated (only Windows 11 builds 22631 and 26300).

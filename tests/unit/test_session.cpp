@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <QSignalSpy>
 #include <QtTest>
 
@@ -69,6 +70,36 @@ private slots:
         QVERIFY2(pendingAfterFirstSlice > 0, "everything was parsed in a single blocking call");
         QVERIFY2(updated.count() > 10, qPrintable(QString::number(updated.count())));
         QCOMPARE(s.terminal().scrollbackSize(), std::size_t{1000});
+    }
+
+    // Risk 8: on a slow parser (unoptimised build) a fixed 64 KB step overran the 8 ms slice by far and a fixed 4 MB
+    // high-water mark held tens of seconds of parsing. The step and the mark now follow the measured parse rate.
+    void parseStepAndHighWaterFollowTheMeasuredRate() {
+        TerminalSession s({80, 24, 1000});
+        QCOMPARE(s.parseRate(), 0.0);
+        QByteArray flood;
+        while (flood.size() < 4 * 1024 * 1024) {
+            flood += "y\r\n";
+        }
+        s.enqueue(flood);
+        QElapsedTimer timer;
+        timer.start();
+        qint64 worstSlice = 0;
+        while (s.pendingBytes() > 0 && timer.elapsed() < 120000) {
+            QElapsedTimer slice;
+            slice.start();
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            worstSlice = std::max(worstSlice, slice.elapsed());
+        }
+        QCOMPARE(s.pendingBytes(), qint64{0});
+        QVERIFY(s.parseRate() > 0.0);
+        const auto expectedHigh = std::clamp<qint64>(static_cast<qint64>(s.parseRate() * 0.25), 64 * 1024, 4 * 1024 * 1024);
+        QCOMPARE(s.highWater(), expectedHigh);
+        QVERIFY(s.parseStep() >= 256 && s.parseStep() <= 64 * 1024);
+        qInfo() << "parse rate" << s.parseRate() / 1024 << "KB/s, step" << s.parseStep() << "B, high water"
+                << s.highWater() / 1024 << "KB, worst slice" << worstSlice << "ms";
+        // One slice is the 8 ms budget plus at most one step of about 2 ms; allow scheduling noise.
+        QVERIFY2(worstSlice < 60, qPrintable(QString::number(worstSlice)));
     }
 
     void utf8SplitAcrossEnqueuedChunksIsReassembled() {

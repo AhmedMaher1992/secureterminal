@@ -99,3 +99,34 @@ end). `test_session` verifies that large input is parsed in many slices rather t
   `test_scrollback::noMemoryGrowthAcrossRepeatedFillAndDestroy` (private memory must not grow across
   repeated fill/destroy cycles) and by the flat working set in scenario C.
 * UBSan is not available with MSVC. `ST_ENABLE_UBSAN` works with GCC/Clang.
+
+## Phase 9: line-feed cost and adaptive parsing (2026-12-07)
+
+The ring-buffer screen and the allocation-free history push changed the cost of a line feed. Same machine, Release
+`bench_terminal`, baseline (commit f548ef3) and Phase 9 run back to back:
+
+| Scenario | Baseline | Phase 9 |
+|---|---|---|
+| A. `echo hello` round trip | 0.52 us | 0.33 us |
+| B. 2,000,000 lines, 4 KB / 64 KB reads | 165.7 / 171.3 MB/s | 219.7 / 231.0 MB/s |
+| C. 4,000,000 lines into 1,000,000-line history | 1.69 s (2.41 M lines/s) | 1.33 s (3.11 M lines/s) |
+| C. decode all history / random 40-row view | 0.22 s / 9.2 us | 0.20 s / 8.6 us |
+| D. ANSI-heavy | 130.1 MB/s | 136.8 MB/s |
+| E. full repaint 80x24 / 120x40 / 200x60 (frames/s) | 871 / 343 / 149 | 897 / 386 / 151 |
+| G. resize with 100k history | 77.9 us | 62.1 us |
+
+A small engine-only probe (64 KB pieces of `y\r\n`, 80x24) shows where Debug builds spent their time: 180 KB/s with a
+200,000-line history and 252 KB/s without before; 2,332 KB/s and 3,886 KB/s after (Release: 14.2 -> 22.8 MB/s with
+history).
+
+`bench_productivity` scenario B (simultaneous terminals) varied a lot on this machine during the measurement, so the
+two builds were run alternately three times (`--only=B`):
+
+| Build | 10 terminals: MB/s, worst gap | 50 terminals: MB/s, worst gap |
+|---|---|---|
+| Baseline | 61.5 / 60.7 / 22.7 MB/s; 11.1 / 16.5 / 69.4 ms | 50.1 / 61.7 / 32.7 MB/s; 158.9 / 54.0 / 126.5 ms |
+| Phase 9 | 75.6 / 74.8 / 24.2 MB/s; 7.2 / 11.5 / 47.8 ms | 78.6 / 111.2 / 57.6 MB/s; 111.3 / 30.0 / 100.7 ms |
+
+No regression; throughput is higher in every pair. The 100 ms worst-gap target of scenario B is missed by both builds in
+some runs on this machine (baseline up to 159 ms, Phase 9 up to 111 ms); in the first, quieter runs both met it (58.0
+and 82.2 ms). Full reports: `build/bench-baseline/` and `build/bench-after/` (not checked in).

@@ -489,9 +489,15 @@ public:
             }
         }
         if (publish) {
-            const DockerResult port = docker({"port", m_name, "22/tcp"});
-            // e.g. "127.0.0.1:49153". Anything not on loopback is refused outright.
-            const QString mapping = QString::fromUtf8(port.out).trimmed().section('\n', 0, 0);
+            // e.g. "127.0.0.1:49153". Anything not on loopback is refused outright. Right after a Docker Desktop restart
+            // the mapping can be reported empty for a moment, so it is polled briefly.
+            DockerResult port;
+            QString mapping;
+            for (int attempt = 0; attempt < 25 && mapping.isEmpty(); ++attempt) {
+                if (attempt > 0) QThread::msleep(200);
+                port = docker({"port", m_name, "22/tcp"});
+                mapping = QString::fromUtf8(port.out).trimmed().section('\n', 0, 0);
+            }
             if (!port.ok() || !mapping.startsWith("127.0.0.1:")) {
                 qWarning() << "unexpected port mapping" << mapping;
                 stop();
@@ -512,6 +518,11 @@ public:
         qWarning() << "sshd in" << m_name << "did not become ready";
         stop();
         return false;
+    }
+
+    /// Attaches the running container to another user-defined network under `alias` (multi-hop topologies).
+    bool attach(const QString& network, const QString& alias) const {
+        return m_started && docker({"network", "connect", "--alias", alias, network, m_name}).ok();
     }
 
     void stop() {

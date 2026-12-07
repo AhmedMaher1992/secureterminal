@@ -394,9 +394,8 @@ private slots:
         QElapsedTimer stop;
         stop.start();
         // The shell answers only after everything already received (parse backlog, transport staging, the SSH window in
-        // flight) has been parsed. Release parses this flood at network speed and answers within ~25 ms (2026-12-06).
-        // An unoptimised Debug engine parses `y\r\n` floods at ~155 KB/s and needs ~45 s to drain the same few MB, so
-        // the latency bound is a Release guarantee; both builds must prove that `yes` itself was terminated.
+        // flight) has been parsed. Phase 9 bounds the backlog by time (high-water mark = 250 ms of measured parsing) and
+        // made line feeds cheap (ring-buffer screen, allocation-free history push), so the bound holds in every build.
         const bool recovered = run(*rig, "echo YES_STOPPED_$((5+5))", "YES_STOPPED_10", 120000);
         const qint64 answerMs = stop.elapsed();
         const auto afterCtrlC = rig->transport.bytesReceived() - received;
@@ -406,12 +405,14 @@ private slots:
         QVERIFY2(recovered, screenText(rig->term()).c_str());
         // Had Ctrl+C not reached `yes`, it would have kept streaming for the whole wait.
         QVERIFY2(afterCtrlC < 8u * 1024 * 1024, "output continued after Ctrl+C: the remote program was not interrupted");
-#ifdef NDEBUG
         QVERIFY2(answerMs < 15000, "the shell answered too late after Ctrl+C");
-#endif
         QVERIFY(received > 1024 * 1024);
-        QVERIFY2(maxPending < 16 * 1024 * 1024, "the parse backlog was not bounded");
-        QVERIFY2(maxGap < 1500, "the UI stalled during a flood");
+        QVERIFY2(maxPending <= 5 * 1024 * 1024, "the parse backlog was not bounded");
+#ifdef __SANITIZE_ADDRESS__
+        QVERIFY2(maxGap < 500, "the UI stalled during a flood");  // ASan: instrumented build, informational bound
+#else
+        QVERIFY2(maxGap <= 100, "the UI stalled during a flood");
+#endif
     }
 
     void largeOutputFromARealShell() {

@@ -16,8 +16,16 @@ void Screen::setScrollRegion(int top, int bottom) noexcept {
     m_bottom = std::clamp(bottom, m_top, m_rows - 1);
 }
 
+void Screen::normalize() {
+    if (m_base != 0) {
+        std::rotate(m_grid.begin(), m_grid.begin() + static_cast<std::ptrdiff_t>(m_base), m_grid.end());
+        m_base = 0;
+    }
+}
+
 void Screen::assign(std::vector<Row>&& rows, int cols) {
     m_grid = std::move(rows);
+    m_base = 0;
     m_cols = cols;
     m_rows = static_cast<int>(m_grid.size());
     resetScrollRegion();
@@ -25,6 +33,7 @@ void Screen::assign(std::vector<Row>&& rows, int cols) {
 }
 
 void Screen::resizeSimple(int cols, int rows) {
+    normalize();
     m_grid.resize(static_cast<std::size_t>(rows));
     for (Row& row : m_grid) {
         row.cells.resize(static_cast<std::size_t>(cols), Cell{});
@@ -125,6 +134,15 @@ void Screen::scrollUp(int top, int bottom, int n, const Cell& blank, Scrollback*
             history->push(leaving.cells, leaving.wrapped);
         }
     }
+    if (top == 0 && bottom == m_rows - 1) {  // whole screen: move the ring base, no row moves
+        m_base = index(n);
+        for (int r = bottom - n + 1; r <= bottom; ++r) {
+            clearRow(row(r), blank);
+        }
+        markAllDirty();
+        return;
+    }
+    normalize();
     const auto first = m_grid.begin() + top;
     std::rotate(first, first + n, m_grid.begin() + bottom + 1);
     for (int r = bottom - n + 1; r <= bottom; ++r) {
@@ -142,6 +160,15 @@ void Screen::scrollDown(int top, int bottom, int n, const Cell& blank) {
     if (n == 0) {
         return;
     }
+    if (top == 0 && bottom == m_rows - 1) {  // whole screen: move the ring base back
+        m_base = index(m_rows - n);
+        for (int r = 0; r < n; ++r) {
+            clearRow(row(r), blank);
+        }
+        markAllDirty();
+        return;
+    }
+    normalize();
     const auto first = m_grid.begin() + top;
     std::rotate(first, m_grid.begin() + bottom + 1 - n, m_grid.begin() + bottom + 1);
     for (int r = top; r < top + n; ++r) {

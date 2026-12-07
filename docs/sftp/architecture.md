@@ -83,6 +83,16 @@ executed or opened; double-click offers Download only.
 
 ## Limitations
 
-* Permissions editor is octal text only (no ACLs).
-* No drag-and-drop, remote editing, resume (retry means resubmit) or automatic reconnect.
+Status after Phase 8b; items that Phase 9 addresses say so and are updated when that part lands.
+
+* One SSH connection and authentication per browser (no sharing with the terminal); servers that limit sessions or use
+  one-time passwords prompt again.
+* Requests are synchronous libssh SFTP calls, one 32 KiB block in flight per transfer (no read-ahead/pipelining), so a
+  single transfer's throughput is bounded by the round-trip time; up to 2 transfers run in parallel by default.
+* Permissions editor is octal text only (no ACLs); ownership and timestamps are not preserved on transfer.
+* Symlinks are listed but never followed in recursive transfers or deletes (skipped and counted).
+* No remote editing. Not yet: drag-and-drop and resume (Phase 9 part 5: retry currently restarts from zero), automatic
+  reconnect (Phase 9 part 2).
+* Validated against the asyncssh test double and Linux OpenSSH `internal-sftp` in Docker (Phase 8b), plus read-only
+  listings on two public SFTP services.
 * `ST_ENABLE_SSH=OFF` excludes the SFTP and forwarding transports and their UI sources. The SFTP path helpers and transfer scheduling core remain available for non-SSH builds.

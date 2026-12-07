@@ -1,5 +1,5 @@
 // Docker-backed validation against a real Linux OpenSSH server (tests/ssh/docker): SFTP round trips, local / remote /
-// dynamic forwarding, and a two-container ProxyJump chain. Every container publishes its port on 127.0.0.1 only, uses a
+// dynamic forwarding, one- and two-hop ProxyJump chains. Every container publishes its port on 127.0.0.1 only, uses a
 // key generated for this run, and is removed in cleanupTestCase. The whole suite skips (visibly) without Docker.
 #include <QtTest>
 
@@ -44,6 +44,10 @@ class TestSshDocker : public QObject {
     DockerNetwork m_net;
     DockerSshd m_jump;    // published, also attached to m_net as "jump"
     DockerSshd m_target;  // only on m_net as "target": unreachable from the host
+    // Two hops: m_jump -> m_hop2 ("hop2" on m_net and m_net2) -> m_deep ("deep", only on m_net2, which m_jump cannot see)
+    DockerNetwork m_net2;
+    DockerSshd m_hop2;
+    DockerSshd m_deep;
     EchoServer m_localEcho;
 
     st::ssh::SshSessionConfig keyConfig(quint16 port, const QString& host = "127.0.0.1") const {
@@ -68,6 +72,19 @@ class TestSshDocker : public QObject {
         c.jumpChain.push_back(h);
         return c;
     }
+    st::ssh::JumpHop hop(const QString& host, quint16 port) const {
+        st::ssh::JumpHop h;
+        h.host = host.toStdString();
+        h.port = port;
+        h.username = DockerSshd::userName().toStdString();
+        h.authMethods = {{AuthMethodKind::PublicKey, m_key->privatePath.toStdString()}};
+        return h;
+    }
+    st::ssh::SshSessionConfig twoHopConfig() const {
+        auto c = keyConfig(22, "deep");
+        c.jumpChain = {hop("127.0.0.1", m_jump.port()), hop("hop2", 22)};
+        return c;
+    }
     std::unique_ptr<FwdRig> forwarder(st::ssh::SshSessionConfig c) const {
         auto rig = std::make_unique<FwdRig>(std::move(c), std::make_shared<st::security::InMemoryHostKeyStore>(), interaction());
         return rig->waitReady(60000) ? std::move(rig) : nullptr;
@@ -88,6 +105,11 @@ private slots:
         QVERIFY(m_target.start(*m_key, false, m_net.name(), "target"));
         QVERIFY(m_jump.start(*m_key, true, m_net.name(), "jump"));
         QVERIFY(startEcho(m_target));
+        QVERIFY(m_net2.create());
+        QVERIFY(m_hop2.start(*m_key, false, m_net.name(), "hop2"));
+        QVERIFY(m_hop2.attach(m_net2.name(), "hop2"));
+        QVERIFY(m_deep.start(*m_key, false, m_net2.name(), "deep"));
+        QVERIFY(startEcho(m_deep));
         QVERIFY(m_localEcho.start());
         qInfo() << "containers:" << m_server.name() << "port" << m_server.port() << "| jump" << m_jump.port() << "-> target";
     }
@@ -95,7 +117,10 @@ private slots:
         m_localEcho.stop();
         m_jump.stop();
         m_target.stop();
+        m_deep.stop();
+        m_hop2.stop();
         m_server.stop();
+        m_net2.remove();
         m_net.remove();
     }
 
@@ -236,6 +261,38 @@ private slots:
         // Both hops really authenticated with the run's key (OpenSSH's own log, not the client's view).
         QVERIFY(docker({"logs", m_jump.name()}).err.contains("Accepted publickey for tester"));
         QVERIFY(docker({"logs", m_target.name()}).err.contains("Accepted publickey for tester"));
+    }
+
+    // Two real OpenSSH hops (three containers). "deep" is on a network the first jump host is not attached to, so only
+    // the chain jump -> hop2 -> deep reaches it.
+    void twoHopProxyJumpReachesATargetBehindTwoNetworks() {
+        QVERIFY2(!m_jump.exec("nc -z -w 2 deep 22").ok(), "the first jump host must not reach the final target");
+        QVERIFY(m_hop2.exec("nc -z -w 2 deep 22").ok());
+        const QByteArray deepHost = m_deep.exec("hostname").out.trimmed();
+        QVERIFY(!deepHost.isEmpty());
+
+        SshRig term(twoHopConfig(), std::make_shared<st::security::InMemoryHostKeyStore>());
+        term.transport.open();
+        QTRY_VERIFY_WITH_TIMEOUT(term.running() || term.failed(), 60000);
+        QVERIFY2(term.running(), term.failure ? term.failure->describe().c_str() : "not running");
+        term.type("echo DEEP_$(hostname)_$((6*7))\r");
+        QTRY_VERIFY_WITH_TIMEOUT(screenContains(term.term(), "DEEP_" + deepHost.toStdString() + "_42"), 20000);
+
+        auto rig = forwarder(twoHopConfig());
+        QVERIFY(rig);
+        QVERIFY(rig->sawNotice("jump host 1/2"));
+        QVERIFY(rig->sawNotice("jump host 2/2"));
+        const auto id = rig->add(localRule("via-two-hops", kEchoPort));
+        QVERIFY(!id.empty());
+        Conn c;
+        QVERIFY(c.open("127.0.0.1", rig->service->status(id)->boundPort));
+        const QByteArray payload = pseudoRandom(200000, 9);
+        QVERIFY(c.sendAll(payload));
+        QCOMPARE(c.recvExactly(static_cast<std::size_t>(payload.size())), payload);
+        for (const DockerSshd* hopContainer : {&m_jump, &m_hop2, &m_deep}) {
+            QVERIFY2(docker({"logs", hopContainer->name()}).err.contains("Accepted publickey for tester"),
+                     qPrintable(hopContainer->name()));
+        }
     }
 };
 

@@ -1,6 +1,7 @@
 #include "terminal/TerminalSession.h"
 
 #include <QDateTime>
+#include <algorithm>
 #include <QMetaObject>
 
 #include "common/Logger.h"
@@ -8,7 +9,17 @@
 namespace st::terminal {
 
 namespace {
-constexpr qsizetype kSliceChunk = 64 * 1024;
+// Parse step: sized from the measured parse rate so that one step costs about kStepTime. A step cannot be interrupted,
+// so a fixed 64 KB step overran the 8 ms slice by up to 70x on unoptimised builds (risk 8 in docs/decisions.md).
+constexpr qsizetype kMinStep = 256;
+constexpr qsizetype kMaxStep = 64 * 1024;
+constexpr double kStepSeconds = 0.002;
+// Flow control: the backlog may hold at most kBacklogSeconds of parsing at the measured rate, so the time to drain
+// it (and therefore to show the answer to Ctrl+C) is bounded on slow machines and builds too.
+constexpr double kBacklogSeconds = 0.25;
+constexpr qint64 kMinHighWater = 64 * 1024;
+constexpr qint64 kMaxHighWater = 4 * 1024 * 1024;
+constexpr qint64 kInitialHighWater = 1024 * 1024;
 }
 
 TerminalSession::TerminalSession(const st::term::TerminalConfig& config, QObject* parent)
@@ -41,17 +52,24 @@ void TerminalSession::attachTransport(TerminalTransport* transport) {
     });
 }
 
+qint64 TerminalSession::highWater() const noexcept {
+    if (m_parseRate <= 0.0) {
+        return kInitialHighWater;
+    }
+    return std::clamp(static_cast<qint64>(m_parseRate * kBacklogSeconds), kMinHighWater, kMaxHighWater);
+}
+
 // Backpressure: ask the transport to stop reading while a large backlog is unparsed.
 void TerminalSession::updateFlowControl() {
     if (m_transport.isNull()) {
         return;
     }
-    constexpr qint64 kHighWater = 4 * 1024 * 1024;
-    constexpr qint64 kLowWater = 1024 * 1024;
-    if (!m_outputPaused && m_pendingBytes >= kHighWater) {
+    const qint64 highWater = this->highWater();
+    const qint64 lowWater = highWater / 4;
+    if (!m_outputPaused && m_pendingBytes >= highWater) {
         m_outputPaused = true;
         m_transport->setOutputPaused(true);
-    } else if (m_outputPaused && m_pendingBytes <= kLowWater) {
+    } else if (m_outputPaused && m_pendingBytes <= lowWater) {
         m_outputPaused = false;
         m_transport->setOutputPaused(false);
     }
@@ -87,13 +105,16 @@ void TerminalSession::feedNow(const QByteArray& data) {
 }
 
 void TerminalSession::processQueue() {
+    using Clock = std::chrono::steady_clock;
     m_scheduled = false;
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = Clock::now();
     bool fed = false;
     while (!m_queue.empty()) {
         const QByteArray& front = m_queue.front();
-        const qsizetype n = std::min(kSliceChunk, front.size() - m_frontOffset);
+        const qsizetype n = std::min(m_step, front.size() - m_frontOffset);
+        const auto stepStart = Clock::now();
         parse(front.constData() + m_frontOffset, n);
+        const auto stepEnd = Clock::now();
         fed = true;
         m_frontOffset += n;
         m_pendingBytes -= n;
@@ -101,7 +122,8 @@ void TerminalSession::processQueue() {
             m_queue.pop_front();
             m_frontOffset = 0;
         }
-        if (std::chrono::steady_clock::now() - start >= m_budget) {
+        adaptStep(n, std::chrono::duration<double>(stepEnd - stepStart).count());
+        if (stepEnd - start >= m_budget) {
             break;
         }
     }
@@ -114,6 +136,21 @@ void TerminalSession::processQueue() {
         m_scheduled = true;
         QMetaObject::invokeMethod(this, &TerminalSession::processQueue, Qt::QueuedConnection);
     }
+}
+
+// Measures the parse rate of the step just done and sizes the next one. Decreases take effect at once (the content
+// got more expensive, e.g. from long lines to line feeds); increases are limited to doubling per step.
+void TerminalSession::adaptStep(qsizetype bytes, double seconds) {
+    if (seconds < 20e-6 || bytes < kMinStep) {
+        if (seconds < 20e-6 && bytes >= m_step) {
+            m_step = std::min(m_step * 2, kMaxStep);  // too fast to measure: grow
+        }
+        return;
+    }
+    const double rate = static_cast<double>(bytes) / seconds;
+    m_parseRate = m_parseRate <= 0.0 ? rate : 0.8 * m_parseRate + 0.2 * rate;
+    const auto target = static_cast<qsizetype>(rate * kStepSeconds);
+    m_step = std::clamp(std::min(target, m_step * 2), kMinStep, kMaxStep);
 }
 
 void TerminalSession::sendBytes(const QByteArray& bytes) {

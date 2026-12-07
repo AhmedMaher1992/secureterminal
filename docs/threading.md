@@ -15,8 +15,10 @@
    Shared mutable state between threads is avoided; where unavoidable it is documented at the declaration and
    protected by a mutex.
 5. **Output slicing (implemented)**: `TerminalSession::enqueue` appends to a queue and schedules a queued call
-   to `processQueue`, which parses in 64 KB steps until an 8 ms budget is spent, emits `updated()` once, and
-   re-schedules itself if data remains. A flood of output therefore cannot starve input handling or painting,
+   to `processQueue`, which parses in steps until an 8 ms budget is spent, emits `updated()` once, and
+   re-schedules itself if data remains. Since Phase 9 the step is sized from the measured parse rate (about 2 ms of
+   work, 256 B to 64 KB) and the flow-control high-water mark is the backlog parsed in about 250 ms (64 KB to 4 MB),
+   so slices and the drain time stay bounded on slow builds and machines too. A flood of output therefore cannot starve input handling or painting,
    and repaints are bounded to roughly the slice rate. The queue itself is unbounded: flow control belongs to
    the transport (stop reading from the socket/pipe while `pendingBytes()` is large). The demo generator does
    exactly this. Moving parsing to a worker thread with snapshots handed to the GUI remains possible later

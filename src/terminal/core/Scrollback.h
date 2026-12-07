@@ -5,6 +5,7 @@
 #include <deque>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "terminal/core/Cell.h"
@@ -64,9 +65,10 @@ private:
     std::deque<Chunk> m_chunks;
     std::deque<LineRef> m_lines;
     std::unique_ptr<std::uint8_t[]> m_spare;
-    std::vector<std::uint8_t> m_scratch;
+    // Reusable encode buffers for push(); their sizes are capacities, not contents.
     std::vector<std::uint8_t> m_runs;
     std::vector<std::uint8_t> m_text;
+    std::string m_utf8;
 };
 
 }  // namespace st::term

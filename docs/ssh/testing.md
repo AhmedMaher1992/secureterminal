@@ -9,7 +9,7 @@
 | `test_sshlib` | `ssh.dll`, `ssh-keygen` | Winsock layer (IPv4/IPv6, `localhost`, refused, DNS failure, timeout, cancellation, socket options), waiter wake-ups, fingerprints equal to `ssh-keygen -l` output, encrypted-key detection |
 | `test_ssh_integration` | Python + `asyncssh`, `ssh-keygen` | Full client against a scriptable server: every state, host-key policies, passwords, keyboard-interactive, ed25519/RSA/ECDSA keys, encrypted keys, errors, PTY size and `TERM`, Unicode, resize coalescing, Ctrl+C, exit status, network loss, disconnect, reconnect, destruction races, flow control, recorder, log scan for secrets |
 | `test_ssh_realworld` | Docker (preferred) or Git for Windows `sshd.exe`; `ssh-keygen` | A genuine OpenSSH server with a real login shell and real programs: vim, less, nano, tmux (split, detach, attach, resize), htop, `yes`, `seq`, Ctrl+C, exit status, host-key fingerprint. **Skips** only when neither server exists |
-| `test_ssh_docker` | Docker | Linux OpenSSH: SFTP upload/download/rename/chmod round trips (checked with `sha256sum`/`stat` inside the container), local/remote/dynamic forwarding to services inside the container, a two-container ProxyJump chain to a target with no published port |
+| `test_ssh_docker` | Docker | Linux OpenSSH: SFTP upload/download/rename/chmod round trips (checked with `sha256sum`/`stat` inside the container), local/remote/dynamic forwarding to services inside the container, a two-container ProxyJump chain to a target with no published port, and a two-hop chain (three containers: the final target sits on a second internal network that only the middle hop can reach) carrying a terminal and a 200 KB forwarded echo |
 | `test_public_sftp` | opt-in; credentials in environment | Read-only SSH/SFTP smoke against a selected public endpoint; optionally opens a terminal channel |
 
 Tests that need an external program skip with a message when it is missing, so the suite never depends on a particular
@@ -76,9 +76,17 @@ avoids the pause during long test sessions.
 | Ctrl+C after that flood until the shell answers | 50.7 s (drains ~5 MB already received at ~155 KB/s) | 25 ms |
 | `seq 1 500000` (history capped at 200,000 lines) | 12.3-13.4 s, +15-16 MB working set | - |
 
-The Debug drain time is the unoptimised engine parsing a scroll flood (each 64 KB parse step overruns the 8 ms slice),
-not a lost interrupt: no further bytes arrive after Ctrl+C, and the test asserts that in both builds. The 15 s answer bound
-is enforced in Release only.
+Phase 9 part 1 (2026-12-07) made the parse step and the high-water mark follow the measured parse rate and removed the
+per-line-feed cost of the engine (risk 8 in [decisions.md](../decisions.md)). Same test, now with a 15 s answer bound in
+every build and a 100 ms worst-gap bound outside ASan:
+
+| `yes` for 4 s, then Ctrl+C | Debug | ASan (Debug) | Release |
+|---|---|---|---|
+| received / max parse backlog / worst event-loop gap | 8 MB / 1168 KB / 30 ms | 5 MB / 1099 KB / 31 ms | 22 MB / 10 KB / 20 ms |
+| Ctrl+C until the shell answers / bytes still arriving | 2454 ms / 1418 KB | 3638 ms / 1754 KB | 29 ms / 11 KB |
+
+The bytes still arriving after Ctrl+C are what was already in flight (staging buffer, libssh's 2 MB channel window); the
+test also asserts that output stops, i.e. `yes` itself was interrupted.
 
 ### Captured streams
 

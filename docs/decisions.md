@@ -101,13 +101,14 @@ and the static mbedTLS needs `bcrypt.lib` at link time.
    a Linux OpenSSH server (Docker); their raw streams are in `tests/corpus/real` and replay to the live screens exactly.
    Still not run: vttest, mc, emacs, and programs using sixel/kitty graphics (unsupported by design).
 3. libssh non-blocking behaviour: validated in Phase 3 (see ssh/architecture.md). SFTP, local/remote/dynamic forwarding
-   and a one-hop ProxyJump chain are validated against real OpenSSH in Docker (Phase 8b); chains of two or more real
-   OpenSSH hops are covered only by the asyncssh test double.
-8. Debug-build flood latency: an unoptimised build parses scroll floods at ~155 KB/s, so Ctrl+C after a `yes` flood is
-   answered only after the received backlog drains (~50 s in Debug, over 120 s under ASan, 25 ms in Release). Flow
-   control bounds bytes, not time, and one 64 KB parse step can overrun the 8 ms slice (worst GUI gap 545 ms in Debug,
-   2551 ms under ASan, 35 ms in Release). A throughput-aware high-water mark and an adaptive parse step would bound both
-   on slow machines too.
+   and one- and two-hop ProxyJump chains are validated against real OpenSSH in Docker (Phase 8b, two hops in Phase 9:
+   three containers on two internal networks); longer chains are covered only by the asyncssh test double.
+8. ~~Debug-build flood latency~~ Resolved in Phase 9 part 1. Before: an unoptimised build parsed scroll floods at
+   ~155 KB/s, Ctrl+C after a `yes` flood was answered after ~50 s in Debug and over 120 s under ASan, and one 64 KB parse
+   step overran the 8 ms slice (worst GUI gap 545 ms Debug, 2551 ms ASan). Now the parse step follows the measured rate,
+   the high-water mark is ~250 ms of parsing, and line feeds are cheap (ring-buffer screen, allocation-free history
+   push): Ctrl+C is answered in 2.5 s (Debug), 3.6 s (ASan), 29 ms (Release), worst gap 30 / 31 / 20 ms. What remains
+   bounded only by bytes is libssh's fixed 2 MB channel window plus the 1 MB staging buffer.
 4. Dependency acquisition on restricted networks (Qt mirrors blocked here; mitigated by vcpkg/source builds and documentation).
 5. ConPTY behavior differences across Windows 10 builds (version-gate and feature-detect).
 6. Unicode: `charWidth` is a compact hand-written table and there is no grapheme-cluster segmentation or bidi/shaping,
@@ -158,3 +159,10 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | Profiles | Only font family/size, scrollback, copy-on-select, colour scheme | The engine/view support nothing else yet (Phase 8b added cursor, bell, terminal type, more schemes and logging defaults, each with engine/view support) |
 | Default scrollback | 100,000 (was a fixed 1,000,000) | Lower memory per tab; configurable in the Default profile |
 
+# Phase 9 decisions (connection features)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Flood latency (part 1) | Measure the parse rate per step; step = ~2 ms of work (256 B-64 KB, at most doubling per step); high-water mark = 250 ms of parsing (64 KB-4 MB), low-water a quarter | Fixed byte limits meant seconds of work on slow builds; time-based limits bound slices and drain time everywhere |
+| Engine scroll cost (part 1) | Ring-buffer screen for whole-screen scrolls; history push encodes with raw pointers into reused buffers | Profiling showed each line feed cost ~11 us in Debug from rotating 24 `std::vector` rows under checked iterators, independent of width; Release also gained (2.3 -> 3.1 M lines/s) |
+| libssh window (part 1) | Not patched | `WINDOW_DEFAULT` (2 MB) is compile-time in libssh 0.11; patching the vendored build for a smaller or dynamic window is not justified now that 2 MB drains in about 1 s even in Debug |
