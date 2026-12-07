@@ -22,7 +22,9 @@ enum class ActionId {
     SplitHorizontal, SplitVertical, ClosePane, FocusNextPane, FocusPreviousPane,
     QuickConnect, Reconnect, OpenSftp,
     Copy, Paste, SelectAll, Find, CommandPalette, StartLogging, PauseLogging, StopLogging, ToggleBroadcast,
-    SerialToggleDtr, SerialToggleRts, SerialSendBreak
+    SerialToggleDtr, SerialToggleRts, SerialSendBreak,
+    TransferReceiveZmodem, TransferSendZmodem, TransferReceiveYmodem, TransferSendYmodem, TransferReceiveXmodem, TransferSendXmodem,
+    TransferCancel
 };
 
 struct ActionDef {

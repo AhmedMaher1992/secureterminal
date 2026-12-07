@@ -190,6 +190,8 @@ endif()
 
 # Phase 10 connection layer (raw TCP, Telnet, serial transports) against in-test peers.
 st_add_test(test_conn st_conn)
+# Phase 10 part 5: X/Y/ZMODEM engines.
+st_add_test(test_xfer st_xfer)
 set_tests_properties(test_conn PROPERTIES TIMEOUT 300)
 # Phase 10 part 3: Telnet protocol, transport against the Python test double, and real telnetd in Docker.
 st_add_test(test_telnet st_conn)
@@ -207,6 +209,18 @@ if(ST_HAVE_SSH)
         "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:offscreen")
     set_tests_properties(test_telnet_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 endif()
+# Phase 10 part 5: X/Y/ZMODEM against lrzsz in the Linux test container, over SSH and Telnet.
+if(ST_HAVE_SSH)
+    st_add_test(test_xfer_docker st_ui st_sessions st_conn st_xfer st_ssh)
+    target_compile_definitions(test_xfer_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_xfer_docker PRIVATE psapi ws2_32)
+    # Single functions run longer than QtTest's default 300 s (1 GiB both ways; stop-and-wait X/YMODEM).
+    set_property(TEST test_xfer_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:offscreen" "QTEST_FUNCTION_TIMEOUT=set:1800000")
+    set_tests_properties(test_xfer_docker PROPERTIES TIMEOUT 2400 RUN_SERIAL TRUE)
+endif()
 # Phase 10 part 4: serial transport against the in-process overlapped double (no COM port needed).
 st_add_test(test_serial st_ui st_sessions st_conn st_app)
 set_property(TEST test_serial APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
@@ -219,10 +233,15 @@ endif()
 st_add_test(test_conn_ui st_ui st_sessions st_conn)
 set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
 set_tests_properties(test_conn_ui PROPERTIES TIMEOUT 300)
+# Phase 10 part 5: X/Y/ZMODEM in the application (raw TCP panes against loopback peers running an engine).
+st_add_test(test_xfer_ui st_ui st_sessions st_conn st_xfer st_app)
+set_property(TEST test_xfer_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_tests_properties(test_xfer_ui PROPERTIES TIMEOUT 600)
 if(ST_HAVE_SSH)
     get_target_property(_ssh_dll_conn ssh IMPORTED_LOCATION_RELEASE)
     get_filename_component(_ssh_bin_conn "${_ssh_dll_conn}" DIRECTORY)
     set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_xfer_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
 
 # Terminal engine: pure C++, linked against st_termcore only.

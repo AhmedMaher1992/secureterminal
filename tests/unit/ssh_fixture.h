@@ -382,6 +382,43 @@ inline QString dockerContextDir() { return {}; }
 /// A throw-away Linux OpenSSH server in a Docker container (tests/ssh/docker): user `tester`, public-key only,
 /// TCP forwarding, internal-sftp, bash/vim/less/nano/tmux/htop. The published port is always bound to 127.0.0.1;
 /// a container started without publishing is reachable only from other containers on the same Docker network.
+/// Removes test containers and networks (label securet-test=1) whose owning test process is gone. A run killed by a
+/// timeout or a crash never reaches its destructors, so its container would otherwise stay running; names carry the
+/// owner's process id ("securet-sshd-<pid>-<random>", "securet-net-<pid>-<random>"). Called once per process.
+inline int reapOrphanedTestContainers() {
+    auto ownerAlive = [](const QString& name) {
+        const QStringList parts = name.split('-');
+        if (parts.size() < 4) return true;  // not ours to judge
+        bool ok = false;
+        const DWORD pid = parts.at(2).toULong(&ok);
+        if (!ok || pid == 0) return true;
+        if (pid == static_cast<DWORD>(QCoreApplication::applicationPid())) return true;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (h == nullptr) return GetLastError() == ERROR_ACCESS_DENIED;  // exists but not ours to open
+        DWORD code = 0;
+        const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+        CloseHandle(h);
+        return alive;
+    };
+    int removed = 0;
+    const DockerResult containers = docker({"ps", "-a", "--filter", "label=securet-test=1", "--format", "{{.Names}}"}, 30000);
+    for (const QByteArray& line : containers.out.split('\n')) {
+        const QString name = QString::fromUtf8(line).trimmed();
+        if (!name.startsWith("securet-sshd-") || ownerAlive(name)) continue;
+        if (docker({"rm", "-f", name}, 60000).ok()) {
+            ++removed;
+            qInfo().noquote() << "removed orphaned test container" << name << "(its test process is gone)";
+        }
+    }
+    const DockerResult networks = docker({"network", "ls", "--filter", "label=securet-test=1", "--format", "{{.Name}}"}, 30000);
+    for (const QByteArray& line : networks.out.split('\n')) {
+        const QString name = QString::fromUtf8(line).trimmed();
+        if (!name.startsWith("securet-net-") || ownerAlive(name)) continue;
+        if (docker({"network", "rm", name}, 30000).ok()) ++removed;
+    }
+    return removed;
+}
+
 class DockerSshd {
 public:
     DockerSshd() = default;
@@ -412,6 +449,7 @@ public:
             }
             if (!usable()) return QString("the Docker daemon is not usable: ") + QString::fromUtf8(info.err.left(200)).trimmed();
             if (info.out.trimmed() != "linux") return QString("Docker is not running Linux containers");
+            reapOrphanedTestContainers();
             return QString();
         }();
         if (why) *why = reason;
@@ -528,6 +566,7 @@ public:
         const DockerResult run = docker(args, 120000);
         if (!run.ok()) {
             qWarning().noquote() << "docker run failed:" << QString::fromUtf8(run.err);
+            docker({"rm", "-f", m_name}, 60000);  // a timed-out run may still have created it
             m_name.clear();
             return false;
         }
@@ -597,7 +636,10 @@ public:
     }
 
     void stop() {
-        if (m_started && !m_name.isEmpty()) docker({"rm", "-f", m_name}, 60000);
+        if (m_started && !m_name.isEmpty()) {
+            const DockerResult r = docker({"rm", "-f", m_name}, 60000);
+            if (!r.ok()) qWarning().noquote() << "could not remove test container" << m_name << QString::fromUtf8(r.err).trimmed();
+        }
         m_started = false;
         m_name.clear();
         m_port = 0;

@@ -13,6 +13,10 @@ public:
     explicit RawCodec(LineOptions options) : m_map(options) {}
     void fromPeer(std::string_view data, std::string& toTerminal, std::string& toPeer) override;
     void fromTerminal(std::string_view data, std::string& toPeer) override;
+    void fromPeerBinary(std::string_view data, std::string& toTerminal, std::string& toPeer) override {
+        (void)toPeer;
+        toTerminal.append(data);
+    }
     [[nodiscard]] bool wantsLocalEcho() const noexcept override { return m_map.options().localEcho; }
 
 private:

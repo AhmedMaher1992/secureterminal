@@ -6,6 +6,7 @@
 #include <QString>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <span>
 #include <memory>
 
@@ -62,6 +63,16 @@ public:
 
     void resize(int cols, int rows);
 
+    /// File transfers (Phase 10). The filter sees every chunk the transport delivers and returns the part the terminal
+    /// shows (empty while a transfer owns the stream). Application notes written with enqueue() bypass it.
+    using ReceiveFilter = std::function<QByteArray(const QByteArray&)>;
+    void setReceiveFilter(ReceiveFilter filter) { m_filter = std::move(filter); }
+    /// While set, keyboard, paste, mouse and sendBytes() input is dropped (a transfer owns the connection).
+    void setInputBlocked(bool blocked) noexcept { m_inputBlocked = blocked; }
+    [[nodiscard]] bool inputBlocked() const noexcept { return m_inputBlocked; }
+    /// Keeps the transport paused regardless of the parse backlog (a transfer's disk side is behind).
+    void setFlowHold(bool hold);
+
     /// Terminal logging. Raw records the received bytes before parsing (escape sequences included). PlainText records
     /// the rendered text of each line when it scrolls off the top of the primary screen (soft-wrapped rows joined, no
     /// escape sequences), optionally prefixed with the local time, plus the visible screen when logging stops.
@@ -102,6 +113,7 @@ signals:
 
 private slots:
     void processQueue();
+    void receiveFromTransport(const QByteArray& data);
 
 private:
     void parse(const char* data, qsizetype size);
@@ -114,6 +126,9 @@ private:
     std::unique_ptr<TerminalRecorder> m_recorder;
     QPointer<TerminalTransport> m_transport;
     bool m_outputPaused = false;
+    ReceiveFilter m_filter;
+    bool m_inputBlocked = false;
+    bool m_flowHold = false;
     st::term::Selection m_selection;
     std::deque<QByteArray> m_queue;
     qint64 m_pendingBytes = 0;

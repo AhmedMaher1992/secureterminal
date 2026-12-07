@@ -42,6 +42,19 @@ public:
     /// ignores it, which is correct for transports with no producer to slow.
     virtual void setOutputPaused(bool paused) { Q_UNUSED(paused); }
 
+    /// File transfers (Phase 10): bytes exactly as given, without newline mapping or local echo. Protocol framing that
+    /// the connection itself needs (Telnet's IAC doubling) still applies. The default is write().
+    virtual void writeBinary(const QByteArray& data) { write(data); }
+    /// Bytes accepted by write()/writeBinary() but not yet sent (0 when unknown). A file transfer only produces more
+    /// output while this stays small, so a slow connection throttles the sender instead of filling a queue.
+    [[nodiscard]] virtual std::size_t pendingWrite() const { return 0; }
+    /// Drops what was accepted but not sent yet (a cancelled file transfer: its remaining data must not reach the
+    /// remote shell). Bytes already handed to the network or device cannot be recalled. Returns the bytes dropped.
+    virtual std::size_t discardPendingWrite() { return 0; }
+    /// While a file transfer runs, received bytes must arrive exactly as sent: no line mapping (raw TCP and serial
+    /// "received LF as CR LF"). Protocol decoding the connection needs (Telnet IAC) still applies. Default: no mapping.
+    virtual void setBinaryMode(bool on) { Q_UNUSED(on); }
+
 signals:
     void dataReceived(const QByteArray& data);
     void stateChanged(st::terminal::TransportState state);

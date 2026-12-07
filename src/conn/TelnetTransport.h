@@ -15,6 +15,7 @@ public:
     void opened(std::string& toPeer) override;
     void fromPeer(std::string_view data, std::string& toTerminal, std::string& toPeer) override;
     void fromTerminal(std::string_view data, std::string& toPeer) override;
+    void fromTerminalBinary(std::string_view data, std::string& toPeer) override;
     void resized(int columns, int rows, std::string& toPeer) override;
     [[nodiscard]] bool wantsLocalEcho() const noexcept override { return m_localEcho.load(); }
     [[nodiscard]] const telnet::TelnetProtocol& protocol() const noexcept { return m_protocol; }

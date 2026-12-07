@@ -59,6 +59,10 @@ public:
     virtual void fromPeer(std::string_view data, std::string& toTerminal, std::string& toPeer) = 0;
     /// Bytes typed or pasted in the terminal.
     virtual void fromTerminal(std::string_view data, std::string& toPeer) = 0;
+    /// File-transfer bytes: no newline mapping (Telnet still doubles IAC).
+    virtual void fromTerminalBinary(std::string_view data, std::string& toPeer) { toPeer.append(data); }
+    /// Received bytes during a file transfer: no line mapping (protocol decoding still applies).
+    virtual void fromPeerBinary(std::string_view data, std::string& toTerminal, std::string& toPeer) { fromPeer(data, toTerminal, toPeer); }
     /// The terminal size changed (Telnet: NAWS).
     virtual void resized(int columns, int rows, std::string& toPeer) {
         (void)columns;

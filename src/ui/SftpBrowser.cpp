@@ -40,6 +40,7 @@
 #include <algorithm>
 
 #include "common/Logger.h"
+#include "ui/TransferProgressDelegate.h"
 
 namespace st::ui {
 
@@ -50,28 +51,6 @@ namespace {
 QString q(const std::string& s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 std::string u8(const QString& s) { return s.toStdString(); }
 
-// Draws a progress bar in the "Progress" column of the transfer table.
-class ProgressDelegate : public QStyledItemDelegate {
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
-        if (index.column() != SftpTransferModel::Progress) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-        const int percent = index.data(SftpTransferModel::PercentRole).toInt();
-        const auto state = static_cast<TransferState>(index.data(SftpTransferModel::StateRole).toInt());
-        QStyleOptionProgressBar bar;
-        bar.rect = option.rect.adjusted(2, 2, -2, -2);
-        bar.minimum = 0;
-        bar.maximum = percent >= 0 ? 100 : 0;  // 0..0 = "busy" for unknown totals
-        bar.progress = state == TransferState::Completed ? 100 : percent;
-        bar.textVisible = true;
-        bar.text = index.data(Qt::DisplayRole).toString();
-        bar.state = option.state;
-        QApplication::style()->drawControl(QStyle::CE_ProgressBar, &bar, painter);
-    }
-};
 
 }  // namespace
 
@@ -381,7 +360,7 @@ void SftpBrowser::buildUi() {
 
     m_transferView = new QTableView(m_splitter);
     m_transferView->setModel(m_transfers);
-    m_transferView->setItemDelegate(new ProgressDelegate(m_transferView));
+    m_transferView->setItemDelegate(new TransferProgressDelegate(m_transferView));
     m_transferView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_transferView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_transferView->verticalHeader()->hide();

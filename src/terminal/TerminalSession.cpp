@@ -46,8 +46,11 @@ TerminalSession::~TerminalSession() = default;
 void TerminalSession::attachTransport(TerminalTransport* transport) {
     m_transport = transport;
     m_outputPaused = false;  // a replacement transport starts reading; flow control re-evaluates on the next enqueue
-    connect(transport, &TerminalTransport::dataReceived, this, &TerminalSession::enqueue);
-    connect(this, &TerminalSession::outputReady, transport, &TerminalTransport::write);
+    connect(transport, &TerminalTransport::dataReceived, this, &TerminalSession::receiveFromTransport);
+    // Terminal replies (DA, DSR...) of output parsed before a transfer started must not land in the transfer stream.
+    connect(this, &TerminalSession::outputReady, transport, [this, transport](const QByteArray& bytes) {
+        if (!m_inputBlocked) transport->write(bytes);
+    });
     connect(this, &TerminalSession::resized, transport, [transport](int cols, int rows) {
         transport->resize(TerminalSize{static_cast<std::uint16_t>(cols), static_cast<std::uint16_t>(rows)});
     });
@@ -70,9 +73,30 @@ void TerminalSession::updateFlowControl() {
     if (!m_outputPaused && m_pendingBytes >= highWater) {
         m_outputPaused = true;
         m_transport->setOutputPaused(true);
-    } else if (m_outputPaused && m_pendingBytes <= lowWater) {
+    } else if (m_outputPaused && m_pendingBytes <= lowWater && !m_flowHold) {
         m_outputPaused = false;
         m_transport->setOutputPaused(false);
+    }
+}
+
+void TerminalSession::receiveFromTransport(const QByteArray& data) {
+    if (m_filter) {
+        const QByteArray shown = m_filter(data);
+        if (!shown.isEmpty()) enqueue(shown);
+        return;
+    }
+    enqueue(data);
+}
+
+void TerminalSession::setFlowHold(bool hold) {
+    if (m_flowHold == hold) return;
+    m_flowHold = hold;
+    if (m_transport.isNull()) return;
+    if (hold && !m_outputPaused) {
+        m_outputPaused = true;
+        m_transport->setOutputPaused(true);
+    } else if (!hold) {
+        updateFlowControl();
     }
 }
 
@@ -155,6 +179,7 @@ void TerminalSession::adaptStep(qsizetype bytes, double seconds) {
 }
 
 void TerminalSession::sendBytes(const QByteArray& bytes) {
+    if (m_inputBlocked) return;  // a file transfer owns the connection
     if (!bytes.isEmpty()) {
         emit outputReady(bytes);
     }

@@ -1,6 +1,7 @@
 #include "ui/ActiveTerminal.h"
 
 #include "conn/StreamTransport.h"
+#include "conn/TelnetTransport.h"
 
 #include <QDir>
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include "terminal/LogFileName.h"
 #include "terminal/LoopbackTransport.h"
 #include "terminal/TerminalSession.h"
+#include "ui/TerminalTransfer.h"
 #include "ui/ShortcutRegistry.h"
 #include "ui/terminal/TerminalFont.h"
 #include "ui/terminal/TerminalPalette.h"
@@ -52,6 +54,7 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
     st::term::TerminalConfig engine;
     engine.scrollbackLines = static_cast<std::size_t>(profile.scrollbackLines);
     m_session = std::make_unique<TerminalSession>(engine);
+    m_transfer = std::make_unique<TerminalTransfer>(m_session.get());
 
     m_view = new TerminalView();
     m_view->setSession(m_session.get());
@@ -89,7 +92,8 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
 
 ActiveTerminal::~ActiveTerminal() {
     // Order matters: the view must stop reading the session before either goes away, and destroying the transport
-    // kills the shell's process tree / joins the SSH worker.
+    // kills the shell's process tree / joins the SSH worker. A running file transfer is cancelled first.
+    m_transfer.reset();
     if (m_view) {
         m_view->setSession(nullptr);
         delete m_view.data();
@@ -147,9 +151,12 @@ void ActiveTerminal::note(const QString& text, int sgrColor) {
     m_session->enqueue(QStringLiteral("\r\n\x1b[%1m%2\x1b[0m\r\n").arg(sgrColor).arg(text).toUtf8());
 }
 
-void ActiveTerminal::attach(std::unique_ptr<TerminalTransport> transport) {
+void ActiveTerminal::attach(std::unique_ptr<TerminalTransport> transport, bool transfers, bool escapeControl) {
+    m_transfer->setTransport(nullptr, false);  // a transfer over the previous connection ends with it
     m_transport = std::move(transport);
     m_session->attachTransport(m_transport.get());
+    // File transfers need a byte-exact connection: SSH, Telnet, raw TCP, serial. A local shell's ConPTY re-renders output.
+    if (transfers) m_transfer->setTransport(m_transport.get(), escapeControl);
 }
 
 void ActiveTerminal::markQueued() {
@@ -236,7 +243,7 @@ void ActiveTerminal::startConnection(std::unique_ptr<st::conn::StreamTransport> 
     const QString target = stream->displayTarget();
     setSecurity(unencrypted, unencrypted ? tr("Not encrypted: %1 - everything typed, including passwords, crosses the network in clear text").arg(target)
                                          : QString());
-    attach(std::move(transport));
+    attach(std::move(transport), true, qobject_cast<st::conn::TelnetTransport*>(stream) != nullptr);
     setStatus(PaneStatus::Connecting);
     note(unencrypted ? tr("Connecting to %1 (not encrypted) ...").arg(target) : tr("Opening %1 ...").arg(target), 2);
     QPointer<StreamTransport> guard(stream);
@@ -386,7 +393,7 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
                                  cause == st::ssh::EndCause::UnexpectedEnd ? tr("the server closed the session") : QString());
         }
     });
-    attach(std::move(transport));
+    attach(std::move(transport), true, false);
     setStatus(PaneStatus::Connecting);
     note(tr("Connecting to %1 ...").arg(QString::fromStdString(st::ssh::displayName(cfg))), 2);
 

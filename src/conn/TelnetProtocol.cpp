@@ -302,4 +302,19 @@ void TelnetProtocol::send(std::string_view typed, std::string& out) {
     }
 }
 
+void TelnetProtocol::sendBinary(std::string_view data, std::string& out) {
+    const bool binaryOut = enabled(Side::Us, OPT_BINARY);
+    out.reserve(out.size() + data.size() + data.size() / 64 + 16);
+    for (const char ch : data) {
+        const auto b = static_cast<std::uint8_t>(ch);
+        out += ch;
+        if (b == IAC) {
+            out += ch;  // IAC IAC: one data byte 255
+        } else if (ch == '\r' && !binaryOut) {
+            out += '\0';  // NVT: a CR that is not an end of line is CR NUL; the server turns it back into one CR
+        }
+    }
+    m_lastSentCr = false;
+}
+
 }  // namespace st::conn::telnet

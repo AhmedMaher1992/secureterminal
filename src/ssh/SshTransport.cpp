@@ -156,6 +156,10 @@ void SshTransport::write(const QByteArray& data) {
     }
 }
 
+std::size_t SshTransport::pendingWrite() const { return m_session ? m_session->pendingInput() : 0; }
+
+std::size_t SshTransport::discardPendingWrite() { return m_session ? m_session->discardPendingInput() : 0; }
+
 void SshTransport::resize(st::terminal::TerminalSize size) {
     if (size.columns == 0 || size.rows == 0) {
         return;

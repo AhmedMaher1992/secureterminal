@@ -29,6 +29,9 @@
 #include <QStandardPaths>
 #include <QSettings>
 #include <QTabWidget>
+#include <QTableView>
+#include <QHeaderView>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "app/Settings.h"
@@ -45,6 +48,8 @@
 #include "ui/SessionBrowser.h"
 #include "ui/SessionEditorDialog.h"
 #include "ui/ShortcutEditorDialog.h"
+#include "ui/TerminalTransfer.h"
+#include "ui/TransferProgressDelegate.h"
 #ifdef ST_HAVE_SSH
 #include "ui/ForwardingController.h"
 #include "ui/ForwardingView.h"
@@ -160,7 +165,11 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     connect(m_sftpTabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
         m_sftp->close(m_sftpTabs->widget(index)->property("sftpId").toULongLong());
     });
+    buildTransfersDock();
 #endif
+    // X/Y/ZMODEM: modal questions for every terminal; ZMODEM auto-detection (offers only) is a remembered choice.
+    m_controller->setTransferDialogs(TerminalTransferDialogs::defaults(this));
+    m_controller->setTransferAutoDetect(QSettings().value(QStringLiteral("transfers/zmodemAutoDetect"), true).toBool());
 
     m_status = new QLabel(this);
     statusBar()->addPermanentWidget(m_status);
@@ -195,6 +204,69 @@ TerminalView* MainWindow::currentView() const {
     const ActiveTerminal* t = m_controller->activeTerminal();
     return t != nullptr ? t->view() : nullptr;
 }
+
+TerminalTransfer* MainWindow::currentTransfer() const {
+    const ActiveTerminal* t = m_controller->activeTerminal();
+    return t != nullptr ? t->transfer() : nullptr;
+}
+
+#ifdef ST_HAVE_SSH
+void MainWindow::buildTransfersDock() {
+    // Terminal file transfers of all panes in one table (the SFTP browsers keep their own).
+    auto* panel = new QWidget(this);
+    auto* layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(2, 2, 2, 2);
+    m_xferModel = new st::sftp::SftpTransferModel(panel);
+    m_xferView = new QTableView(panel);
+    m_xferView->setObjectName(QStringLiteral("terminalTransferView"));
+    m_xferView->setModel(m_xferModel);
+    m_xferView->setItemDelegate(new TransferProgressDelegate(m_xferView));
+    m_xferView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_xferView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_xferView->verticalHeader()->hide();
+    m_xferView->horizontalHeader()->setStretchLastSection(true);
+    m_xferView->setColumnWidth(st::sftp::SftpTransferModel::Name, 220);
+    m_xferView->setColumnWidth(st::sftp::SftpTransferModel::Progress, 150);
+    m_xferView->setColumnWidth(st::sftp::SftpTransferModel::Size, 160);
+    auto* buttons = new QHBoxLayout;
+    auto* cancel = new QPushButton(tr("Cancel"), panel);
+    cancel->setObjectName(QStringLiteral("cancelTerminalTransfer"));
+    auto* clear = new QPushButton(tr("Clear Finished"), panel);
+    buttons->addWidget(cancel);
+    buttons->addWidget(clear);
+    buttons->addStretch(1);
+    layout->addLayout(buttons);
+    layout->addWidget(m_xferView);
+    connect(cancel, &QPushButton::clicked, this, &MainWindow::cancelSelectedTerminalTransfers);
+    connect(clear, &QPushButton::clicked, this, [this] { m_xferModel->clearFinished(); });
+    m_xferDock = new QDockWidget(tr("Terminal Transfers"), this);
+    m_xferDock->setObjectName(QStringLiteral("terminalTransfersDock"));
+    m_xferDock->setWidget(panel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_xferDock);
+    m_xferDock->hide();
+    connect(m_controller, &WorkspaceController::transferProgress, this, [this](PaneId pane, const st::sftp::TransferProgress& p) {
+        const bool fresh = m_xferModel->find(p.id) == nullptr;
+        m_xferPanes[p.id] = pane;
+        m_xferModel->update(p);
+        if (fresh) {
+            m_xferDock->show();
+            m_xferDock->raise();
+        }
+    });
+}
+
+void MainWindow::cancelSelectedTerminalTransfers() {
+    QList<QModelIndex> rows = m_xferView->selectionModel() != nullptr ? m_xferView->selectionModel()->selectedRows() : QList<QModelIndex>{};
+    if (rows.isEmpty() && m_xferModel->rowCount() == 1) rows.push_back(m_xferModel->index(0, 0));
+    for (const QModelIndex& index : rows) {
+        const auto id = m_xferModel->idAt(index.row());
+        const auto it = m_xferPanes.find(id);
+        if (it == m_xferPanes.end()) continue;
+        ActiveTerminal* term = m_controller->terminal(it->second);
+        if (term != nullptr && term->transfer()->progress().id == id) term->transfer()->cancel();
+    }
+}
+#endif
 
 st::conn::SerialTransport* MainWindow::currentSerial() const {
     const ActiveTerminal* t = m_controller->activeTerminal();
@@ -306,6 +378,21 @@ void MainWindow::buildActions() {
     addAction(ActionId::SerialSendBreak, [this] {
         if (auto* s = currentSerial()) s->sendBreak();
     });
+    using st::xfer::Kind;
+    addAction(ActionId::TransferReceiveZmodem, [this] { if (auto* t = currentTransfer()) t->receive(Kind::Zmodem); });
+    addAction(ActionId::TransferSendZmodem, [this] { if (auto* t = currentTransfer()) t->send(Kind::Zmodem); });
+    addAction(ActionId::TransferReceiveYmodem, [this] { if (auto* t = currentTransfer()) t->receive(Kind::Ymodem); });
+    addAction(ActionId::TransferSendYmodem, [this] { if (auto* t = currentTransfer()) t->send(Kind::Ymodem); });
+    addAction(ActionId::TransferReceiveXmodem, [this] { if (auto* t = currentTransfer()) t->receive(Kind::Xmodem); });
+    addAction(ActionId::TransferSendXmodem, [this] { if (auto* t = currentTransfer()) t->send(Kind::Xmodem); });
+    addAction(ActionId::TransferCancel, [this] { if (auto* t = currentTransfer()) t->cancel(); });
+    m_xferAutoDetect = new QAction(tr("Offer ZMODEM Transfers Automatically"), this);
+    m_xferAutoDetect->setCheckable(true);
+    m_xferAutoDetect->setChecked(m_controller->transferAutoDetect());
+    connect(m_xferAutoDetect, &QAction::toggled, this, [this](bool on) {
+        m_controller->setTransferAutoDetect(on);
+        QSettings().setValue(QStringLiteral("transfers/zmodemAutoDetect"), on);
+    });
     addAction(ActionId::ToggleBroadcast, [this] {
         const auto mode = m_controller->broadcastMode();
         setBroadcastModeFromUi(mode == BroadcastMode::Disabled ? BroadcastMode::EntireWorkspace : BroadcastMode::Disabled);
@@ -397,6 +484,20 @@ void MainWindow::buildMenus() {
     serialMenu->addAction(action(ActionId::SerialToggleDtr));
     serialMenu->addAction(action(ActionId::SerialToggleRts));
     serialMenu->addAction(action(ActionId::SerialSendBreak));
+    auto* transferMenu = terminalMenu->addMenu(tr("File &Transfer"));
+    transferMenu->addAction(action(ActionId::TransferReceiveZmodem));
+    transferMenu->addAction(action(ActionId::TransferSendZmodem));
+    transferMenu->addSeparator();
+    transferMenu->addAction(action(ActionId::TransferReceiveYmodem));
+    transferMenu->addAction(action(ActionId::TransferSendYmodem));
+    transferMenu->addAction(action(ActionId::TransferReceiveXmodem));
+    transferMenu->addAction(action(ActionId::TransferSendXmodem));
+    transferMenu->addSeparator();
+    transferMenu->addAction(action(ActionId::TransferCancel));
+    transferMenu->addAction(m_xferAutoDetect);
+#ifdef ST_HAVE_SSH
+    transferMenu->addAction(m_xferDock->toggleViewAction());
+#endif
     terminalMenu->addSeparator();
     terminalMenu->addAction(tr("&Reset"), this, [this] { runDemo(QStringLiteral("reset")); });
     terminalMenu->addAction(tr("Clear &Scrollback"), this, [this] {
@@ -459,6 +560,8 @@ void MainWindow::connectController() {
     connect(c, &WorkspaceController::broadcastInputSuppressed, this,
             [this](const QString& message) { statusBar()->showMessage(message, 10000); });
     connect(c, &WorkspaceController::broadcastModeChanged, this, [this](BroadcastMode) { updateStatus(); });
+    connect(c, &WorkspaceController::transferActiveChanged, this, [this](PaneId, bool) { updateActions(); });
+    connect(c, &WorkspaceController::paneStatusChanged, this, [this](PaneId, PaneStatus) { updateActions(); });
     connect(m_view, &WorkspaceView::tabContextMenuRequested, this, &MainWindow::showTabMenu);
     connect(m_view, &WorkspaceView::tabRenameRequested, this, &MainWindow::promptRename);
 }
@@ -498,6 +601,16 @@ void MainWindow::updateActions() {
         action(ActionId::SerialToggleDtr)->setChecked(open && serial->dtr());
         action(ActionId::SerialToggleRts)->setChecked(open && serial->rts());
         action(ActionId::SerialToggleRts)->setEnabled(open && serial->config().flowControl != st::conn::FlowControl::RtsCts);
+    }
+    {
+        // File transfers: over an open connection that can carry them (not a local shell), one at a time per pane.
+        const TerminalTransfer* t = currentTransfer();
+        const bool canStart = t != nullptr && t->available();
+        for (ActionId id : {ActionId::TransferReceiveZmodem, ActionId::TransferSendZmodem, ActionId::TransferReceiveYmodem,
+                            ActionId::TransferSendYmodem, ActionId::TransferReceiveXmodem, ActionId::TransferSendXmodem}) {
+            action(id)->setEnabled(canStart);
+        }
+        action(ActionId::TransferCancel)->setEnabled(t != nullptr && t->active());
     }
     action(ActionId::StopLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||
                                               state == st::terminal::TerminalRecorder::State::Paused ||

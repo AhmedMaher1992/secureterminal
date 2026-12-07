@@ -25,6 +25,7 @@ struct StreamTransport::Shared {
     std::string staging;  // peer -> terminal, waiting for the GUI thread
     bool drainPosted = false;
     std::string input;    // terminal -> peer, not yet given to the codec
+    std::string binary;   // file-transfer bytes, not yet given to the codec (no newline mapping)
     bool inputOverflowReported = false;
     bool resizePending = false;
     int columns = 80;
@@ -32,6 +33,7 @@ struct StreamTransport::Shared {
     bool paused = false;
     Clock::time_point lastInput{};
     std::atomic<bool> localEcho{false};
+    std::atomic<bool> binaryMode{false};  // a file transfer runs: received bytes without line mapping
     std::atomic<bool> done{false};
 };
 
@@ -70,6 +72,7 @@ void StreamTransport::open() {
     shared->columns = m_size.columns;
     shared->rows = m_size.rows;
     shared->paused = m_paused;
+    shared->binaryMode = m_binaryMode;
     m_shared = shared;
     std::unique_ptr<StreamDevice> device = createDevice();
     std::unique_ptr<StreamCodec> codec = createCodec();
@@ -93,6 +96,7 @@ void StreamTransport::open() {
             std::string toPeer;
             std::string toTerminal;
             std::string input;
+            std::string binary;
             std::vector<char> buffer(kReadChunk);
             codec->opened(toPeer);
             shared->localEcho = codec->wantsLocalEcho();
@@ -106,6 +110,7 @@ void StreamTransport::open() {
                 {
                     std::lock_guard lock(shared->mutex);
                     input.swap(shared->input);
+                    if (toPeer.size() < kStagingHighWater) binary.swap(shared->binary);  // only while the device keeps up
                     resize = shared->resizePending || !sizeSent;
                     shared->resizePending = false;
                     columns = shared->columns;
@@ -120,6 +125,10 @@ void StreamTransport::open() {
                 if (!input.empty()) {
                     codec->fromTerminal(input, toPeer);
                     input.clear();
+                }
+                if (!binary.empty()) {
+                    codec->fromTerminalBinary(binary, toPeer);
+                    binary.clear();
                 }
                 if (auto e = device->service()) {
                     error = std::move(e);
@@ -152,7 +161,8 @@ void StreamTransport::open() {
                         if (n == 0) break;
                         m_received += n;
                         toTerminal.clear();
-                        codec->fromPeer(std::string_view(buffer.data(), n), toTerminal, toPeer);
+                        if (shared->binaryMode) codec->fromPeerBinary(std::string_view(buffer.data(), n), toTerminal, toPeer);
+                        else codec->fromPeer(std::string_view(buffer.data(), n), toTerminal, toPeer);
                         shared->localEcho = codec->wantsLocalEcho();
                         if (!toTerminal.empty()) {
                             bool post = false;
@@ -260,6 +270,34 @@ void StreamTransport::write(const QByteArray& data) {
     }
     if (overflow) emit notice(tr("Input is arriving faster than the connection can send it; some typed or pasted text was dropped."));
     wakeWorker();
+}
+
+void StreamTransport::writeBinary(const QByteArray& data) {
+    if (data.isEmpty() || m_state != TransportState::Open || !m_shared) return;
+    {
+        std::lock_guard lock(m_shared->mutex);
+        m_shared->binary.append(data.constData(), static_cast<std::size_t>(data.size()));
+    }
+    wakeWorker();
+}
+
+void StreamTransport::setBinaryMode(bool on) {
+    m_binaryMode = on;
+    if (m_shared) m_shared->binaryMode = on;
+}
+
+std::size_t StreamTransport::discardPendingWrite() {
+    if (!m_shared) return 0;
+    std::lock_guard lock(m_shared->mutex);
+    const std::size_t n = m_shared->binary.size();
+    m_shared->binary.clear();  // file-transfer bytes only; typed input is not touched
+    return n;
+}
+
+std::size_t StreamTransport::pendingWrite() const {
+    if (!m_shared) return 0;
+    std::lock_guard lock(m_shared->mutex);
+    return m_shared->input.size() + m_shared->binary.size();
 }
 
 void StreamTransport::resize(st::terminal::TerminalSize size) {

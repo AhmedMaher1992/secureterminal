@@ -57,6 +57,8 @@ public:
     void resize(st::terminal::TerminalSize size) override;
     [[nodiscard]] st::terminal::TransportState state() const override { return m_state; }
     void setOutputPaused(bool paused) override;
+    [[nodiscard]] std::size_t pendingWrite() const override;
+    std::size_t discardPendingWrite() override;
 
     [[nodiscard]] SshState sshState() const noexcept { return m_sshState; }
     [[nodiscard]] const SshSessionConfig& config() const noexcept { return m_config; }

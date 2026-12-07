@@ -168,6 +168,11 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
             [this, pane](bool active, int, quint64 requests) { emit agentForwardingChanged(pane, active, requests); });
     connect(term.get(), &ActiveTerminal::connectionEnded, this,
             [this, pane](const st::ssh::ConnectionEnd& end, const QString& reason) { onConnectionEnded(pane, end, reason); });
+    term->transfer()->setDialogs(m_transferDialogs);
+    term->transfer()->setAutoDetect(m_transferAutoDetect);
+    connect(term->transfer(), &TerminalTransfer::progressChanged, this,
+            [this, pane](const st::sftp::TransferProgress& p) { emit transferProgress(pane, p); });
+    connect(term->transfer(), &TerminalTransfer::activeChanged, this, [this, pane](bool active) { emit transferActiveChanged(pane, active); });
     connect(term.get(), &ActiveTerminal::cleanExit, this, [this, pane] {
         QTimer::singleShot(0, this, [this, pane] {
             if (m_ws.pane(pane) != nullptr) {
@@ -176,6 +181,16 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
         });
     });
     m_terminals[pane] = std::move(term);
+}
+
+void WorkspaceController::setTransferDialogs(TerminalTransferDialogs dialogs) {
+    m_transferDialogs = std::move(dialogs);
+    for (auto& [pane, term] : m_terminals) term->transfer()->setDialogs(m_transferDialogs);
+}
+
+void WorkspaceController::setTransferAutoDetect(bool on) {
+    m_transferAutoDetect = on;
+    for (auto& [pane, term] : m_terminals) term->transfer()->setAutoDetect(on);
 }
 
 void WorkspaceController::destroyTerminal(PaneId pane) {
@@ -815,7 +830,7 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
     for (PaneId id : targets) {
         ActiveTerminal* target = terminal(id);
         const Pane* pane = m_ws.pane(id);
-        if (target != nullptr && pane != nullptr && isLive(pane->status)) target->session()->sendBytes(bytes);
+        if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) target->session()->sendBytes(bytes);
     }
 }
 
@@ -855,7 +870,7 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     for (PaneId id : targets) {
         ActiveTerminal* target = terminal(id);
         const Pane* pane = m_ws.pane(id);
-        if (target != nullptr && pane != nullptr && isLive(pane->status)) target->session()->paste(text);
+        if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) target->session()->paste(text);
     }
 }
 

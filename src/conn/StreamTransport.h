@@ -44,9 +44,13 @@ public:
     void open() override;
     void close() override;
     void write(const QByteArray& data) override;
+    void writeBinary(const QByteArray& data) override;
+    [[nodiscard]] std::size_t pendingWrite() const override;
+    std::size_t discardPendingWrite() override;
     void resize(st::terminal::TerminalSize size) override;
     [[nodiscard]] st::terminal::TransportState state() const override { return m_state; }
     void setOutputPaused(bool paused) override;
+    void setBinaryMode(bool on) override;
 
     [[nodiscard]] std::optional<ConnError> lastError() const { return m_lastError; }
     [[nodiscard]] std::uint64_t bytesReceived() const noexcept { return m_received.load(); }
@@ -83,6 +87,7 @@ private:
     StreamDevice* m_device = nullptr;  // guarded by m_controlMutex
     bool m_closeRequested = false;
     bool m_paused = false;
+    bool m_binaryMode = false;
     st::terminal::TerminalSize m_size{80, 24};
     std::atomic<std::uint64_t> m_received{0};
     std::atomic<std::uint64_t> m_sent{0};

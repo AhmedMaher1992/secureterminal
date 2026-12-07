@@ -51,6 +51,10 @@ struct SshSessionCallbacks {
 class SshSession {
 public:
     static constexpr std::size_t kInputCapacity = 16 * 1024 * 1024;  // bounded: write() fails when full
+    /// Bytes accepted by write() and not yet sent on the channel.
+    [[nodiscard]] std::size_t pendingInput() const;
+    /// Drops input not yet given to the channel (returns the bytes dropped; they are wiped).
+    std::size_t discardPendingInput();
 
     SshSession(SshSessionConfig config, std::shared_ptr<st::security::HostKeyStore> hostKeys,
                std::shared_ptr<SshInteraction> interaction, SshSessionCallbacks callbacks);
@@ -98,7 +102,7 @@ private:
     std::mutex m_doneMutex;
     std::condition_variable m_doneCv;
 
-    std::mutex m_inputMutex;
+    mutable std::mutex m_inputMutex;
     std::string m_input;  // bounded by kInputCapacity; wiped after it is consumed
     std::atomic<std::uint32_t> m_pendingSize{0};
     std::atomic<bool> m_resizeDirty{false};

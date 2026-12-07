@@ -36,6 +36,7 @@ class StreamTransport;
 namespace st::ui {
 
 class TerminalView;
+class TerminalTransfer;
 
 /// One running terminal: it owns the TerminalSession (engine), the transport and the TerminalView and nothing else.
 /// It knows nothing about tabs, splits or saved sessions; the workspace controller owns it through a pane id.
@@ -56,6 +57,8 @@ public:
     [[nodiscard]] TerminalView* view() const noexcept { return m_view; }
     [[nodiscard]] st::terminal::TerminalSession* session() const noexcept { return m_session.get(); }
     [[nodiscard]] st::terminal::TerminalTransport* transport() const noexcept { return m_transport.get(); }
+    /// File transfers (X/Y/ZMODEM) over the current connection.
+    [[nodiscard]] TerminalTransfer* transfer() const noexcept { return m_transfer.get(); }
     [[nodiscard]] st::workspace::PaneStatus status() const noexcept { return m_status; }
     [[nodiscard]] const QString& title() const noexcept { return m_title; }
     [[nodiscard]] bool hasStarted() const noexcept { return m_transport != nullptr; }
@@ -115,10 +118,11 @@ protected:
 private:
     void setStatus(st::workspace::PaneStatus status);
     void startAutomaticLogging();
-    void attach(std::unique_ptr<st::terminal::TerminalTransport> transport);
+    void attach(std::unique_ptr<st::terminal::TerminalTransport> transport, bool transfers = false, bool escapeControl = false);
 
     st::workspace::PaneId m_pane;
     std::unique_ptr<st::terminal::TerminalSession> m_session;
+    std::unique_ptr<TerminalTransfer> m_transfer;  // X/Y/ZMODEM over this terminal's connection
     std::unique_ptr<st::terminal::TerminalTransport> m_transport;
     QPointer<TerminalView> m_view;  // normally parented to the workspace view; deleted by us first
     QPointer<st::shell::LocalShellTransport> m_local;

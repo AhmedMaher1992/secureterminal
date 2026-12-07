@@ -44,6 +44,9 @@ public:
     void receive(std::string_view in, std::string& terminal, std::string& reply);
     /// Bytes typed or pasted in the terminal -> bytes for the server.
     void send(std::string_view typed, std::string& out);
+    /// File-transfer bytes -> bytes for the server: no end-of-line mapping; IAC is doubled and, unless our side
+    /// transmits in BINARY mode, a CR is sent as CR NUL so that the server delivers exactly the bytes given.
+    void sendBinary(std::string_view data, std::string& out);
     /// The terminal size; sent as NAWS when that option is enabled (now, or once it becomes enabled).
     void setWindowSize(int columns, int rows, std::string& reply);
 

@@ -17,6 +17,7 @@
 #include "ssh/Reconnect.h"
 #include "conn/ConnConfig.h"
 #include "ssh/SshConfig.h"
+#include "ui/TerminalTransfer.h"
 #include "workspace/WorkspaceModel.h"
 
 class QWidget;
@@ -143,6 +144,10 @@ public:
     /// Tests: serial panes open ports made by this factory instead of the Win32 COM port.
     void setSerialPortFactory(std::function<std::unique_ptr<st::conn::SerialPort>()> factory) { m_serialPorts = std::move(factory); }
     void setCleartextSecretConfirmation(CleartextSecretConfirmation confirm) { m_confirmCleartextSecret = std::move(confirm); }
+    /// File transfers (X/Y/ZMODEM): the questions every terminal asks, and ZMODEM auto-detection (offers only).
+    void setTransferDialogs(TerminalTransferDialogs dialogs);
+    void setTransferAutoDetect(bool on);
+    [[nodiscard]] bool transferAutoDetect() const noexcept { return m_transferAutoDetect; }
     void setBroadcastMode(BroadcastMode mode);
     void setBroadcastPanes(std::vector<st::workspace::PaneId> panes);
     [[nodiscard]] BroadcastMode broadcastMode() const noexcept { return m_broadcastMode; }
@@ -193,6 +198,9 @@ signals:
     void reconnectStateChanged(st::workspace::PaneId pane);
     void agentForwardingChanged(st::workspace::PaneId pane, bool active, quint64 requests);
     void logonStateChanged(st::workspace::PaneId pane);  // a scheduler appeared, vanished or changed phase
+    /// A pane's file transfer started, progressed or ended (for the Terminal Transfers panel).
+    void transferProgress(st::workspace::PaneId pane, const st::sftp::TransferProgress& progress);
+    void transferActiveChanged(st::workspace::PaneId pane, bool active);
 
 private:
     struct Origin {
@@ -210,6 +218,8 @@ private:
     void launchNow(st::workspace::PaneId pane);
     std::optional<st::workspace::PaneId> openUnsaved(std::string title, Origin origin, Placement placement);
     CleartextSecretConfirmation m_confirmCleartextSecret;
+    TerminalTransferDialogs m_transferDialogs;
+    bool m_transferAutoDetect = true;
     std::function<std::unique_ptr<st::conn::SerialPort>()> m_serialPorts;
     void startPhase10(ActiveTerminal& term, const std::optional<st::conn::TelnetConfig>& telnet,
                       const std::optional<st::conn::RawTcpConfig>& raw, const std::optional<st::conn::SerialConfig>& serial);

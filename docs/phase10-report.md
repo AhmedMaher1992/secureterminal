@@ -13,6 +13,10 @@ afterwards; results are recorded against them in the sections that follow.)
 | T4 | 1.2 | The recorder queue never holds more than its hard cap (64 MiB) per recorder; at the cap it fails visibly as before, it never blocks or slows the terminal |
 | T5 | 1.3 | A directory transfer interrupted mid-way resumes every partially transferred file from its verified offset (sha256 equal at the end); dragging a remote file to Explorer completes the drop without waiting for the download |
 | T6 | 1.4 | OSC 8 targets survive scrolling into history; history stays within 84-101 bytes per plain line as measured in Phase 1 (`bench_terminal` history fill), and a line with a link costs at most its target length plus 16 bytes extra |
+| T7 | 5 | ZMODEM against lrzsz in the Docker container, Debug build, engine time (first to last protocol byte): download and upload over SSH >= 10 MiB/s, over Telnet >= 8 MiB/s, at 64 MiB and (SSH) 1 GiB, sha256 equal on both ends. Written 2026-12-07 after Step 0, before the next measurement |
+| T8 | 5 | Fixed cost of one ZMODEM transfer (from typing `sz` to the pane being back in terminal mode, minus the time the data needs at the T7 rate) <= 150 ms; a 1 MiB download over SSH completes in <= 0.4 s |
+| T9 | 5 | After any end (done, cancelled here or remotely, failed, refused, hostile input) the pane is back in terminal mode within 5.5 s (the 5 s drain limit), the remote program was sent the cancel sequence (except after Done or a remote cancel) and the shell answers a typed command within 10 s |
+| T10 | 5 | X/YMODEM have no speed target (one block per round trip): they complete with sha256 equal, and their rate is reported |
 
 ## Part 1: carry-overs and test evidence
 
@@ -92,3 +96,182 @@ Part 1 Debug suite with Docker: 64/64 CTest entries passed; QtTest 1139 passed, 
   replug, the main-window Serial Line actions, enumeration filtering and order.
 * Part 4 Debug suite with Docker: 70/70 CTest entries passed; QtTest 1198 passed, 0 failed, 2 skipped (the same two:
   `test_localshell::realVimWhenAvailable`, `pwshWhenInstalled`).
+
+## Part 5: X/Y/ZMODEM
+
+### Step 0: state at the start of the completion run (before any change)
+
+Full Debug build, then `ctest -R "^(test_xfer|test_xfer_ui|fuzz_xmodem_replay|fuzz_zmodem_replay|test_xfer_docker)$"`
+(log: `build/p10/step0.txt`, QtTest logs in `build/p10/step0-qtest/`):
+
+| Suite | Result |
+|---|---|
+| `test_xfer` | 19 passed, 0 failed, 0 skipped |
+| `test_xfer_ui` | 12 passed, 0 failed, 0 skipped |
+| `fuzz_xmodem_replay`, `fuzz_zmodem_replay` | passed |
+| `test_xfer_docker` | 3 passed, 4 failed, 0 skipped: `oneGibRoundTripOverSsh` (download 1 GiB passed at 15.91 MiB/s, the upload back failed), `xAndYmodemFromTheMenu` (YMODEM upload: "the receiver did not start within 60 s"), `interruptedTransfersResume` (the shell did not answer after the receiver was killed during an upload), `hostileRemoteStreams` (a hex-header ZFILE was never offered) |
+
+Two stale containers were running (`securet-sshd-28740-*`, created 14:18, and `securet-sshd-39856-*`, created 04:16);
+neither owning process existed. The fixture removed containers only from `stop()` and its destructor, which a test
+process killed by a timeout (or a `docker rm` that failed without a message) never runs. The fixture now removes
+`securet-test` containers and networks whose owning process (the PID in the name) is gone, once per test process, and
+reports a failed removal; the Step 0 run removed both ("removed orphaned test container ... (its test process is gone)").
+
+### Defects found and fixed in the product (each with a test that failed before the fix)
+
+| Defect | Cause | Fix | Test |
+|---|---|---|---|
+| Every ZMODEM upload that took longer than 10 s failed against lrz (Step 0: the 1 GiB upload; reproduced at 28 MB of 400 MiB) | While streaming, the sender's block timeout repeated its last header into the data stream; lrz saw a damaged packet and asked to resume | No timeout repeats while streaming (the receiver answers only on errors) | `test_xfer::longStreamingNeverInterruptsTheData` |
+| After one damaged packet, lrz gave up with a cancel | lrz asks to resume (ZRPOS) several times; the sender restarted for every copy, each restart damaging the previous one | Copies of a ZRPOS for the position just restarted at are ignored for max(1 s, 3 round trips); at most 10 restarts per position | `test_xfer::duplicatedResumeRequestsDoNotCauseAStorm` |
+| A 1 MiB ZMODEM download took 1.24 s (Step 0), the shell prompt after a transfer was lost | lsz exits after ZFIN without "OO"; the receiver waited 1 s for it and swallowed the prompt | The first byte after ZFIN that is not "O" or a header ends the session; everything after the protocol end goes to the screen | `test_xfer::sessionEndHandsTheRestBackToTheTerminal`, `test_xfer_ui::remoteSendIsOfferedConfirmedAndReceived` (REMOTE-PROMPT) |
+| A ZFILE or ZDATA sent with a hex header was never offered (hostile test, Step 0) | The hex header's CR LF XON trailer was read as the first data bytes | The decoder skips exactly that trailer (CR, LF, optional XON) | `test_xfer::hexHeadersBeforeDataAreAccepted` |
+| YMODEM upload to rb never started (Step 0) | This lrb build sends its first 'C' only after a byte arrived | The X/YMODEM sender starts with one NUL (line noise to any receiver); a 'C' or NAK that arrived just before the user chose Send starts the send | `test_xfer_docker::xAndYmodemFromTheMenu` |
+| The remote shell did not answer after a cancel (Step 0) | lsz needs more than the 5 CAN we sent while streaming (it consumes one before checking) | 10 CAN + 10 backspaces everywhere, as lrzsz sends; every end other than Done or a remote cancel sends it (`Engine::ensureRemoteStopped`) | `test_xfer_docker::interruptedTransfersResume` |
+| After a cancel, megabytes of queued transfer data still reached the remote shell | Data already handed to the transport was sent after the cancel | Unsent transfer data is dropped before the cancel sequence (`TerminalTransport::discardPendingWrite`) | `test_xfer_docker::interruptedTransfersResume` |
+| Raw TCP / serial "received LF as CR LF" would corrupt received files | The mapping ran in the transport before the transfer saw the bytes | `TerminalTransport::setBinaryMode` while a transfer runs | `test_xfer_ui::remoteSendIsOfferedConfirmedAndReceived` (runs with the mapping on) |
+| The summary showed the last file's bytes and an instantaneous rate | Per-file counters | Batch totals (`Progress::bytesCompleted`), rate = bytes that travelled / elapsed | `test_xfer_docker` summary lines |
+
+### Rules of the original Part 5, each with a test that fails without it
+
+Checked by mutation (`build/p10/mutations-final.txt`): the rule was removed from the product, the test was built and
+run, and the source restored afterwards.
+
+| Rule | Mutation | Test | Result |
+|---|---|---|---|
+| Received bytes bypass the terminal during a transfer | the filter returns the data to the terminal | `test_xfer_ui::remoteSendIsOfferedConfirmedAndReceived` | fails as required |
+| Keyboard and broadcast input skip the pane | the three guards removed (session `sendBytes`, terminal replies, the controller's keyboard/paste routing) | `test_xfer_ui::inputAndBroadcastSkipTheTransferPane` | fails as required (removing only two of the three did not make it fail: the rule is enforced in depth) |
+| Receiving needs a confirmation that shows names and destination | every offered file answered Overwrite without asking | `test_xfer_ui::existingFileIsNotReplacedUnasked` | fails as required |
+| Remote names go through the SFTP sanitisation | the raw remote name used | `test_xfer_ui::hostileRemoteNamesAreRefused` | fails as required |
+| A remote-initiated send reads only picked files | the source adds the picked file's folder | `test_xfer_ui::remoteReceiveGetsOnlyThePickedFiles` | fails as required |
+| ZCOMMAND is always refused | ZCOMMAND ignored instead of refused | `test_xfer::hostileZmodemInputIsRefused` | fails as required |
+| (fix) no header repeated into streaming data | streaming timeout repeats the header again | `test_xfer::longStreamingNeverInterruptsTheData` | fails as required |
+| (fix) ZRPOS copies do not restart | copies restart again | `test_xfer::duplicatedResumeRequestsDoNotCauseAStorm` | fails as required |
+| (fix) output after the protocol end is shown | trailing bytes dropped | `test_xfer_ui::remoteSendIsOfferedConfirmedAndReceived` | fails as required |
+
+The questions themselves (`TerminalTransferDialogs::defaults`) are checked by
+`test_xfer_ui::defaultQuestionsShowNameDestinationAndSafeDefaults` (the file question names the file and the folder;
+the default for an existing file is Skip, for an offer Decline).
+
+### lrzsz limitation (not fixed: outside the product)
+
+lrb and lrx (this lrzsz build) take every data block and never answer the final EOT. Shown without SecureTerminal:
+`socat EXEC:"lsx -k s.bin",pty,raw,echo=0 EXEC:"lrx x.bin",pty,raw,echo=0` wrote all 262,144 bytes and was still
+waiting after 60 s; `lsb -> lrb` did not start in 120 s; `lsz -> lrz` completed at once. The test therefore checks that
+every byte arrived (sha256) and records the missing end handshake as an expected failure (XFAIL, twice: YMODEM and
+XMODEM upload).
+
+### Defects found during the gate runs (each with a test that failed before the fix)
+
+| Defect | Cause | Fix | Test |
+|---|---|---|---|
+| An XMODEM upload to lrx spent 13 s before its first block got through | The sender's start-up NUL arrived together with block 1; lrx took the NUL for line noise, purged its input (block 1 with it) and asked again with 'C'; while waiting for block 1's ACK the sender ignored 'C' and waited for its block timeout | While block 1 waits for its ACK, a 'C' from a CRC receiver repeats block 1 at once (as lsz does) | `test_xfer::xmodemResendsTheFirstBlockOnARepeatedRequest` (failed before: no output after the second 'C'); XMODEM upload 1 MiB 14.82 s before, 1.36-1.81 s after |
+| The cancel sequence was not reported by `TerminalTransfer::traffic` | `stopRemote()` wrote it without emitting the signal that documents every byte exchanged | Emitted | `test_xfer_docker` (the T9 probe reads it) |
+| `test_xfer_ui::hostileRemoteNamesAreRefused` failed in the first gate run | The test checked `%TEMP%\escape.txt`; the M4 mutation run (sanitisation removed) had left that file there | The test now receives two levels below its own temporary directory, so an escape could only land inside it | passes (14 of 14) |
+
+The `%TEMP%\escape.txt` left by the mutation run (1 byte, written 2026-12-07 18:30) is outside build output and was not
+deleted.
+
+### Measurement method: QtTest's wait was in every round trip
+
+The first measurements (Step 0 and the gate run below) waited for the end of a transfer with `QTest::qWaitFor`, which
+sleeps the GUI thread for 10 ms between its checks. Every protocol step that needs the GUI thread (each round trip, each
+delivery of received data) waited for that sleep: a 1 MiB download (two files, eight round trips) showed 0.32 s and
+X/YMODEM 20 ms per 1 KiB block. The application's event loop does not sleep. `test_xfer_docker` now waits in a
+`QEventLoop` that the transfer's own signals end (`waitActive`, `waitProgress`); the product was not changed for this.
+With that wait, the same 1 MiB download takes 0.09-0.11 s and X/YMODEM about 2 ms per block. The traces
+(`ST_XFER_TRACE=1`, `build/p10/trace1.txt`) show both.
+
+### Gate runs
+
+1. `build/p10/part5-debug.txt` (full Debug suite with Docker, before the fixes above): 66 of 75 passed, 9 failed. The
+   machine was saturated during the run: one Firefox process used about 15 of 20 logical cores (76 CPU-seconds in
+   5 s, measured afterwards). ZMODEM ran at 1.2-2.2 MiB/s, YMODEM 1 MiB took 72 s, the run took 5,956 s. Failed:
+   `test_ssh_integration`, `test_ssh_realworld`, `test_sftp_ui`, `test_agent_docker`, `test_session`, `test_conpty`,
+   `test_localshell` (time limits and sessions that never became ready), `test_xfer_docker` (both 1 GiB rows hit the
+   900 s limit, then the 2,400 s CTest timeout killed the suite and left container `securet-sshd-37428-*` behind; the
+   next run's reaper removed it) and `test_xfer_ui` (the leftover file above). QtTest: 1,216 passed, 12 failed,
+   3 skipped. Not counted as a result.
+2. `build/p10/part5-debug2.txt` (the user closed Firefox; Docker Desktop's window and the Everything indexer still used
+   about 2.5 cores): **75 of 75 passed** in 1,169 s. QtTest totals over 68 suites: 1,245 passed, 0 failed, 2 skipped
+   (`test_localshell`: vim.exe and pwsh.exe are not installed), 2 expected failures (XFAIL: the lrzsz EOT limitation,
+   YMODEM and XMODEM upload).
+3. After the fixes above: `test_xfer` 24/24, `test_xfer_ui` 14/14, `test_xfer_docker` 10/10 (2 XFAIL), 0 skipped;
+   `fuzz_xmodem_replay` and `fuzz_zmodem_replay` passed (`build/p10/part5-final-xfer.txt`, `part5-final-fuzz.txt`).
+   The changes since run 2 are limited to `src/xfer/Xmodem.cpp` (one condition) and `src/ui/TerminalTransfer.cpp`
+   (one signal); the full suites run again in Part 7.
+
+### Results against T7-T10
+
+ZMODEM engine rate (first to last protocol byte) in MiB/s, Debug build, lrzsz in Docker, sha256 equal on both ends in
+every run. Three runs with the event-loop wait (`xferdocker-final`, `xfer-t9`, `part5-final-xfer`); the gate run 2
+(QtTest wait) for comparison.
+
+| Transfer | Target | Runs with event-loop wait (min-max) | Gate run 2 | T7 |
+|---|---|---|---|---|
+| SSH download 64 MiB | >= 10 | 14.18-15.87 | 15.79 | met |
+| SSH upload 64 MiB | >= 10 | 18.61-24.41 | 15.33 | met |
+| SSH download 1 GiB | >= 10 | 12.40-15.97 | 16.41 | met |
+| SSH upload 1 GiB | >= 10 | 20.92-24.33 | 16.37 | met |
+| Telnet download 64 MiB | >= 8 | 10.22-12.40 | 12.89 | met |
+| Telnet upload 64 MiB | >= 8 | 8.89-12.93 | 12.28 | met |
+| Telnet download 1 GiB | >= 8 | 9.34-13.46 | 13.24 | met |
+| Telnet upload 1 GiB | >= 8 | 12.72-14.05 | 12.56 | met |
+
+The spread between runs (up to 1.5x on one row) follows the machine: the receiving side writes every byte to disk under
+Defender real-time protection (enabled; checked read-only), and Docker Desktop shares the same cores. The lowest value
+of each row is above its target.
+
+**T8** (fixed cost <= 150 ms; 1 MiB over SSH <= 0.4 s). The 1 MiB case is a two-file batch (1 MiB and a 41-byte file:
+eight protocol round trips). Fixed cost = total from typing `sz` to terminal mode, minus 1 MiB at the same run's 64 MiB
+rate.
+
+| | Total | Fixed cost | Target |
+|---|---|---|---|
+| SSH, 1 MiB | 0.09-0.11 s | 27-43 ms | met (both parts) |
+| Telnet, 1 MiB | 0.23-0.27 s | 148-172 ms (148, 149, 158, 172 in four runs) | **missed in 2 of 4 runs** |
+
+The Telnet trace shows where the time goes: the start (`sz` typed to the first ZRQINIT) takes 44-48 ms instead of
+3-7 ms over SSH, and twice a small packet from the remote side (the second file's ZEOF, then ZFIN) arrives 42-43 ms
+after the packet before it, while nothing is outstanding on our side. Same container, same lsz, same Docker port
+proxy: over SSH these steps take 1-2 ms. That is the remote writer's Nagle algorithm waiting for a delayed ACK (40 ms
+on Linux): busybox telnetd does not set TCP_NODELAY, and its TCP peer is Docker's port proxy, not SecureTerminal (our
+side sets TCP_NODELAY already). The end on our side takes 2-5 ms. There is no change in the product that removes a
+delay inside the server and its proxy; the miss stays open (see open items). The fixed 1 s end delay found in Step 0
+(lsz without "OO") is gone: the end now takes 1-12 ms.
+
+**T9** (back in terminal mode <= 5.5 s, cancel sequence sent, shell answers <= 10 s): met. Measured by `EndProbe` in
+`test_xfer_docker` (XFER-END lines), two runs (`xfer-t9`, `part5-final-xfer`):
+
+| End | Terminal mode after | Cancel sequence | Shell answered after |
+|---|---|---|---|
+| Download cancelled here, SSH / Telnet | 322-738 ms / 777-780 ms | sent | 31-61 ms / 62-77 ms |
+| Upload cancelled after the remote receiver was killed, SSH / Telnet | 323-328 ms / 349-366 ms | sent | after Ctrl+C (the remainder already inside the SSH channel and the remote pty reaches the shell; see xfer.md) |
+| ZCOMMAND refused, SSH / Telnet | 318-321 ms / 312-317 ms | sent | the replay script holds the shell for 3 s by design; answered within the 30 s check |
+| Garbage after ZRQINIT, cancelled here, SSH / Telnet | 302-319 ms / 301-313 ms | sent | as above |
+| Done (path-name replay, received as `evil.txt`) | - | not sent (checked) | answered |
+
+A cancel from the remote side is covered by `test_xfer_ui::cancelDuringATransferStopsBothSides` (terminal mode within
+its 5 s check).
+
+**T10** (X/YMODEM complete with sha256 equal, rate reported): met for the data (sha256 equal in all four directions);
+the two uploads end with the known lrzsz EOT limitation (XFAIL). Rates over SSH, 1 MiB in 1K blocks: YMODEM download
+0.39-0.44, upload 0.49-0.60; XMODEM download 0.43-0.61, upload 0.55-0.74 MiB/s (after the 'C' fix; 0.07 before).
+
+### Resume and hostile input over SSH and Telnet
+
+`interruptedTransfersResume`: download cancelled after > 20 MiB, sent again and resumed from the kept part after the
+ZCRC check (SSH: kept 37,060,608 bytes, resumed from 37,060,608; Telnet: 35,090,432 / 35,090,432); upload interrupted
+by killing lrz once the remote file held > 8 MiB, then `rz -r` resumed (SSH 9,109,504 / 9,109,504; Telnet
+9,175,040 / 9,175,040). sha256 equal at the end in all four cases. `hostileRemoteStreams`: ZCOMMAND refused and
+`/tmp/pwned` not created; `../../../evil.txt` received as `evil.txt` in the chosen folder only; garbage after a ZRQINIT
+cancelled and the pane usable. Both protocols.
+
+### Downloads in Part 5
+
+* `https://ohse.de/uwe/releases/lrzsz-0.12.20.tar.gz`, 280,938 bytes, SHA-256
+  `c28b36b14bddb014d9e9c97c52459852f97bd405f89113f30bee45ed92728ff1` (checked by `sha256sum -c` in the Dockerfile; the
+  build fails on a mismatch). Built from source in the test image because Alpine 3.20 does not package lrzsz.
+* Alpine 3.20 `build-base` (the compiler toolchain meta-package) from the Alpine package mirrors, installed as the
+  virtual package `.lrzsz-build` and removed again in the same image layer: the test image does not contain it. The
+  resolved package list was not captured in a log at the time, and checking it now would need network access.
+* Nothing else; all later image builds used the layer cache (`ST_TEST_DOCKER_OFFLINE=1`).

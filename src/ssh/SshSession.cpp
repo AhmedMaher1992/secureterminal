@@ -45,6 +45,19 @@ void SshSession::start() {
     m_thread = std::jthread([this] { run(m_stopSource.get_token()); });
 }
 
+std::size_t SshSession::pendingInput() const {
+    std::lock_guard lock(m_inputMutex);
+    return m_input.size();
+}
+
+std::size_t SshSession::discardPendingInput() {
+    std::lock_guard lock(m_inputMutex);
+    const std::size_t n = m_input.size();
+    st::security::secureZero(m_input.data(), m_input.size());
+    m_input.clear();
+    return n;
+}
+
 bool SshSession::write(const char* data, std::size_t size) {
     if (!m_accepting.load() || size == 0) {
         return false;

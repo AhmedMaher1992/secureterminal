@@ -31,6 +31,10 @@ class QDockWidget;
 class QLabel;
 class QMenu;
 class QTabWidget;
+class QTableView;
+namespace st::sftp {
+class SftpTransferModel;
+}
 
 namespace st::conn {
 class SerialTransport;
@@ -46,6 +50,7 @@ class SftpController;
 class ForwardingController;
 class ForwardingView;
 class TerminalView;
+class TerminalTransfer;
 class WorkspaceView;
 
 /// The application window: builds the UI, connects actions (see ShortcutRegistry) to the WorkspaceController and shows
@@ -69,7 +74,13 @@ public:
     [[nodiscard]] ForwardingController& forwarding() noexcept { return *m_forwarding; }
     [[nodiscard]] QTabWidget* forwardingTabs() const noexcept { return m_fwdTabs; }
     [[nodiscard]] QDockWidget* forwardingDock() const noexcept { return m_fwdDock; }
+    /// Terminal file transfers (X/Y/ZMODEM) of every pane.
+    [[nodiscard]] QDockWidget* terminalTransfersDock() const noexcept { return m_xferDock; }
+    [[nodiscard]] st::sftp::SftpTransferModel* terminalTransferModel() const noexcept { return m_xferModel; }
+    [[nodiscard]] QTableView* terminalTransferView() const noexcept { return m_xferView; }
+    void cancelSelectedTerminalTransfers();
 #endif
+    [[nodiscard]] QAction* zmodemAutoDetectAction() const noexcept { return m_xferAutoDetect; }
     [[nodiscard]] QAction* action(ActionId id) const;
     /// Every action the command palette may offer (it shows only the enabled ones).
     [[nodiscard]] QList<QAction*> paletteActions() const;
@@ -123,6 +134,9 @@ private:
     QAction* addAction(ActionId id, std::function<void()> handler);
     /// The active pane's serial transport, or nullptr.
     [[nodiscard]] st::conn::SerialTransport* currentSerial() const;
+    /// The active pane's file-transfer controller, or nullptr.
+    [[nodiscard]] TerminalTransfer* currentTransfer() const;
+    void buildTransfersDock();
     void applyShortcut(ActionId id);
     void openShortcutEditor();
 
@@ -142,7 +156,12 @@ private:
     QTabWidget* m_fwdTabs = nullptr;
     QDockWidget* m_sftpDock = nullptr;
     QTabWidget* m_sftpTabs = nullptr;
+    QDockWidget* m_xferDock = nullptr;
+    st::sftp::SftpTransferModel* m_xferModel = nullptr;
+    QTableView* m_xferView = nullptr;
+    std::unordered_map<std::uint64_t, st::workspace::PaneId> m_xferPanes;  // transfer id -> pane
 #endif
+    QAction* m_xferAutoDetect = nullptr;
     std::unordered_map<int, QAction*> m_actions;
     QActionGroup* m_broadcastGroup = nullptr;
     std::array<QAction*, 4> m_broadcastActions{};

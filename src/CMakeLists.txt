@@ -115,6 +115,30 @@ target_include_directories(st_net PUBLIC ${ST_SRC_DIR})
 target_link_libraries(st_net PUBLIC st_ssh_core ws2_32)
 st_apply_compiler_settings(st_net)
 
+# Phase 10 file transfers. The engines (XMODEM, YMODEM, ZMODEM) and their disk side are standard C++ only and fuzzable;
+# st_xfer adds the worker thread that runs one transfer.
+add_library(st_xfer_core STATIC
+    xfer/Crc.cpp
+    xfer/Crc.h
+    xfer/Engine.h
+    xfer/FileHeader.cpp
+    xfer/FileHeader.h
+    xfer/TransferFiles.cpp
+    xfer/TransferFiles.h
+    xfer/Xmodem.cpp
+    xfer/Zmodem.cpp
+    xfer/Zmodem.h)
+target_include_directories(st_xfer_core PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_xfer_core PUBLIC st_sftp_core)
+st_apply_compiler_settings(st_xfer_core)
+
+add_library(st_xfer STATIC
+    xfer/TransferWorker.cpp
+    xfer/TransferWorker.h)
+target_include_directories(st_xfer PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_xfer PUBLIC st_xfer_core st_common Qt6::Core)
+st_apply_compiler_settings(st_xfer)
+
 # Phase 10 connections. The core (configs, newline mapping, the Telnet state machine) is standard C++ only and fuzzable;
 # st_conn adds the Qt transports, the TCP device and the Win32 serial port.
 add_library(st_conn_core STATIC
@@ -316,6 +340,8 @@ add_library(st_ui STATIC
     ui/LogonRunner.h
     ui/ReconnectScheduler.cpp
     ui/ReconnectScheduler.h
+    ui/TerminalTransfer.cpp
+    ui/TerminalTransfer.h
     ui/OpenSshImportDialog.cpp
     ui/OpenSshImportDialog.h
     ui/terminal/Highlighter.cpp
@@ -334,7 +360,7 @@ add_library(st_ui STATIC
     ui/terminal/TerminalView.cpp
     ui/terminal/TerminalView.h)
 target_include_directories(st_ui PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace st_conn Qt6::Widgets)
+target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace st_conn st_xfer Qt6::Widgets)
 if(ST_HAVE_SSH)
     target_sources(st_ui PRIVATE ui/SshDialogs.cpp ui/SshDialogs.h ui/SftpBrowser.cpp ui/SftpBrowser.h ui/SftpController.cpp ui/SftpController.h
         ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h)

@@ -15,6 +15,8 @@ void TelnetCodec::fromPeer(std::string_view data, std::string& toTerminal, std::
 
 void TelnetCodec::fromTerminal(std::string_view data, std::string& toPeer) { m_protocol.send(data, toPeer); }
 
+void TelnetCodec::fromTerminalBinary(std::string_view data, std::string& toPeer) { m_protocol.sendBinary(data, toPeer); }
+
 void TelnetCodec::resized(int columns, int rows, std::string& toPeer) {
     m_protocol.setWindowSize(columns, rows, toPeer);  // NAWS, once the server enabled it
     m_localEcho = m_protocol.localEcho();

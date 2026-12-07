@@ -50,6 +50,13 @@ const char* stableKey(ActionId id) {
         case ActionId::SerialToggleDtr: return "serial.toggle-dtr";
         case ActionId::SerialToggleRts: return "serial.toggle-rts";
         case ActionId::SerialSendBreak: return "serial.send-break";
+        case ActionId::TransferReceiveZmodem: return "transfer.receive-zmodem";
+        case ActionId::TransferSendZmodem: return "transfer.send-zmodem";
+        case ActionId::TransferReceiveYmodem: return "transfer.receive-ymodem";
+        case ActionId::TransferSendYmodem: return "transfer.send-ymodem";
+        case ActionId::TransferReceiveXmodem: return "transfer.receive-xmodem";
+        case ActionId::TransferSendXmodem: return "transfer.send-xmodem";
+        case ActionId::TransferCancel: return "transfer.cancel";
     }
     return "";
 }
@@ -89,6 +96,13 @@ std::vector<ActionDef> build() {
         {ActionId::SerialToggleDtr, Ses, "Serial: Toggle DTR", {}},
         {ActionId::SerialToggleRts, Ses, "Serial: Toggle RTS", {}},
         {ActionId::SerialSendBreak, Ses, "Serial: Send Break", {}},
+        {ActionId::TransferReceiveZmodem, Ses, "Transfer: Receive Files with ZMODEM...", {}},
+        {ActionId::TransferSendZmodem, Ses, "Transfer: Send Files with ZMODEM...", {}},
+        {ActionId::TransferReceiveYmodem, Ses, "Transfer: Receive Files with YMODEM...", {}},
+        {ActionId::TransferSendYmodem, Ses, "Transfer: Send Files with YMODEM...", {}},
+        {ActionId::TransferReceiveXmodem, Ses, "Transfer: Receive a File with XMODEM...", {}},
+        {ActionId::TransferSendXmodem, Ses, "Transfer: Send a File with XMODEM...", {}},
+        {ActionId::TransferCancel, Ses, "Transfer: Cancel", {}},
     };
     static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
                                                   "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};
