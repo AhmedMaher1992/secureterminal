@@ -541,18 +541,44 @@ std::optional<std::pair<UniqueSocket, UniqueSocket>> loopbackPair() {
         return std::nullopt;
     }
     // The listener is non-blocking and the connection is already completed on loopback; poll briefly for accept().
+    // Any local process could connect to the ephemeral listener first: only the connection whose remote end is our own
+    // client socket is accepted, everything else is closed (the pair carries jump-host traffic and agent requests).
+    sockaddr_in mine{};
+    int mineLen = sizeof mine;
+    if (getsockname(c, reinterpret_cast<sockaddr*>(&mine), &mineLen) != 0) {
+        return std::nullopt;
+    }
     UniqueSocket peer;
     for (int i = 0; i < 200 && !peer.valid(); ++i) {
-        peer = acceptTcp(server.get());
-        if (!peer.valid()) {
+        UniqueSocket candidate = acceptTcp(server.get());
+        if (!candidate.valid()) {
             Sleep(1);
+            continue;
         }
+        sockaddr_in theirs{};
+        int theirsLen = sizeof theirs;
+        if (getpeername(static_cast<SOCKET>(candidate.get()), reinterpret_cast<sockaddr*>(&theirs), &theirsLen) == 0 &&
+            theirs.sin_port == mine.sin_port && theirs.sin_addr.s_addr == mine.sin_addr.s_addr) {
+            peer = std::move(candidate);
+        }  // else: a foreign connection; closed when `candidate` goes out of scope
     }
     if (!peer.valid()) {
         return std::nullopt;
     }
     makeNonBlockingNoDelay(c);
     return std::make_pair(std::move(client), std::move(peer));
+}
+
+bool setBlocking(SocketHandle socket, bool blocking) noexcept {
+    u_long nonBlocking = blocking ? 0 : 1;
+    return ioctlsocket(static_cast<SOCKET>(socket), FIONBIO, &nonBlocking) == 0;
+}
+
+bool setIoTimeouts(SocketHandle socket, std::chrono::milliseconds timeout) noexcept {
+    const DWORD ms = static_cast<DWORD>(std::max<long long>(1, timeout.count()));
+    const auto s = static_cast<SOCKET>(socket);
+    return setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms) == 0 &&
+           setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms) == 0;
 }
 
 void abortiveClose(UniqueSocket& socket) noexcept {

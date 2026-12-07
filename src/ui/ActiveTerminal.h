@@ -58,6 +58,8 @@ public:
     [[nodiscard]] bool hasStarted() const noexcept { return m_transport != nullptr; }
     /// Last human-readable reason for a failure / end of session (never contains secrets).
     [[nodiscard]] const QString& lastMessage() const noexcept { return m_lastMessage; }
+    [[nodiscard]] bool agentForwardingActive() const noexcept { return m_agentForwarding; }
+    [[nodiscard]] quint64 agentRequests() const noexcept { return m_agentRequests; }
 
     void startLocal(const st::shell::LocalShellConfig& config);
     /// Starts an SSH connection. Calling it again after the previous connection ended replaces the transport and keeps
@@ -92,6 +94,8 @@ signals:
     void loggingFailed(const QString& message);
     /// An SSH connection ended (failed, ended remotely, or was closed here). Never emitted for local shells.
     void connectionEnded(const st::ssh::ConnectionEnd& end, const QString& reason);
+    /// Agent forwarding state of the current connection (inactive again when it ends).
+    void agentForwardingChanged(bool active, int channels, quint64 requests);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -114,7 +118,9 @@ private:
     QString m_lastMessage;
     bool m_ended = false;
     bool m_failed = false;
-    bool m_shutdownRequested = false;  // requestShutdown() was called for the current connection
+    bool m_shutdownRequested = false;
+    bool m_agentForwarding = false;
+    quint64 m_agentRequests = 0;  // requestShutdown() was called for the current connection
     st::sessions::TerminalProfile m_profile;
     QString m_logSessionName;
     QString m_logHost;

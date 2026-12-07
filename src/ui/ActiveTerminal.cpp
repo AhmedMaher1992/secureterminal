@@ -268,6 +268,20 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     }
 
     connect(ssh, &SshTransport::notice, this, [this](const QString& m) { note(m, 33); });
+    connect(ssh, &SshTransport::agentForwardingChanged, this, [this](bool active, int channels, quint64 requests) {
+        m_agentForwarding = active;
+        m_agentRequests = requests;
+        emit agentForwardingChanged(active, channels, requests);
+    });
+    connect(ssh, &SshTransport::environmentRefused, this, [this](const QStringList& names) {
+        note(tr("[The server did not accept these environment variables: %1 (OpenSSH: AcceptEnv)]").arg(names.join(", ")), 33);
+    });
+    connect(ssh, &SshTransport::sshStateChanged, this, [this](SshState s) {
+        if (s == SshState::Disconnected && m_agentForwarding) {
+            m_agentForwarding = false;
+            emit agentForwardingChanged(false, 0, m_agentRequests);
+        }
+    });
     connect(ssh, &SshTransport::sshStateChanged, this, [this](SshState s) {
         switch (s) {
             case SshState::Connecting:

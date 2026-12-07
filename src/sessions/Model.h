@@ -125,6 +125,9 @@ struct SshSettings {
     // Phase 9 (migration 7): what the terminal, SFTP browser and forwarding connection do after an unexpected end.
     st::ssh::ReconnectMode reconnectMode = st::ssh::ReconnectMode::Off;
     int reconnectMaxAttempts = 8;  // ReconnectSettings::kMinAttempts..kMaxAttempts
+    // Phase 9 (migration 8): agent forwarding for the terminal connection. Off by default and never switched on by an
+    // import; the server can use the user's keys while the session is connected.
+    bool forwardAgent = false;
 };
 
 struct EnvironmentEntry {

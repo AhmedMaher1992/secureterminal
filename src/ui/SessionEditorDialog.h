@@ -52,6 +52,8 @@ public:
     QLineEdit* hostEdit() const noexcept { return m_host; }
     QSpinBox* portSpin() const noexcept { return m_port; }
     QComboBox* reconnectModeCombo() const noexcept { return m_reconnectMode; }
+    QCheckBox* forwardAgentCheck() const noexcept { return m_forwardAgent; }
+    QLabel* forwardAgentWarning() const noexcept { return m_forwardAgentWarning; }
     QSpinBox* reconnectAttemptsSpin() const noexcept { return m_reconnectAttempts; }
     QLineEdit* userEdit() const noexcept { return m_user; }
     QComboBox* authCombo() const noexcept { return m_auth; }
@@ -110,6 +112,8 @@ private:
     QLineEdit* m_jumpHosts = nullptr;
     QCheckBox* m_forwardingAutostart = nullptr;
     QComboBox* m_reconnectMode = nullptr;
+    QCheckBox* m_forwardAgent = nullptr;
+    QLabel* m_forwardAgentWarning = nullptr;
     QSpinBox* m_reconnectAttempts = nullptr;
     std::vector<st::ssh::JumpHop> m_originalJumpChain;
     mutable QString m_jumpError;

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "ssh/SshTypes.h"
+#include "ssh/agent/AgentProtocol.h"
 
 namespace st::ssh {
 
@@ -69,7 +70,9 @@ struct SshSessionConfig {
     std::uint16_t rows = 24;
     KeepaliveConfig keepalive;
     TimeoutConfig timeouts;
-    std::string agentSocketPath;  // AF_UNIX socket of an SSH agent; empty = SSH_AUTH_SOCK
+    std::string agentSocketPath;  // AF_UNIX socket of an SSH agent (takes precedence when set)
+    agent::AgentSource agentSource;  // Windows: OpenSSH agent pipe / Pageant / a named pipe (Phase 9)
+    bool forwardAgent = false;    // agent forwarding for the terminal channel; opt-in per session (Phase 9)
     std::string startupCommand;   // reserved (exec instead of shell)
     bool compression = false;     // reserved
     std::vector<std::pair<std::string, std::string>> environment;  // reserved (SSH "env" requests)

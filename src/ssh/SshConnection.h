@@ -19,6 +19,9 @@ struct ssh_channel_struct;
 struct ssh_key_struct;
 
 namespace st::ssh {
+namespace agent {
+class AgentBridge;
+}
 
 class SshChannel;
 
@@ -27,7 +30,24 @@ enum class ChannelKind {
     Session,        // PTY + shell / exec (terminal)
     Sftp,           // "sftp" subsystem (opened by SftpSession through libssh's SFTP API, listed for completeness)
     DirectTcpIp,    // client-initiated forward (local forward, SOCKS, jump hop)
-    ForwardedTcpIp  // server-initiated channel for a remote forward
+    ForwardedTcpIp, // server-initiated channel for a remote forward
+    AgentForward    // server-initiated "auth-agent@openssh.com" channel (agent forwarding)
+};
+
+struct TerminalChannelRequest {
+    std::string terminalType = "xterm-256color";
+    std::uint16_t columns = 80;
+    std::uint16_t rows = 24;
+    std::string command;  // empty: interactive shell
+    std::vector<std::pair<std::string, std::string>> environment;  // "env" requests (the server may refuse each)
+    bool forwardAgent = false;
+};
+
+class SshChannel;
+struct TerminalChannel {
+    std::unique_ptr<SshChannel> channel;
+    bool agentForwarding = false;              // the server accepted auth-agent-req@openssh.com
+    std::vector<std::string> refusedEnvironment;  // names the server did not accept (AcceptEnv)
 };
 // Public key blob of the server as presented in key exchange.
 struct ServerKey {
@@ -82,13 +102,20 @@ public:
     // `needsPassphrase` is set when a wrong/missing passphrase prevented the import.
     [[nodiscard]] AuthOutcome authPublicKey(const std::string& keyFileContent, const st::security::SecureString* passphrase,
                                             std::chrono::milliseconds timeout, bool& badKeyOrPassphrase);
-    [[nodiscard]] AuthOutcome authAgent(const std::string& agentSocketPath, std::chrono::milliseconds timeout);
+    /// Agent authentication. With `agentSocketPath` libssh talks to that AF_UNIX socket; otherwise (Windows) an
+    /// in-process AgentBridge connects libssh to the OpenSSH agent pipe or Pageant (`agentSource`).
+    [[nodiscard]] AuthOutcome authAgent(const SshSessionConfig& config, std::chrono::milliseconds timeout);
     [[nodiscard]] AuthOutcome authKeyboardInteractive(SshInteraction& interaction, std::chrono::milliseconds timeout);
 
-    // Opens a session channel with a PTY and a shell (or runs `command` when not empty).
-    [[nodiscard]] std::variant<std::unique_ptr<SshChannel>, SshError> openTerminalChannel(
-        const std::string& terminalType, std::uint16_t columns, std::uint16_t rows, const std::string& command,
-        std::chrono::milliseconds timeout);
+    /// Session channel with PTY, optional environment, optional agent forwarding, then shell or exec.
+    [[nodiscard]] std::variant<TerminalChannel, SshError> openTerminalChannel(const TerminalChannelRequest& request,
+                                                                             std::chrono::milliseconds timeout);
+    /// Server-opened "auth-agent@openssh.com" channels accepted since the last call (only after the agent forwarding
+    /// request of openTerminalChannel was accepted; at most kMaxAgentChannels open at once).
+    [[nodiscard]] std::vector<std::unique_ptr<SshChannel>> takeAgentChannels();
+    static constexpr std::size_t kMaxAgentChannels = 16;
+    /// A channel returned by takeAgentChannels() was closed (frees a slot).
+    void agentChannelClosed() noexcept;
 
     [[nodiscard]] bool isConnected() const noexcept;
 
@@ -139,6 +166,10 @@ private:
     std::stop_token m_stop;
     ssh_session_struct* m_session = nullptr;
     net::UniqueSocket m_pendingSocket;  // until libssh takes the descriptor in ssh_connect
+    bool m_agentForwarding = false;
+    std::size_t m_agentChannelsOpened = 0;
+    std::vector<ssh_channel_struct*> m_newAgentChannels;
+    std::unique_ptr<agent::AgentBridge> m_agentBridge;  // declared last: destroyed after libssh released its end
     std::shared_ptr<void> m_transport;
     bool m_connectStarted = false;
 };

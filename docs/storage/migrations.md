@@ -10,7 +10,7 @@ never exposed.
 | `terminal_profiles` | font family/size, scrollback, copy-on-select, colour scheme (only what the engine/view supports); seeded "Default" |
 | `credentials` | `ref` (opaque UUID), `kind` (password / passphrase), created_at - **no secret** |
 | `sessions` | common fields; `folder_id` SET NULL, `profile_id` RESTRICT, `credential_ref` FK; unique name per folder |
-| `ssh_settings` | 1:1 with `sessions` (CASCADE): host, port, user, auth, key path, host-key policy, TERM, timeout, keepalive; v3 adds `sftp_start_path`, v4 adds `forwarding_autostart`, v7 adds `reconnect_mode` (off/ask/automatic, default off) and `reconnect_max_attempts` (1-100, default 8) |
+| `ssh_settings` | 1:1 with `sessions` (CASCADE): host, port, user, auth, key path, host-key policy, TERM, timeout, keepalive; v3 adds `sftp_start_path`, v4 adds `forwarding_autostart`, v7 adds `reconnect_mode` (off/ask/automatic, default off) and `reconnect_max_attempts` (1-100, default 8), v8 adds `forward_agent` (0/1, default 0) |
 | `local_settings` | 1:1 with `sessions` (CASCADE): shell kind, executable, working directory mode/path |
 | `session_environment` | environment overrides of a local session (CASCADE) |
 | `application_settings` | key/value global settings (default profile, default local shell, startup behaviour) |

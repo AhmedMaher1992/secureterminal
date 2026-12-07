@@ -80,6 +80,10 @@ signals:
     // The session ended without an error: remote exit (exitStatus >= 0 when known) or local disconnect.
     void disconnected(int exitStatus);
     void notice(const QString& message);
+    /// Agent forwarding of this connection: accepted by the server, forwarded channels open, requests seen.
+    void agentForwardingChanged(bool active, int channels, quint64 requests);
+    /// Environment variables the server did not accept (OpenSSH: not listed in AcceptEnv).
+    void environmentRefused(const QStringList& names);
 
     void hostKeyDecisionRequested(quint64 id, const st::ssh::HostKeyPrompt& prompt);
     void passwordRequested(quint64 id, const QString& user, const QString& host, bool retry);

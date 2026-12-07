@@ -748,7 +748,10 @@ ImportCandidate candidateFor(const ParsedConfig& config, const ParseOptions& opt
     c.keyboardInteractiveAuthentication = boolOf("kbdinteractiveauthentication");
     c.pubkeyAuthentication = boolOf("pubkeyauthentication");
     c.forwardAgent = boolOf("forwardagent").value_or(false);
-    if (c.forwardAgent) c.warnings.push_back("ForwardAgent is recorded but agent forwarding is not implemented");
+    if (c.forwardAgent) {
+        c.warnings.push_back("ForwardAgent yes is imported with agent forwarding disabled; enable it in the session editor only for "
+                             "hosts you trust");
+    }
     if (const auto* v = r.first("preferredauthentications"); v && !v->args.empty()) {
         for (const std::string& m : split(v->args[0], ',')) {
             if (!m.empty()) c.preferredAuthentications.push_back(lower(m));

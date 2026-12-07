@@ -110,6 +110,25 @@ if(ST_HAVE_SSH)
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
     set_tests_properties(test_ssh_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
+    # Phase 9: SSH agent on Windows (fake named-pipe agent, fake Pageant window, in-process bridge).
+    st_add_test(test_agent st_ssh)
+    target_compile_definitions(test_agent PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker"
+        ST_FAKE_AGENT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/fake_agent.py")
+    target_link_libraries(test_agent PRIVATE psapi ws2_32 user32)
+    set_property(TEST test_agent APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin}")
+    set_tests_properties(test_agent PROPERTIES TIMEOUT 600)
+    st_add_test(test_agent_docker st_ui st_sessions st_ssh)
+    target_compile_definitions(test_agent_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker"
+        ST_FAKE_AGENT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/fake_agent.py")
+    target_link_libraries(test_agent_docker PRIVATE psapi ws2_32)
+    set_property(TEST test_agent_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+    set_tests_properties(test_agent_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+
     # Phase 9: automatic reconnect against Docker (stop/start, pause, host-key change, auth failure, 10-pane storm,
     # SFTP and forwarding). Skips itself when Docker is not running.
     st_add_test(test_reconnect_docker st_forwarding st_sftp st_ssh st_ui st_sessions)

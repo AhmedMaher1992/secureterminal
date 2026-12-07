@@ -148,7 +148,7 @@ std::optional<SshError> authenticate(const HandshakeEnv& env, SshConnection& con
         AuthOutcome outcome;
         switch (method.kind) {
             case AuthMethodKind::Agent:
-                outcome = connection.authAgent(env.config.agentSocketPath, timeout);
+                outcome = connection.authAgent(env.config, timeout);
                 if (!outcome.error.detail.empty()) {
                     ST_DEBUG(kLog, "agent: {}", outcome.error.detail);
                 }

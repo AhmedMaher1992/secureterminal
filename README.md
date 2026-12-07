@@ -113,7 +113,8 @@ under `build\tests\performance\Release\`.
 ## Runtime files
 
 Settings, data and logs live in the per-user app directories (`%APPDATA%` / `%LOCALAPPDATA%`).
-`SECURETERMINAL_HOME` puts everything under one folder; `SECURETERMINAL_LOG_LEVEL`
+`SECURETERMINAL_HOME` puts everything under one folder; `SECURETERMINAL_AGENT_PIPE` points agent authentication at
+another local agent pipe (diagnostics); `SECURETERMINAL_LOG_LEVEL`
 (`trace|debug|info|warning|error|critical`) overrides the log level. Terminal input is never logged by the
 application logger and secrets are redacted from log messages. Terminal logging (Phase 8) is separate, opt-in and
 can capture anything shown on screen.

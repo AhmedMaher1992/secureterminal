@@ -107,6 +107,18 @@ void SshTransport::open() {
         const QString message = q(text);
         QMetaObject::invokeMethod(this, [this, message] { emit notice(message); }, Qt::QueuedConnection);
     };
+    cb.onAgentForwarding = [this, gen](bool active, int channels, std::uint64_t requests) {
+        QMetaObject::invokeMethod(this, [this, gen, active, channels, requests] {
+            if (gen == m_generation) emit agentForwardingChanged(active, channels, static_cast<quint64>(requests));
+        }, Qt::QueuedConnection);
+    };
+    cb.onEnvironmentRefused = [this, gen](const std::vector<std::string>& names) {
+        QStringList list;
+        for (const auto& n : names) list << q(n);
+        QMetaObject::invokeMethod(this, [this, gen, list] {
+            if (gen == m_generation) emit environmentRefused(list);
+        }, Qt::QueuedConnection);
+    };
     cb.onFinished = [this, gen](const SshError& error, std::optional<int> status) {
         QMetaObject::invokeMethod(this, [this, gen, error, status] { handleFinished(gen, error, status); }, Qt::QueuedConnection);
     };

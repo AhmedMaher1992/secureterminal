@@ -202,6 +202,18 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     sform->addRow(tr("Jump hosts"), m_jumpHosts);
     m_forwardingAutostart = new QCheckBox(tr("Start the enabled forwarding rules when the forwarding connection opens"), ssh);
     sform->addRow(QString(), m_forwardingAutostart);
+    m_forwardAgent = new QCheckBox(tr("Forward the SSH agent to this server"), ssh);
+    m_forwardAgentWarning = new QLabel(tr("Warning: while connected, anyone with root (or your user) on this server can use "
+                                          "the keys in your agent to log in elsewhere as you. Enable it only for hosts you trust. "
+                                          "SecureTerminal passes on key listing and signing only."),
+                                       ssh);
+    m_forwardAgentWarning->setObjectName(QStringLiteral("forwardAgentWarning"));
+    m_forwardAgentWarning->setWordWrap(true);
+    m_forwardAgentWarning->setStyleSheet(QStringLiteral("color: #a1260d;"));
+    m_forwardAgentWarning->setVisible(false);
+    sform->addRow(QString(), m_forwardAgent);
+    sform->addRow(QString(), m_forwardAgentWarning);
+    connect(m_forwardAgent, &QCheckBox::toggled, m_forwardAgentWarning, &QWidget::setVisible);
     m_reconnectMode = new QComboBox(ssh);
     m_reconnectMode->addItem(tr("Off"), static_cast<int>(st::ssh::ReconnectMode::Off));
     m_reconnectMode->addItem(tr("Ask"), static_cast<int>(st::ssh::ReconnectMode::Ask));
@@ -310,6 +322,8 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_forwardingAutostart->setChecked(s.ssh.forwardingAutostart);
     m_reconnectMode->setCurrentIndex(std::max(0, m_reconnectMode->findData(static_cast<int>(s.ssh.reconnectMode))));
     m_reconnectAttempts->setValue(s.ssh.reconnectMaxAttempts);
+    m_forwardAgent->setChecked(s.ssh.forwardAgent);
+    m_forwardAgentWarning->setVisible(s.ssh.forwardAgent);
     m_reconnectAttempts->setEnabled(s.ssh.reconnectMode == st::ssh::ReconnectMode::Automatic);
     m_originalJumpChain = s.ssh.jumpChain;
     m_auth->setCurrentIndex(std::max(0, m_auth->findData(static_cast<int>(s.ssh.auth))));
@@ -396,6 +410,7 @@ SavedSession SessionEditorDialog::collect() const {
     s.ssh.forwardingAutostart = m_forwardingAutostart->isChecked();
     s.ssh.reconnectMode = static_cast<st::ssh::ReconnectMode>(m_reconnectMode->currentData().toInt());
     s.ssh.reconnectMaxAttempts = m_reconnectAttempts->value();
+    s.ssh.forwardAgent = m_forwardAgent->isChecked();
     {
         // Edit the chain as text but keep what the text cannot express (credential references, per-hop authentication)
         // for hops that are unchanged.

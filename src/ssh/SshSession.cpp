@@ -1,5 +1,8 @@
 #include "ssh/SshSession.h"
 
+#include "ssh/agent/AgentProtocol.h"
+#include "ssh/agent/ForwardedAgent.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -120,13 +123,34 @@ void SshSession::run(std::stop_token stop) {
             }
             setState(SshState::ChannelOpening);
             const std::uint32_t size = m_pendingSize.load();
-            auto opened = connection.openTerminalChannel(m_config.terminalType, static_cast<std::uint16_t>(size >> 16),
-                                                         static_cast<std::uint16_t>(size & 0xffff), m_config.startupCommand,
-                                                         m_config.timeouts.channel);
+            TerminalChannelRequest request;
+            request.terminalType = m_config.terminalType;
+            request.columns = static_cast<std::uint16_t>(size >> 16);
+            request.rows = static_cast<std::uint16_t>(size & 0xffff);
+            request.command = m_config.startupCommand;
+            request.environment = m_config.environment;
+            request.forwardAgent = m_config.forwardAgent;
+            auto opened = connection.openTerminalChannel(request, m_config.timeouts.channel);
             if (auto* e = std::get_if<SshError>(&opened)) {
                 return *e;
             }
-            channel = std::move(std::get<std::unique_ptr<SshChannel>>(opened));
+            TerminalChannel& terminal = std::get<TerminalChannel>(opened);
+            channel = std::move(terminal.channel);
+            if (!terminal.refusedEnvironment.empty() && m_callbacks.onEnvironmentRefused) {
+                m_callbacks.onEnvironmentRefused(terminal.refusedEnvironment);
+            }
+            if (m_config.forwardAgent) {
+                // The request carries no reply (libssh sends want_reply = 0), so a server that does not allow forwarding
+                // is indistinguishable here; it simply never opens an agent channel.
+                if (terminal.agentForwarding) {
+                    notice("Agent forwarding requested: if the server allows it, processes there can use your keys while "
+                           "connected.");
+                } else {
+                    notice("Agent forwarding could not be requested.");
+                }
+                if (m_callbacks.onAgentForwarding) m_callbacks.onAgentForwarding(terminal.agentForwarding, 0, 0);
+            }
+            m_agentForwardingActive = terminal.agentForwarding;
             m_resizeDirty.store(m_pendingSize.load() != size);  // a resize that raced with channel opening
             m_accepting.store(true);
             setState(SshState::Running);
@@ -178,10 +202,117 @@ std::optional<SshError> SshSession::terminalLoop(SshChannel& channel, SshConnect
         }
     }
 
+    // Forwarded agent channels (only when the server accepted agent forwarding). Requests are filtered here and
+    // answered by ForwardedAgent on its own thread; replies come back through takeReplies() and a waiter wake-up.
+    struct AgentStream {
+        int id = 0;
+        std::unique_ptr<SshChannel> channel;
+        agent::FrameReader reader;
+        std::string out;
+        std::size_t outPos = 0;
+    };
+    std::vector<AgentStream> agentStreams;
+    std::unique_ptr<agent::ForwardedAgent> forwardedAgent;
+    int nextStream = 0;
+    std::uint64_t agentRequests = 0;
+    std::size_t reportedStreams = 0;
+    auto reportAgent = [&] {
+        if (m_callbacks.onAgentForwarding) {
+            m_callbacks.onAgentForwarding(true, static_cast<int>(agentStreams.size()), agentRequests);
+        }
+    };
+    auto serviceAgent = [&]() -> bool {
+        bool moved = false;
+        for (auto& c : connection.takeAgentChannels()) {
+            if (!forwardedAgent) {
+                forwardedAgent = std::make_unique<agent::ForwardedAgent>(m_config.agentSource, std::chrono::seconds(30),
+                                                                         [this] { m_waiter.wake(); });
+            }
+            if (nextStream == 0) {
+                notice("The server is using the forwarded agent.");
+            }
+            AgentStream s;
+            s.id = ++nextStream;
+            s.channel = std::move(c);
+            agentStreams.push_back(std::move(s));
+            moved = true;
+        }
+        if (forwardedAgent) {
+            for (auto& [id, frame] : forwardedAgent->takeReplies()) {
+                for (auto& s : agentStreams) {
+                    if (s.id == id) s.out += frame;
+                }
+            }
+        }
+        std::vector<char> chunk(8192);
+        for (auto it = agentStreams.begin(); it != agentStreams.end();) {
+            bool closed = false;
+            for (int i = 0; i < 4; ++i) {
+                std::size_t produced = 0;
+                const auto st = it->channel->read(chunk.data(), chunk.size(), produced);
+                if (st == SshChannel::ReadStatus::Data) {
+                    it->reader.append(chunk.data(), produced);
+                    moved = true;
+                } else {
+                    closed = st == SshChannel::ReadStatus::Eof || st == SshChannel::ReadStatus::Error;
+                    break;
+                }
+            }
+            std::string body;
+            for (;;) {
+                const auto fs = it->reader.next(body);
+                if (fs == agent::FrameReader::Status::NeedMore) break;
+                if (fs == agent::FrameReader::Status::TooLarge) {
+                    closed = true;
+                    break;
+                }
+                ++agentRequests;
+                if (fs == agent::FrameReader::Status::Frame && agent::isAllowedRequest(static_cast<std::uint8_t>(body[0]))) {
+                    forwardedAgent->submit(it->id, std::move(body));
+                } else {
+                    it->out += agent::failureFrame();  // add/remove/lock/extension requests never reach the agent
+                }
+                reportAgent();
+            }
+            while (!closed && it->outPos < it->out.size()) {
+                const long w = it->channel->write(it->out.data() + it->outPos, it->out.size() - it->outPos);
+                if (w < 0) {
+                    closed = true;
+                } else if (w == 0) {
+                    break;
+                } else {
+                    it->outPos += static_cast<std::size_t>(w);
+                    moved = true;
+                }
+            }
+            if (it->outPos >= it->out.size()) {
+                it->out.clear();
+                it->outPos = 0;
+            }
+            if (closed) {
+                forwardedAgent->close(it->id);
+                it->channel->sendEofAndClose();
+                connection.agentChannelClosed();
+                it = agentStreams.erase(it);
+                moved = true;
+            } else {
+                ++it;
+            }
+        }
+        if (agentStreams.size() != reportedStreams) {
+            reportedStreams = agentStreams.size();
+            reportAgent();
+        }
+        return moved;
+    };
+
     bool eof = false;
     auto lastActivity = std::chrono::steady_clock::now();
     while (!stop.stop_requested()) {
         bool progress = false;
+        if (m_agentForwardingActive && serviceAgent()) {
+            progress = true;
+        }
         if (m_config.keepalive.enabled && std::chrono::steady_clock::now() - lastActivity >= m_config.keepalive.interval) {
             lastActivity = std::chrono::steady_clock::now();
             if (!connection.sendKeepalive()) {

@@ -106,6 +106,9 @@ std::optional<std::string> validate(const SshSessionConfig& c) {
             }
         }
     }
+    if (c.agentSource.kind == agent::AgentKind::Pipe && !agent::isValidAgentPipePath(c.agentSource.pipePath)) {
+        return "The agent pipe must be a local named pipe path";
+    }
     if (hasControl(c.startupCommand) || hasControl(c.agentSocketPath) || hasControl(c.recordOutputPath)) {
         return "Configuration contains control characters";
     }

@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <vector>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,10 @@ struct SshSessionCallbacks {
     std::function<void(SshState)> onState;
     std::function<void(const char* data, std::size_t size)> onOutput;
     std::function<void(const std::string&)> onNotice;
+    // Agent forwarding (Phase 9): `active` once the server accepted it; open forwarded channels; requests answered.
+    std::function<void(bool active, int channels, std::uint64_t requests)> onAgentForwarding;
+    // Environment variables the server refused (AcceptEnv), reported once after the channel opened.
+    std::function<void(const std::vector<std::string>& names)> onEnvironmentRefused;
     // Called exactly once, last. `error` is empty for a clean end (remote exit or local disconnect).
     std::function<void(const SshError& error, std::optional<int> exitStatus)> onFinished;
 };
@@ -98,6 +103,7 @@ private:
     std::atomic<std::uint32_t> m_pendingSize{0};
     std::atomic<bool> m_resizeDirty{false};
     std::atomic<bool> m_accepting{false};
+    bool m_agentForwardingActive = false;  // worker thread only
 };
 
 }  // namespace st::ssh

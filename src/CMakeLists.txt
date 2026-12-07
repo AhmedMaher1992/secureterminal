@@ -93,6 +93,8 @@ st_apply_compiler_settings(st_shell)
 # SSH: configuration, URI parsing and error model have no external dependencies; the transport
 # itself needs libssh and Winsock.
 add_library(st_ssh_core STATIC
+    ssh/agent/AgentProtocol.cpp
+    ssh/agent/AgentProtocol.h
     ssh/Reconnect.cpp
     ssh/Reconnect.h
     ssh/SshConfig.cpp
@@ -108,6 +110,12 @@ if(ST_HAVE_SSH)
     add_library(st_ssh STATIC
         ssh/JumpTunnel.cpp
         ssh/JumpTunnel.h
+        ssh/agent/AgentBridge.cpp
+        ssh/agent/AgentBridge.h
+        ssh/agent/ForwardedAgent.cpp
+        ssh/agent/ForwardedAgent.h
+        ssh/agent/WindowsAgent.cpp
+        ssh/agent/WindowsAgent.h
         ssh/QtInteraction.cpp
         ssh/QtInteraction.h
         ssh/SshConnection.cpp

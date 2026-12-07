@@ -60,4 +60,5 @@ See [forwarding architecture](../forwarding/architecture.md), [import behavior](
 
 Schema v7 adds the per-session reconnect mode (off / ask / automatic) and attempt cap for SSH sessions. Existing sessions
 migrate to "off". The setting applies to the session's terminal panes, SFTP browsers and forwarding connection; see
-[ssh/reconnect.md](../ssh/reconnect.md).
+[ssh/reconnect.md](../ssh/reconnect.md). Schema v8 adds the agent-forwarding opt-in (off for every existing and every
+imported session; see [ssh/agent.md](../ssh/agent.md)).

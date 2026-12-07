@@ -98,7 +98,7 @@ keyboard-interactive, password; Quick Connect can pick one method or a key file.
 | Password | Preset (first attempt only) or prompted; 3 attempts; `SecureString` |
 | Public key | RSA, ECDSA, Ed25519 (tested with ed25519, RSA-3072 and ECDSA-P256 keys, plain and passphrase-protected OpenSSH-format files; legacy PEM files are supported by libssh but untested here); the key file is read into memory, passed to libssh, and wiped; passphrase prompted up to 3 times; the path is validated |
 | Keyboard-interactive | Prompts, echo flags and instruction come from the server and go to the UI; any number of prompts and rounds (max 12); answers are `SecureString` |
-| Agent | Through libssh: AF_UNIX agent socket (`SSH_AUTH_SOCK` or `agentSocketPath`). Skipped when no socket is configured. **Limitation:** the Windows OpenSSH agent uses a named pipe, which libssh 0.11.1 cannot open; Pageant is not supported. Tested only for the "no agent" path |
+| Agent | Windows OpenSSH agent pipe and Pageant through an in-process bridge (Phase 9, [agent.md](agent.md)); an AF_UNIX socket (`SSH_AUTH_SOCK` or `agentSocketPath`) through libssh. Skipped when no agent answers. Agent forwarding is a per-session opt-in |
 
 `~/.ssh/config` is never read implicitly (`SSH_OPTIONS_PROCESS_CONFIG` is off); it can be imported explicitly (Phase 7,
 [forwarding/config-import.md](../forwarding/config-import.md)).
@@ -168,13 +168,15 @@ validated**: the TCP keepalive count option needs 1703+ and is ignored when unsu
 | Input validation | Host (no leading `-`, no spaces/control characters), user, port 1-65535, terminal type charset, key path control characters, URI without commands/passwords/paths; limited key file size (1 MB) |
 | Concurrency | One libssh user thread; cross-thread state is atomics or mutex-protected; generation counter for late events; destruction joins the worker (tested while connecting, during a flood and while a prompt is open) |
 | Resource exhaustion | 16 MB input cap, 1 MB output staging, 4 MB parse backlog cap, 256 MB recorder cap, 12 keyboard-interactive rounds |
-| Open items | No automatic redaction of terminal output in the recorder; agent over named pipe unsupported; hashed `known_hosts` entries not matched; libssh/mbedTLS must be kept up to date (they are built from source by `tools/libssh`) |
+| Open items | No automatic redaction of terminal output in the recorder; hashed `known_hosts` entries not matched; libssh/mbedTLS must be kept up to date (they are built from source by `tools/libssh`) |
 
 ## Limitations
 
 Status after Phase 8b; items that Phase 9 addresses say so and are updated when that part lands.
 
-* Windows OpenSSH agent (named pipe) and Pageant are not reachable through libssh 0.11.1 (Phase 9 part 3).
+* The Windows OpenSSH agent and Pageant are reached through an in-process bridge ([agent.md](agent.md)); only listing and
+  signing are passed on. Neither real agent was running on the development machine: the tests use a scripted pipe agent
+  and a fake Pageant window.
 * No SSH-level keepalive request/reply (libssh has no API for it): a dead peer is found by TCP keepalive and I/O errors.
 * Not implemented: GSSAPI/Kerberos, certificates (`@cert-authority`, user certificates), HTTP/SOCKS proxies in front of
   the first hop (`proxy` is a reserved field), X11 forwarding. Compression is a configuration flag passed to libssh but

@@ -15,4 +15,9 @@ if [ "${ST_KEEP_HOST_KEYS:-0}" != "1" ] || [ ! -f /etc/ssh/ssh_host_ed25519_key.
     ssh-keygen -A >/dev/null
     touch /etc/ssh/ssh_host_ed25519_key.generated
 fi
+if [ "${ST_ALLOW_AGENT_FORWARDING:-0}" = "1" ]; then
+    sed -i 's/^AllowAgentForwarding no$/AllowAgentForwarding yes/' /etc/ssh/sshd_config
+else
+    sed -i 's/^AllowAgentForwarding yes$/AllowAgentForwarding no/' /etc/ssh/sshd_config
+fi
 exec /usr/sbin/sshd -D -e

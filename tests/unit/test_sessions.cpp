@@ -12,6 +12,7 @@
 #include "security/InMemoryCredentialStore.h"
 #include "sessions/SessionLauncher.h"
 #include "sessions/Schema.h"
+#include "sessions/SshImport.h"
 #include "sessions/SessionManager.h"
 #include "storage/Database.h"
 
@@ -1204,6 +1205,27 @@ private slots:
             b.ssh.reconnectMaxAttempts = bad;
             FAILS(r.m().createSession(b), ErrorCode::Validation);
         }
+    }
+
+    // Phase 9: agent forwarding is a per-session opt-in (migration 8). An imported `ForwardAgent yes` stays off, and the
+    // launcher passes the stored choice to the connection.
+    void agentForwardingIsOptInAndNeverImportedAsOn() {
+        Rig r;
+        SavedSession s = sshSession("agent-hop");
+        QVERIFY(!s.ssh.forwardAgent);
+        s.ssh.forwardAgent = true;
+        const Id id = r.add(s);
+        r.reopen();
+        QVERIFY(r.m().getSession(id).value().ssh.forwardAgent);
+        QVERIFY(st::sessions::SessionLauncher::toSshConfig(r.m().getSession(id).value().ssh).forwardAgent);
+        QVERIFY(!st::sessions::SessionLauncher::toSshConfig(sshSession("plain").ssh).forwardAgent);
+
+        st::sshimport::ImportCandidate candidate;
+        candidate.alias = "bastion";
+        candidate.hostName = "bastion.example.com";
+        candidate.forwardAgent = true;
+        const SavedSession imported = st::sessions::toSavedSession(candidate, "me");
+        QVERIFY(!imported.ssh.forwardAgent);
     }
 
     void forwardingRulesAndJumpChainsRoundTripAndSurviveARestart() {

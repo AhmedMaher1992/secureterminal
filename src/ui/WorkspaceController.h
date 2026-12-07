@@ -170,7 +170,8 @@ signals:
     void errorOccurred(const QString& text);
     void broadcastModeChanged(st::ui::BroadcastMode mode);
     void broadcastInputSuppressed(const QString& reason);
-    void reconnectStateChanged(st::workspace::PaneId pane);  // a scheduler appeared, vanished or changed phase
+    void reconnectStateChanged(st::workspace::PaneId pane);
+    void agentForwardingChanged(st::workspace::PaneId pane, bool active, quint64 requests);  // a scheduler appeared, vanished or changed phase
 
 private:
     struct Origin {

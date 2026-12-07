@@ -153,6 +153,8 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     connect(term.get(), &ActiveTerminal::statusChanged, this, [this, pane](PaneStatus s) { onStatusChanged(pane, s); });
     connect(term.get(), &ActiveTerminal::titleChanged, this, [this, pane](const QString& t) { onTitleChanged(pane, t); });
     connect(term.get(), &ActiveTerminal::focused, this, [this, pane] { focusPane(pane); });
+    connect(term.get(), &ActiveTerminal::agentForwardingChanged, this,
+            [this, pane](bool active, int, quint64 requests) { emit agentForwardingChanged(pane, active, requests); });
     connect(term.get(), &ActiveTerminal::connectionEnded, this,
             [this, pane](const st::ssh::ConnectionEnd& end, const QString& reason) { onConnectionEnded(pane, end, reason); });
     connect(term.get(), &ActiveTerminal::cleanExit, this, [this, pane] {

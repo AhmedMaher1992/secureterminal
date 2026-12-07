@@ -80,6 +80,10 @@ void shutdownSend(SocketHandle socket) noexcept;
 [[nodiscard]] std::optional<std::pair<UniqueSocket, UniqueSocket>> loopbackPair();
 // Aborts a connection with RST semantics (SO_LINGER 0) and closes it.
 void abortiveClose(UniqueSocket& socket) noexcept;
+// Switches a socket between blocking and non-blocking mode.
+[[nodiscard]] bool setBlocking(SocketHandle socket, bool blocking) noexcept;
+// Send and receive timeouts of a blocking socket (SO_SNDTIMEO / SO_RCVTIMEO).
+[[nodiscard]] bool setIoTimeouts(SocketHandle socket, std::chrono::milliseconds timeout) noexcept;
 
 struct PollItem {
     SocketHandle socket = kInvalidSocket;

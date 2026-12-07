@@ -303,6 +303,8 @@ private slots:
             rejected = true;
         }
         QVERIFY2(rejected, "the CHECK constraint must reject unknown modes");
+        // Migration 8: agent forwarding, off for every existing session.
+        QCOMPARE(db->queryInt("SELECT forward_agent FROM ssh_settings").value_or(-1), std::int64_t(0));
     }
 
     // Migration 6 rebuilds terminal_profiles (a CHECK constraint cannot be widened in SQLite). With foreign keys

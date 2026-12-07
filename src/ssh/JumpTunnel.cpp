@@ -129,6 +129,7 @@ std::variant<std::shared_ptr<JumpTunnel>, SshError> JumpTunnel::open(const Hands
         hopConfig.keepalive = env.config.keepalive;
         hopConfig.timeouts = env.config.timeouts;
         hopConfig.agentSocketPath = env.config.agentSocketPath;
+        hopConfig.agentSource = env.config.agentSource;  // hops authenticate with the agent; they never get it forwarded
         if (env.notice) {
             env.notice("Connecting to jump host " + std::to_string(i + 1) + "/" + std::to_string(chain.size()) + " (" +
                        hop.host + ")");

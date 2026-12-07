@@ -2,6 +2,9 @@
 
 #include <libssh/libssh.h>
 
+#include "common/Logger.h"
+#include "ssh/agent/AgentBridge.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -182,6 +185,8 @@ bool SshConnection::sendKeepalive() noexcept { return m_session != nullptr && ss
 
 void SshConnection::disconnect() noexcept {
     m_waiter.detach();
+    m_newAgentChannels.clear();  // freed with the session
+    m_agentForwarding = false;
     if (m_session != nullptr) {
         if (m_connectStarted && ssh_is_connected(m_session) != 0) {
             ssh_disconnect(m_session);
@@ -382,17 +387,32 @@ AuthOutcome SshConnection::authPublicKey(const std::string& keyFileContent, cons
     return finishAuth(rc, state, "publickey");
 }
 
-AuthOutcome SshConnection::authAgent(const std::string& agentSocketPath, std::chrono::milliseconds timeout) {
-    if (agentSocketPath.empty()) {
+AuthOutcome SshConnection::authAgent(const SshSessionConfig& config, std::chrono::milliseconds timeout) {
+    if (config.agentSocketPath.empty() && !m_agentBridge) {
         char* env = nullptr;
         std::size_t length = 0;
         _dupenv_s(&env, &length, "SSH_AUTH_SOCK");
-        const bool present = env != nullptr && *env != '\0';
+        const bool authSock = env != nullptr && *env != '\0';
         std::free(env);
-        if (!present) {
-            AuthOutcome out;  // no agent reachable through libssh: skip without touching the session
-            out.error.detail = "no SSH agent socket configured (SSH_AUTH_SOCK is not set)";
-            return out;
+        // Windows agents (OpenSSH named pipe, Pageant) are reached through an in-process bridge: libssh 0.11 only
+        // talks to sockets. An explicit pipe always uses the bridge; otherwise SSH_AUTH_SOCK, when set, wins.
+        if (!authSock || config.agentSource.kind != agent::AgentKind::Auto) {
+            auto started = agent::AgentBridge::start(config.agentSource, std::min<std::chrono::milliseconds>(timeout, std::chrono::seconds(30)));
+            if (auto* why = std::get_if<std::string>(&started)) {
+                AuthOutcome out;  // no agent: skip the method without touching the session
+                out.error.detail = "no SSH agent: " + *why;
+                return out;
+            }
+            m_agentBridge = std::move(std::get<std::unique_ptr<agent::AgentBridge>>(started));
+            const net::SocketHandle fd = m_agentBridge->releaseLibsshSocket();
+            if (ssh_set_agent_socket(m_session, static_cast<socket_t>(fd)) != SSH_OK) {
+                net::UniqueSocket doomed(fd);
+                m_agentBridge.reset();
+                AuthOutcome out;
+                out.error.detail = "libssh refused the agent bridge socket";
+                return out;
+            }
+            ST_INFO("ssh", "agent authentication through {}", m_agentBridge->agentName());
         }
     }
     WaitState state;
@@ -435,9 +455,8 @@ AuthOutcome SshConnection::authKeyboardInteractive(SshInteraction& interaction, 
     return AuthOutcome{AuthStatus::Denied, {}};
 }
 
-std::variant<std::unique_ptr<SshChannel>, SshError> SshConnection::openTerminalChannel(
-    const std::string& terminalType, std::uint16_t columns, std::uint16_t rows, const std::string& command,
-    std::chrono::milliseconds timeout) {
+std::variant<TerminalChannel, SshError> SshConnection::openTerminalChannel(const TerminalChannelRequest& request,
+                                                                          std::chrono::milliseconds timeout) {
     ssh_channel channel = ssh_channel_new(m_session);
     if (channel == nullptr) {
         return describeFailure(SshErrorKind::ChannelOpenFailed, "Cannot create a channel");
@@ -459,16 +478,73 @@ std::variant<std::unique_ptr<SshChannel>, SshError> SshConnection::openTerminalC
     if (pump([&] { return ssh_channel_open_session(channel); }, SSH_AGAIN, deadline, state) != SSH_OK) {
         return fail(SshErrorKind::ChannelOpenFailed, state, "The server refused to open a session channel");
     }
-    if (pump([&] { return ssh_channel_request_pty_size(channel, terminalType.c_str(), columns, rows); }, SSH_AGAIN, deadline,
-             state) != SSH_OK) {
+    if (pump([&] { return ssh_channel_request_pty_size(channel, request.terminalType.c_str(), request.columns, request.rows); },
+             SSH_AGAIN, deadline, state) != SSH_OK) {
         return fail(SshErrorKind::PtyFailed, state, "The server refused the pseudo-terminal request");
     }
-    const int rc = command.empty() ? pump([&] { return ssh_channel_request_shell(channel); }, SSH_AGAIN, deadline, state)
-                                   : pump([&] { return ssh_channel_request_exec(channel, command.c_str()); }, SSH_AGAIN, deadline, state);
+    TerminalChannel result;
+    // Environment variables: each is a separate request; OpenSSH accepts only names listed in AcceptEnv, and a refusal
+    // is not an error (the shell starts without it).
+    for (const auto& [name, value] : request.environment) {
+        const int rc = pump([&] { return ssh_channel_request_env(channel, name.c_str(), value.c_str()); }, SSH_AGAIN, deadline, state);
+        if (state.stopped || state.timedOut) {
+            return fail(SshErrorKind::ChannelOpenFailed, state, "Setting the environment");
+        }
+        if (rc != SSH_OK) {
+            result.refusedEnvironment.push_back(name);
+        }
+    }
+    // Agent forwarding must be requested before the shell starts (the shell inherits SSH_AUTH_SOCK from sshd).
+    if (request.forwardAgent) {
+        m_agentForwarding = true;  // channels may arrive as soon as the server processed the request
+        const int rc = pump([&] { return ssh_channel_request_auth_agent(channel); }, SSH_AGAIN, deadline, state);
+        if (state.stopped || state.timedOut) {
+            return fail(SshErrorKind::ChannelOpenFailed, state, "Requesting agent forwarding");
+        }
+        result.agentForwarding = rc == SSH_OK;
+        m_agentForwarding = result.agentForwarding;
+    }
+    const int rc = request.command.empty()
+                       ? pump([&] { return ssh_channel_request_shell(channel); }, SSH_AGAIN, deadline, state)
+                       : pump([&] { return ssh_channel_request_exec(channel, request.command.c_str()); }, SSH_AGAIN, deadline, state);
     if (rc != SSH_OK) {
         return fail(SshErrorKind::ShellFailed, state, "The server refused to start the shell");
     }
-    return std::unique_ptr<SshChannel>(new SshChannel(channel, ChannelKind::Session));
+    result.channel = std::unique_ptr<SshChannel>(new SshChannel(channel, ChannelKind::Session));
+    return result;
+}
+
+std::vector<std::unique_ptr<SshChannel>> SshConnection::takeAgentChannels() {
+    // libssh 0.11 built without server support (as here) never runs the client "auth-agent channel open" callback:
+    // the request is queued as a message. ssh_message_get() pops it without waiting on a non-blocking session.
+    // Agent channels are accepted only while agent forwarding was requested; past kMaxAgentChannels a channel is
+    // accepted and closed at once (the remote side sees EOF instead of waiting). The client build of libssh has no
+    // public way to refuse a request, so any other queued message is dropped unanswered, which is what happened to it
+    // before (it stayed in libssh's queue).
+    while (ssh_message msg = ssh_message_get(m_session)) {
+        if (ssh_message_type(msg) == SSH_REQUEST_CHANNEL_OPEN && ssh_message_subtype(msg) == SSH_CHANNEL_AUTH_AGENT &&
+            m_agentForwarding) {
+            if (ssh_channel channel = ssh_message_channel_request_open_reply_accept(msg)) {
+                if (m_agentChannelsOpened < kMaxAgentChannels) {
+                    ++m_agentChannelsOpened;
+                    m_newAgentChannels.push_back(channel);
+                } else {
+                    ssh_channel_close(channel);
+                    ssh_channel_free(channel);
+                }
+            }
+        }
+        ssh_message_free(msg);
+    }
+    std::vector<std::unique_ptr<SshChannel>> out;
+    for (ssh_channel c : std::exchange(m_newAgentChannels, {})) {
+        out.push_back(std::unique_ptr<SshChannel>(new SshChannel(c, ChannelKind::AgentForward)));
+    }
+    return out;
+}
+
+void SshConnection::agentChannelClosed() noexcept {
+    if (m_agentChannelsOpened > 0) --m_agentChannelsOpened;
 }
 
 std::unique_ptr<SshChannel> SshConnection::newDirectTcpIp(const std::string& host, std::uint16_t port, const std::string& originHost,

@@ -1,5 +1,7 @@
 #include "sessions/SessionLauncher.h"
 
+#include <cstdlib>
+
 #include "common/Logger.h"
 #include "platform/windows/WinError.h"
 
@@ -61,6 +63,17 @@ st::ssh::SshSessionConfig SessionLauncher::toSshConfig(const SshSettings& s) {
     c.keepalive.countMax = s.keepaliveCountMax;
     c.timeouts.connect = std::chrono::seconds(s.connectTimeoutSeconds);
     c.jumpChain = s.jumpChain;
+    c.forwardAgent = s.forwardAgent;
+    // Diagnostics/tests: SECURETERMINAL_AGENT_PIPE names another local agent pipe (validated; ignored when invalid).
+    {
+        char* pipe = nullptr;
+        std::size_t length = 0;
+        if (_dupenv_s(&pipe, &length, "SECURETERMINAL_AGENT_PIPE") == 0 && pipe != nullptr &&
+            st::ssh::agent::isValidAgentPipePath(pipe)) {
+            c.agentSource = {st::ssh::agent::AgentKind::Pipe, pipe};
+        }
+        std::free(pipe);
+    }
     return c;
 }
 

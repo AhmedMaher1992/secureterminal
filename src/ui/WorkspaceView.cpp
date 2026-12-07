@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QEvent>
 #include <QIcon>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -29,6 +30,29 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     layout->setSpacing(0);
     m_reconnectBar = new ReconnectBar(this);  // hidden until a reconnect needs attention
     layout->addWidget(m_reconnectBar);
+    m_agentIndicator = new QLabel(this);
+    m_agentIndicator->setObjectName(QStringLiteral("agentIndicator"));
+    m_agentIndicator->setContentsMargins(6, 2, 6, 2);
+    m_agentIndicator->setAutoFillBackground(true);
+    QPalette p = m_agentIndicator->palette();
+    p.setColor(QPalette::Window, QColor(0xFD, 0xE2, 0xE1));
+    p.setColor(QPalette::WindowText, QColor(0x7A, 0x12, 0x0B));
+    m_agentIndicator->setPalette(p);
+    m_agentIndicator->hide();
+    layout->addWidget(m_agentIndicator);
+}
+
+void PaneFrame::setAgentForwarding(bool active, quint64 requests) {
+    if (!active) {
+        m_agentIndicator->hide();
+        return;
+    }
+    m_agentIndicator->setText(requests == 0
+                                  ? tr("Agent forwarding requested: the server may use your SSH keys while connected")
+                                  : tr("Agent forwarding in use: the server is using your SSH keys (%n request(s))", nullptr,
+                                       static_cast<int>(requests)));
+    m_agentIndicator->setToolTip(tr("Only key listing and signing are passed on; adding, removing or locking keys is refused."));
+    m_agentIndicator->show();
 }
 
 void PaneFrame::setReconnectScheduler(ReconnectScheduler* scheduler) { m_reconnectBar->setScheduler(scheduler); }
@@ -130,6 +154,11 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
     connect(&m_controller, &WorkspaceController::tabAdded, this, &WorkspaceView::onTabAdded);
     connect(&m_controller, &WorkspaceController::tabRemoved, this, &WorkspaceView::onTabRemoved);
     connect(&m_controller, &WorkspaceController::layoutChanged, this, &WorkspaceView::rebuild);
+    connect(&m_controller, &WorkspaceController::agentForwardingChanged, this, [this](PaneId pane, bool active, quint64 requests) {
+        if (PaneFrame* f = frameFor(pane)) {
+            f->setAgentForwarding(active, requests);
+        }
+    });
     connect(&m_controller, &WorkspaceController::reconnectStateChanged, this, [this](PaneId pane) {
         if (PaneFrame* f = frameFor(pane)) {
             f->setReconnectScheduler(m_controller.reconnectScheduler(pane));
@@ -248,6 +277,9 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
             frame->setTerminalView(t->view());
         }
         frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
+        if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
+            frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
+        }
         return frame;
     }
     auto* splitter = new QSplitter(node.direction == SplitDirection::Horizontal ? Qt::Vertical : Qt::Horizontal);

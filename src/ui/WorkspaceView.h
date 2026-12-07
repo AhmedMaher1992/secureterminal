@@ -7,6 +7,7 @@
 
 #include "workspace/WorkspaceModel.h"
 
+class QLabel;
 class QTabWidget;
 class QSplitter;
 
@@ -30,6 +31,9 @@ public:
     /// Shows the reconnect countdown above the terminal (nullptr hides it).
     void setReconnectScheduler(ReconnectScheduler* scheduler);
     [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
+    /// "Agent forwarded" indicator above the terminal while the remote host can use the user's agent.
+    void setAgentForwarding(bool active, quint64 requests);
+    [[nodiscard]] QLabel* agentIndicator() const noexcept { return m_agentIndicator; }
     void setActive(bool active, bool showBorder);
 
 protected:
@@ -40,6 +44,7 @@ private:
     st::workspace::TabId m_tab;
     QPointer<TerminalView> m_view;
     ReconnectBar* m_reconnectBar = nullptr;
+    QLabel* m_agentIndicator = nullptr;
     bool m_active = false;
     bool m_border = false;
 };

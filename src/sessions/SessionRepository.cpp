@@ -16,7 +16,7 @@ constexpr const char* kSelect =
     "h.host, h.port, h.username, h.auth_method, h.private_key_path, h.host_key_policy, h.terminal_type, h.connect_timeout_s, "
     "h.keepalive_enabled, h.keepalive_interval_s, h.keepalive_count_max, "
     "l.shell_kind, l.executable, l.working_dir_mode, l.working_directory, h.sftp_start_path, h.forwarding_autostart, s.favorite, "
-    "h.reconnect_mode, h.reconnect_max_attempts "
+    "h.reconnect_mode, h.reconnect_max_attempts, h.forward_agent "
     "FROM sessions s LEFT JOIN ssh_settings h ON h.session_id = s.id LEFT JOIN local_settings l ON l.session_id = s.id ";
 
 // Auth methods of a jump hop are stored as "password;publickey:<path>;agent;keyboard-interactive".
@@ -96,6 +96,7 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
                 x.ssh.forwardingAutostart = s.columnBool(28);
                 x.ssh.reconnectMode = required(st::ssh::reconnectModeFromString(s.columnText(30)), "reconnect mode");
                 x.ssh.reconnectMaxAttempts = s.columnInt(31);
+                x.ssh.forwardAgent = s.columnBool(32);
             } else {
                 x.local.shell = required(shellKindFromDb(s.columnText(23)), "shell kind");
                 x.local.executable = s.columnText(24);
@@ -170,13 +171,13 @@ void SessionRepository::insertProtocolRows(const SavedSession& s) {
         Statement st = m_db.prepare(
             "INSERT INTO ssh_settings(session_id, host, port, username, auth_method, private_key_path, host_key_policy, terminal_type, "
             "connect_timeout_s, keepalive_enabled, keepalive_interval_s, keepalive_count_max, sftp_start_path, forwarding_autostart, "
-            "reconnect_mode, reconnect_max_attempts) "
-            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)");
+            "reconnect_mode, reconnect_max_attempts, forward_agent) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)");
         const SshSettings& c = s.ssh;
         st.bind(1, s.id).bind(2, c.host).bind(3, c.port).bind(4, c.username).bind(5, toDb(c.auth)).bind(6, c.privateKeyPath);
         st.bind(7, toDb(c.hostKeyPolicy)).bind(8, c.terminalType).bind(9, c.connectTimeoutSeconds).bind(10, c.keepaliveEnabled);
         st.bind(11, c.keepaliveIntervalSeconds).bind(12, c.keepaliveCountMax).bind(13, c.sftpStartPath).bind(14, c.forwardingAutostart);
-        st.bind(15, std::string(st::ssh::toString(c.reconnectMode))).bind(16, c.reconnectMaxAttempts);
+        st.bind(15, std::string(st::ssh::toString(c.reconnectMode))).bind(16, c.reconnectMaxAttempts).bind(17, c.forwardAgent);
         st.run();
         insertForwarding(s);
     } else {

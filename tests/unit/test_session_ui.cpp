@@ -9,6 +9,10 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTreeView>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QSpinBox>
 #include <QtTest>
 #include <filesystem>
 
@@ -160,6 +164,26 @@ private slots:
         auto saved = m_manager->getSession(dialog.savedId());
         QVERIFY(saved.ok());
         QCOMPARE(QString::fromStdString(saved.value().ssh.host), QStringLiteral("example.test"));
+    }
+
+    // Phase 9: agent forwarding is off by default, shows a warning when switched on, and is saved per session; the
+    // reconnect policy is saved per session.
+    void agentForwardingAndReconnectAreSavedAndForwardingWarns() {
+        SessionEditorDialog dialog(*m_manager, sshDraft("Forwarded"), true, {});
+        dialog.setWarningConfirmation([](const QString&) { return true; });
+        QVERIFY(!dialog.forwardAgentCheck()->isChecked());
+        QVERIFY(dialog.forwardAgentWarning()->isHidden());
+        dialog.forwardAgentCheck()->setChecked(true);
+        QVERIFY(!dialog.forwardAgentWarning()->isHidden());
+        QVERIFY(dialog.forwardAgentWarning()->text().contains("use the keys in your agent"));
+        dialog.reconnectModeCombo()->setCurrentIndex(dialog.reconnectModeCombo()->findText("Automatic"));
+        dialog.reconnectAttemptsSpin()->setValue(12);
+        dialog.accept();
+        QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+        const auto saved = m_manager->getSession(dialog.savedId()).value();
+        QVERIFY(saved.ssh.forwardAgent);
+        QCOMPARE(saved.ssh.reconnectMode, st::ssh::ReconnectMode::Automatic);
+        QCOMPARE(saved.ssh.reconnectMaxAttempts, 12);
     }
 
     void cancelWithChangesAsksAndKeepsOriginal() {

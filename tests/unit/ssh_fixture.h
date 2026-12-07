@@ -481,6 +481,8 @@ public:
         }
         return false;
     }
+    /// Extra NAME=value variables for the next start() (e.g. ST_ALLOW_AGENT_FORWARDING=1).
+    void setExtraEnvironment(QStringList env) { m_extraEnv = std::move(env); }
     bool pause() const { return docker({"pause", m_name}).ok(); }
     bool unpause() const { return docker({"unpause", m_name}).ok(); }
     /// Replaces the authorized key inside the running container (the next login with the old key fails).
@@ -503,6 +505,7 @@ public:
         args << "--name" << m_name << "--label" << "securet-test=1"
              << "-e" << "ST_AUTHORIZED_KEY=" + key.type + " " + key.base64 + " securet-test";
         if (m_keepHostKeys) args << "-e" << "ST_KEEP_HOST_KEYS=1";
+        for (const QString& e : m_extraEnv) args << "-e" << e;
         if (publish && m_fixedPort != 0) {
             args << "-p" << QString("127.0.0.1:%1:22").arg(m_fixedPort);  // loopback only, stable across restarts
         } else if (publish) {
@@ -611,6 +614,7 @@ private:
     quint16 m_fixedPort = 0;
     bool m_autoRemove = true;
     bool m_keepHostKeys = false;
+    QStringList m_extraEnv;
 };
 
 /// A user-defined Docker network for multi-container topologies (ProxyJump chains). Removed on destruction.

@@ -209,6 +209,11 @@ ALTER TABLE ssh_settings ADD COLUMN reconnect_max_attempts INTEGER NOT NULL DEFA
 )sql");
 }
 
+// Phase 9: agent forwarding is an explicit per-session opt-in; every existing session starts without it.
+void applyV8(storage::Database& db) {
+    db.exec("ALTER TABLE ssh_settings ADD COLUMN forward_agent INTEGER NOT NULL DEFAULT 0 CHECK (forward_agent IN (0, 1))");
+}
+
 void applyV6(storage::Database& db) {
     db.exec(R"sql(
 CREATE TEMP TABLE v6_profile_refs AS SELECT id, profile_id FROM sessions WHERE profile_id IS NOT NULL;
@@ -262,6 +267,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {5, "session favorites", applyV5},
         {6, "terminal profiles: cursor, bell, terminal type, colour schemes, logging defaults", applyV6},
         {7, "automatic reconnect policy per SSH session", applyV7},
+        {8, "agent forwarding opt-in per SSH session", applyV8},
     };
     return migrations;
 }

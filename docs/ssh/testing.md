@@ -10,6 +10,8 @@
 | `test_ssh_integration` | Python + `asyncssh`, `ssh-keygen` | Full client against a scriptable server: every state, host-key policies, passwords, keyboard-interactive, ed25519/RSA/ECDSA keys, encrypted keys, errors, PTY size and `TERM`, Unicode, resize coalescing, Ctrl+C, exit status, network loss, disconnect, reconnect, destruction races, flow control, recorder, log scan for secrets |
 | `test_ssh_realworld` | Docker (preferred) or Git for Windows `sshd.exe`; `ssh-keygen` | A genuine OpenSSH server with a real login shell and real programs: vim, less, nano, tmux (split, detach, attach, resize), htop, `yes`, `seq`, Ctrl+C, exit status, host-key fingerprint. **Skips** only when neither server exists |
 | `test_ssh_docker` | Docker | Linux OpenSSH: SFTP upload/download/rename/chmod round trips (checked with `sha256sum`/`stat` inside the container), local/remote/dynamic forwarding to services inside the container, a two-container ProxyJump chain to a target with no published port, and a two-hop chain (three containers: the final target sits on a second internal network that only the middle hop can reach) carrying a terminal and a 200 KB forwarded echo |
+| `test_agent` | Python with `cryptography` (the asyncssh venv), `ssh-keygen` | Agent protocol helpers, named-pipe agent client against `tests/ssh/fake_agent.py` (identities, sign, refusal, slow agent, disconnect mid-request, malformed reply), Pageant transport against a fake Pageant window, the in-process bridge and its request filter ([agent.md](agent.md)) |
+| `test_agent_docker` | Docker, the fake agent | Login with an agent-held key; agent forwarding used by `ssh` in container A to log in to container B; `ssh-add -D` refused; no agent without the opt-in; server policy; pane indicator |
 | `test_reconnect` | nothing | Reconnect policy: retry classification, backoff growth/cap/jitter, scheduler phases, countdown bar |
 | `test_reconnect_docker` | Docker | Automatic reconnect against Linux OpenSSH: stop/start, dropped connection, `exit`, pause, new host keys, replaced authorized key, Cancel, Ask, stored vs typed passphrase, 10-pane storm through the connect queue, SFTP browser, forwarding listener ([reconnect.md](reconnect.md)) |
 | `test_public_sftp` | opt-in; credentials in environment | Read-only SSH/SFTP smoke against a selected public endpoint; optionally opens a terminal channel |
@@ -48,7 +50,10 @@ not a shell. asyncssh needs a `cryptography` version it supports (2.23.x works w
 
 `tests/ssh/docker` builds a small Alpine 3.20 image: OpenSSH with one user `tester`, public-key authentication only
 (`AuthenticationMethods publickey`), TCP forwarding allowed (`GatewayPorts no`, no agent/X11/tunnel forwarding),
-`internal-sftp`, and bash, vim, less, nano, tmux, htop, coreutils. The image contains no key: `DockerSshd`
+`internal-sftp`, and bash, vim, less, nano, tmux, htop, coreutils, plus (Phase 9) an OpenSSH client for multi-hop agent
+tests; `ST_ALLOW_AGENT_FORWARDING=1` switches agent forwarding on for one container. The client layer
+(`openssh-client-default`) was downloaded once from the Alpine CDN on 2026-12-07 with the user's approval; later builds
+use the layer cache again. The image contains no key: `DockerSshd`
 (`tests/unit/ssh_fixture.h`) generates an ed25519 key per run, passes the public half in `ST_AUTHORIZED_KEY`, and the
 entrypoint regenerates host keys on every start. Each container is started with `-p 127.0.0.1::22` (Docker picks a free
 port; the fixture refuses any mapping that is not on 127.0.0.1), the fixture waits for sshd's "Server listening" line,

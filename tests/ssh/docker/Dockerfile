@@ -5,6 +5,7 @@
 #    every test run uses a freshly generated key
 #  * host keys are regenerated on every container start (ST_KEEP_HOST_KEYS=1 keeps them across a restart)
 #  * TCP forwarding allowed (local, remote, dynamic), internal-sftp, real bash/vim/less/nano/tmux/htop
+#  * agent forwarding off unless ST_ALLOW_AGENT_FORWARDING=1; an ssh client for multi-hop agent tests
 #
 # The test fixture runs it bound to 127.0.0.1 only. Never publish this container on another interface.
 FROM alpine:3.20
@@ -12,6 +13,10 @@ FROM alpine:3.20
 # The first RUN line is kept byte-identical across edits so a cached layer can be reused without
 # downloading packages again.
 RUN apk add --no-cache openssh-server openssh-sftp-server bash vim less nano tmux htop ncurses coreutils  && ssh-keygen -A  && adduser -D -s /bin/bash tester  && passwd -u tester  && mkdir -p /home/tester/.ssh && chmod 700 /home/tester/.ssh
+
+# Phase 9: an OpenSSH client inside the container, so a test can hop from one container to another with a forwarded
+# agent. A separate layer, so the cached package layer above stays valid.
+RUN apk add --no-cache openssh-client-default
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
