@@ -134,6 +134,8 @@ add_library(st_conn STATIC
     conn/SerialDevice.cpp
     conn/SerialDevice.h
     conn/SerialPort.h
+    conn/SerialPorts.cpp
+    conn/SerialPorts.h
     conn/SerialTransport.cpp
     conn/SerialTransport.h
     conn/StreamDevice.h
@@ -146,7 +148,7 @@ add_library(st_conn STATIC
     conn/WinSerialPort.cpp
     conn/WinSerialPort.h)
 target_include_directories(st_conn PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_conn PUBLIC st_conn_core st_net st_terminal st_common Qt6::Core)
+target_link_libraries(st_conn PUBLIC st_conn_core st_net st_terminal st_common Qt6::Core setupapi advapi32)
 st_apply_compiler_settings(st_conn)
 
 if(ST_HAVE_SSH)

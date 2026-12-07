@@ -47,6 +47,9 @@ const char* stableKey(ActionId id) {
         case ActionId::PauseLogging: return "logging.pause";
         case ActionId::StopLogging: return "logging.stop";
         case ActionId::ToggleBroadcast: return "broadcast.toggle";
+        case ActionId::SerialToggleDtr: return "serial.toggle-dtr";
+        case ActionId::SerialToggleRts: return "serial.toggle-rts";
+        case ActionId::SerialSendBreak: return "serial.send-break";
     }
     return "";
 }
@@ -83,6 +86,9 @@ std::vector<ActionDef> build() {
         {ActionId::PauseLogging, Ses, "Pause / Resume Terminal Logging", {}},
         {ActionId::StopLogging, Ses, "Stop Terminal Logging", {}},
         {ActionId::ToggleBroadcast, App, "Toggle Broadcast Input", {}},
+        {ActionId::SerialToggleDtr, Ses, "Serial: Toggle DTR", {}},
+        {ActionId::SerialToggleRts, Ses, "Serial: Toggle RTS", {}},
+        {ActionId::SerialSendBreak, Ses, "Serial: Send Break", {}},
     };
     static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
                                                   "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};

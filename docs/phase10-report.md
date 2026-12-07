@@ -72,3 +72,23 @@ Part 1 Debug suite with Docker: 64/64 CTest entries passed; QtTest 1139 passed, 
 * Part 3 Debug suite with Docker: 68 of 69 CTest entries passed (QtTest 1185 passed, 1 failed, 2 skipped). `test_telnet::serverCloseAndReconnect` failed once:
   the double closed its socket without reading the client's negotiation, Windows answered with a reset and dropped the
   unread "bye". The double now closes in order (shutdown, drain); 30 of 30 parallel runs passed afterwards.
+
+## Part 4: serial ports
+
+* Windows COM ports through overlapped I/O (`WinSerialPort` behind the `SerialPort` interface, `SerialDevice` on the
+  `StreamTransport` worker): enumeration with friendly names (SetupAPI "Ports" class plus `SERIALCOMM`), baud/data/
+  parity/stop bits, flow control none/RTS-CTS/XON-XOFF, DTR/RTS at open and while connected, Send Break, hot-unplug
+  detection with the reconnect bar, "COM3 is in use by another program" (not retried). Serial Line submenu in the
+  Terminal menu and three command-palette actions (Serial DTR, Serial RTS, Send Break); the port list fills the session
+  editor and Quick Connect.
+* **No real or virtual COM port was exercised.** This machine has no serial adapter and no virtual COM driver
+  (`SERIALCOMM` does not exist; enumeration returned 0 ports in 14 ms), and a driver such as com0com needs administrator
+  rights. All behaviour is verified against the in-process double (`tests/unit/serial_double.h`: overlapped pending
+  reads and writes, partial writes, error codes, unplug while idle and while an operation is pending). The Win32 calls
+  are covered only by the manual checklist in [protocols/serial.md](protocols/serial.md).
+* Tests: `test_serial` (10 test functions): open errors with their messages, configuration and line requests reaching the
+  port, pending reads in order, partial and pending writes continued, a failing read after data, unplug while idle
+  detected after 1,052 ms, a stuck read closed in 15 ms, the reconnect bar after unplug and a continued session after
+  replug, the main-window Serial Line actions, enumeration filtering and order.
+* Part 4 Debug suite with Docker: 70/70 CTest entries passed; QtTest 1198 passed, 0 failed, 2 skipped (the same two:
+  `test_localshell::realVimWhenAvailable`, `pwshWhenInstalled`).

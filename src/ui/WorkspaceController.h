@@ -28,6 +28,10 @@ namespace st::sessions {
 class SessionManager;
 }
 
+namespace st::conn {
+class SerialPort;
+}
+
 namespace st::ui {
 
 class ActiveTerminal;
@@ -136,6 +140,8 @@ public:
     /// Asked before a logon action sends the saved secret over an unencrypted connection (Telnet, raw TCP). Arguments:
     /// the session name and the connection ("Telnet to host:23"). Default: a warning dialog whose default is "Don't send".
     using CleartextSecretConfirmation = std::function<bool(const QString& session, const QString& connection)>;
+    /// Tests: serial panes open ports made by this factory instead of the Win32 COM port.
+    void setSerialPortFactory(std::function<std::unique_ptr<st::conn::SerialPort>()> factory) { m_serialPorts = std::move(factory); }
     void setCleartextSecretConfirmation(CleartextSecretConfirmation confirm) { m_confirmCleartextSecret = std::move(confirm); }
     void setBroadcastMode(BroadcastMode mode);
     void setBroadcastPanes(std::vector<st::workspace::PaneId> panes);
@@ -204,6 +210,7 @@ private:
     void launchNow(st::workspace::PaneId pane);
     std::optional<st::workspace::PaneId> openUnsaved(std::string title, Origin origin, Placement placement);
     CleartextSecretConfirmation m_confirmCleartextSecret;
+    std::function<std::unique_ptr<st::conn::SerialPort>()> m_serialPorts;
     void startPhase10(ActiveTerminal& term, const std::optional<st::conn::TelnetConfig>& telnet,
                       const std::optional<st::conn::RawTcpConfig>& raw, const std::optional<st::conn::SerialConfig>& serial);
     bool launchLocalPane(st::workspace::PaneId pane, ActiveTerminal& term, const QString& spec);

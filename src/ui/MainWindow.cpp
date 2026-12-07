@@ -39,6 +39,7 @@
 #include "terminal/TerminalSession.h"
 #include "terminal/core/Harness.h"
 #include "ui/ActiveTerminal.h"
+#include "conn/SerialTransport.h"
 #include "ui/CommandPalette.h"
 #include "ui/ProfilesDialog.h"
 #include "ui/SessionBrowser.h"
@@ -195,6 +196,11 @@ TerminalView* MainWindow::currentView() const {
     return t != nullptr ? t->view() : nullptr;
 }
 
+st::conn::SerialTransport* MainWindow::currentSerial() const {
+    const ActiveTerminal* t = m_controller->activeTerminal();
+    return t != nullptr ? qobject_cast<st::conn::SerialTransport*>(t->streamTransport()) : nullptr;
+}
+
 TerminalSession* MainWindow::currentSession() const {
     const ActiveTerminal* t = m_controller->activeTerminal();
     return t != nullptr ? t->session() : nullptr;
@@ -289,6 +295,17 @@ void MainWindow::buildActions() {
     addAction(ActionId::StartLogging, [this] { startLogging(); });
     addAction(ActionId::PauseLogging, [this] { toggleLoggingPause(); });
     addAction(ActionId::StopLogging, [this] { stopLogging(); });
+    addAction(ActionId::SerialToggleDtr, [this] {
+        if (auto* s = currentSerial()) s->setDtr(!s->dtr());
+        updateActions();
+    });
+    addAction(ActionId::SerialToggleRts, [this] {
+        if (auto* s = currentSerial()) s->setRts(!s->rts());
+        updateActions();
+    });
+    addAction(ActionId::SerialSendBreak, [this] {
+        if (auto* s = currentSerial()) s->sendBreak();
+    });
     addAction(ActionId::ToggleBroadcast, [this] {
         const auto mode = m_controller->broadcastMode();
         setBroadcastModeFromUi(mode == BroadcastMode::Disabled ? BroadcastMode::EntireWorkspace : BroadcastMode::Disabled);
@@ -375,6 +392,11 @@ void MainWindow::buildMenus() {
     terminalMenu->addAction(action(ActionId::StartLogging));
     terminalMenu->addAction(action(ActionId::PauseLogging));
     terminalMenu->addAction(action(ActionId::StopLogging));
+    terminalMenu->addSeparator();
+    auto* serialMenu = terminalMenu->addMenu(tr("&Serial Line"));
+    serialMenu->addAction(action(ActionId::SerialToggleDtr));
+    serialMenu->addAction(action(ActionId::SerialToggleRts));
+    serialMenu->addAction(action(ActionId::SerialSendBreak));
     terminalMenu->addSeparator();
     terminalMenu->addAction(tr("&Reset"), this, [this] { runDemo(QStringLiteral("reset")); });
     terminalMenu->addAction(tr("Clear &Scrollback"), this, [this] {
@@ -466,6 +488,17 @@ void MainWindow::updateActions() {
                                               state != st::terminal::TerminalRecorder::State::Starting);  // a failed log can be restarted
     action(ActionId::PauseLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||
                                                state == st::terminal::TerminalRecorder::State::Paused);
+    {
+        // Serial line control: only for a connected serial pane; the check marks show the line state.
+        st::conn::SerialTransport* serial = currentSerial();
+        const bool open = serial != nullptr && serial->state() == st::terminal::TransportState::Open;
+        for (ActionId id : {ActionId::SerialToggleDtr, ActionId::SerialToggleRts, ActionId::SerialSendBreak}) action(id)->setEnabled(open);
+        action(ActionId::SerialToggleDtr)->setCheckable(true);
+        action(ActionId::SerialToggleRts)->setCheckable(true);
+        action(ActionId::SerialToggleDtr)->setChecked(open && serial->dtr());
+        action(ActionId::SerialToggleRts)->setChecked(open && serial->rts());
+        action(ActionId::SerialToggleRts)->setEnabled(open && serial->config().flowControl != st::conn::FlowControl::RtsCts);
+    }
     action(ActionId::StopLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||
                                               state == st::terminal::TerminalRecorder::State::Paused ||
                                               state == st::terminal::TerminalRecorder::State::Starting);

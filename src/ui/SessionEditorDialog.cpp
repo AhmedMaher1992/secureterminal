@@ -20,6 +20,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "conn/SerialPorts.h"
 #include "security/SecureString.h"
 #include "sessions/SessionManager.h"
 #include "sessions/Validation.h"
@@ -284,7 +285,10 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     auto* cform = new QFormLayout(serial);
     m_serialPort = new QComboBox(serial);
     m_serialPort->setEditable(true);
-    for (int i = 1; i <= 16; ++i) m_serialPort->addItem(QStringLiteral("COM%1").arg(i), QStringLiteral("COM%1").arg(i));
+    // The ports present now, with the driver's name; a port that is not plugged in can still be typed.
+    for (const auto& port : st::conn::enumerateSerialPorts()) {
+        m_serialPort->addItem(QString::fromStdString(st::conn::describe(port)), QString::fromStdString(port.name));
+    }
     m_serialBaud = new QComboBox(serial);
     m_serialBaud->setEditable(true);
     for (int b : {300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600}) {
@@ -777,7 +781,13 @@ SavedSession SessionEditorDialog::collect() const {
     s.raw.sendNewline = static_cast<NewlineMode>(m_rawNewline->currentData().toInt());
     s.raw.receiveLfAsCrLf = m_rawLfCrLf->isChecked();
     reconnect(m_rawReconnect, s.raw.reconnectMode, s.raw.reconnectMaxAttempts);
-    s.serial.port = u8(m_serialPort->currentText().trimmed().toUpper());
+    {
+        // A listed entry carries its port name as data ("COM3 - USB Serial Device" -> COM3); typed text is the name.
+        const int index = m_serialPort->findText(m_serialPort->currentText());
+        const QString name = index >= 0 && !m_serialPort->itemData(index).toString().isEmpty() ? m_serialPort->itemData(index).toString()
+                                                                                                : m_serialPort->currentText().trimmed();
+        s.serial.port = u8(name.toUpper());
+    }
     s.serial.baudRate = m_serialBaud->currentText().trimmed().toInt();
     s.serial.dataBits = m_serialDataBits->currentData().toInt();
     s.serial.parity = static_cast<SerialParity>(m_serialParity->currentData().toInt());

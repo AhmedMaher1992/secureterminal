@@ -402,7 +402,7 @@ void WorkspaceController::startPhase10(ActiveTerminal& term, const std::optional
     } else if (raw) {
         term.startConnection(std::make_unique<st::conn::RawTcpTransport>(*raw), QString::fromStdString(raw->endpoint.host), true);
     } else if (serial) {
-        term.startConnection(std::make_unique<st::conn::SerialTransport>(*serial), QString::fromStdString(serial->port), false);
+        term.startConnection(std::make_unique<st::conn::SerialTransport>(*serial, m_serialPorts), QString::fromStdString(serial->port), false);
     }
 }
 

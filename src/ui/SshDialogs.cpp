@@ -14,6 +14,7 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "conn/SerialPorts.h"
 #include "ssh/SshTransport.h"
 #include "ssh/SshUri.h"
 
@@ -85,7 +86,9 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     form->addRow(tr("Terminal type"), m_term);
     m_serialPort = new QComboBox(this);
     m_serialPort->setEditable(true);
-    for (int i = 1; i <= 16; ++i) m_serialPort->addItem(QStringLiteral("COM%1").arg(i));
+    for (const auto& port : st::conn::enumerateSerialPorts()) {
+        m_serialPort->addItem(QString::fromStdString(st::conn::describe(port)), QString::fromStdString(port.name));
+    }
     m_serialBaud = new QComboBox(this);
     m_serialBaud->setEditable(true);
     for (int b : {300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600}) m_serialBaud->addItem(QString::number(b));
@@ -211,7 +214,12 @@ std::optional<st::conn::RawTcpConfig> QuickConnectDialog::rawConfig() const {
 
 std::optional<st::conn::SerialConfig> QuickConnectDialog::serialConfig() const {
     st::conn::SerialConfig c;
-    c.port = utf8(m_serialPort->currentText().trimmed().toUpper());
+    {
+        const int index = m_serialPort->findText(m_serialPort->currentText());
+        const QString name = index >= 0 && !m_serialPort->itemData(index).toString().isEmpty() ? m_serialPort->itemData(index).toString()
+                                                                                                : m_serialPort->currentText().trimmed();
+        c.port = utf8(name.toUpper());
+    }
     c.baudRate = m_serialBaud->currentText().trimmed().toUInt();
     const QString frame = m_serialFrame->currentText();  // e.g. "8N1"
     c.dataBits = frame.at(0).digitValue();

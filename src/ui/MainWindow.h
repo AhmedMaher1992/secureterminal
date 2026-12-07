@@ -32,6 +32,10 @@ class QLabel;
 class QMenu;
 class QTabWidget;
 
+namespace st::conn {
+class SerialTransport;
+}
+
 namespace st::ui {
 
 class QuickConnectDialog;
@@ -93,6 +97,9 @@ public:
     void startLargeOutput(int lines);
     void setStressEnabled(bool enabled);
 
+    /// Refreshes the enabled and checked states of the actions (also called by tests).
+    void updateActions();
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 
@@ -100,7 +107,6 @@ private:
     void buildActions();
     void buildMenus();
     void connectController();
-    void updateActions();
     void updateStatus();
     void updateWindowTitle();
     void showTabMenu(st::workspace::TabId tab, const QPoint& globalPos);
@@ -115,6 +121,8 @@ private:
     void produceLargeOutput();
     void produceStressFrame();
     QAction* addAction(ActionId id, std::function<void()> handler);
+    /// The active pane's serial transport, or nullptr.
+    [[nodiscard]] st::conn::SerialTransport* currentSerial() const;
     void applyShortcut(ActionId id);
     void openShortcutEditor();
 

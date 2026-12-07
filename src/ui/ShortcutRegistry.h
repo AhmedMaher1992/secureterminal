@@ -21,7 +21,8 @@ enum class ActionId {
     SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
     SplitHorizontal, SplitVertical, ClosePane, FocusNextPane, FocusPreviousPane,
     QuickConnect, Reconnect, OpenSftp,
-    Copy, Paste, SelectAll, Find, CommandPalette, StartLogging, PauseLogging, StopLogging, ToggleBroadcast
+    Copy, Paste, SelectAll, Find, CommandPalette, StartLogging, PauseLogging, StopLogging, ToggleBroadcast,
+    SerialToggleDtr, SerialToggleRts, SerialSendBreak
 };
 
 struct ActionDef {
