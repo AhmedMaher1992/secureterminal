@@ -29,7 +29,9 @@ ReconnectScheduler::ReconnectScheduler(st::ssh::ReconnectSettings settings, QObj
     m_deadline.setSingleShot(true);
     m_deadline.setTimerType(Qt::PreciseTimer);
     connect(&m_deadline, &QTimer::timeout, this, &ReconnectScheduler::fire);
-    m_tick.setInterval(1000);
+    // A precise quarter-second tick: a coarse 1 s timer can fire early and skip a number of the countdown.
+    m_tick.setInterval(250);
+    m_tick.setTimerType(Qt::PreciseTimer);
     connect(&m_tick, &QTimer::timeout, this, &ReconnectScheduler::changed);
 }
 

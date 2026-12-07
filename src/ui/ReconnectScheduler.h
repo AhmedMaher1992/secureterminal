@@ -69,7 +69,7 @@ private:
     st::ssh::ReconnectBackoff m_backoff;
     Phase m_phase = Phase::Idle;
     QTimer m_deadline;
-    QTimer m_tick;  // once per second while waiting, for the countdown
+    QTimer m_tick;  // four times per second while waiting, for the countdown
     QElapsedTimer m_since;
     qint64 m_delayMs = 0;
     QString m_reason;

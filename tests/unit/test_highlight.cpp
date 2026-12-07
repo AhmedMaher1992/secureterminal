@@ -97,7 +97,9 @@ private slots:
         Highlighter h;
         QStringList disabled;
         h.setDisabledCallback([&](const QString& p) { disabled << p; });
-        h.setRules({rule("(a+)+$", true), rule("aaa")});  // the first would be rejected when saved; here it slips through
+        // The first would be rejected when saved; here it slips through. The second is cheap (one match per row) even in
+        // instrumented builds, so only the slow rule may be switched off.
+        h.setRules({rule("(a+)+$", true), rule("!")});
         h.beginFrame();
         std::vector<st::term::Cell> scratch;
         for (int r = 0; r < 40; ++r) {  // one repaint of every row

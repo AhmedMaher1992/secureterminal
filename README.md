@@ -16,6 +16,7 @@ SecureCRT. Linux and macOS are future targets; everything outside `src/platform`
 | 6 | SFTP browser and transfers | done |
 | 7 | Port forwarding (local/remote/SOCKS5), ProxyJump chains, OpenSSH config import | done |
 | 8 | Productivity: search, palette, shortcuts, profiles, logging, broadcast input | done (8b: Docker SSH validation, measured) |
+| 9 | Connection features: flood latency, reconnect, Windows agent and forwarding, logon actions, highlighting, links, SFTP drag-and-drop and resume, export/import, hashed known_hosts | done ([report](docs/phase9-report.md)) |
 
 Validated on Windows 11 with MSVC 14.44 and Qt 6.8.3. Measured numbers live in [docs/performance.md](docs/performance.md)
 and the per-area testing pages; nothing in this README is a performance claim.
