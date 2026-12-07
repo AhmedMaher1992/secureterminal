@@ -20,4 +20,10 @@ if [ "${ST_ALLOW_AGENT_FORWARDING:-0}" = "1" ]; then
 else
     sed -i 's/^AllowAgentForwarding yes$/AllowAgentForwarding no/' /etc/ssh/sshd_config
 fi
+# Phase 10: telnetd on port 23 when asked for (ST_TELNETD=1). Telnet logins need a password: tester gets the one this
+# test run generated (ST_TELNET_PASSWORD). It exists only inside this throw-away container; sshd still accepts keys only.
+if [ "${ST_TELNETD:-0}" = "1" ]; then
+    printf 'tester:%s\n' "${ST_TELNET_PASSWORD:?ST_TELNET_PASSWORD is not set}" | chpasswd >/dev/null 2>&1
+    busybox-extras telnetd -p 23 -l /bin/login -F &
+fi
 exec /usr/sbin/sshd -D -e

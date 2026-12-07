@@ -1,6 +1,10 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "base",
@@ -23,41 +27,86 @@
       "inherits": "base",
       "displayName": "Warnings as errors (Debug + Release)",
       "binaryDir": "${sourceDir}/build-werror",
-      "cacheVariables": { "ST_WARNINGS_AS_ERRORS": "ON" }
+      "cacheVariables": {
+        "ST_WARNINGS_AS_ERRORS": "ON"
+      }
     },
     {
       "name": "asan",
       "inherits": "base",
       "displayName": "AddressSanitizer",
       "binaryDir": "${sourceDir}/build-asan",
-      "cacheVariables": { "ST_ENABLE_ASAN": "ON" }
+      "cacheVariables": {
+        "ST_ENABLE_ASAN": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "inherits": "base",
+      "displayName": "MSVC libFuzzer protocol fuzzers (Release, ASan)",
+      "binaryDir": "${sourceDir}/build-fuzz",
+      "cacheVariables": {
+        "ST_ENABLE_MSVC_FUZZER": "ON",
+        "ST_ENABLE_ASAN": "ON"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "debug", "configurePreset": "default", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "default", "configuration": "Release" },
-    { "name": "werror", "configurePreset": "werror", "configuration": "Debug" },
-    { "name": "werror-release", "configurePreset": "werror", "configuration": "Release" },
-    { "name": "asan", "configurePreset": "asan", "configuration": "Debug" }
+    {
+      "name": "debug",
+      "configurePreset": "default",
+      "configuration": "Debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "default",
+      "configuration": "Release"
+    },
+    {
+      "name": "werror",
+      "configurePreset": "werror",
+      "configuration": "Debug"
+    },
+    {
+      "name": "werror-release",
+      "configurePreset": "werror",
+      "configuration": "Release"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "configuration": "Debug"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz",
+      "configuration": "Release"
+    }
   ],
   "testPresets": [
     {
       "name": "debug",
       "configurePreset": "default",
       "configuration": "Debug",
-      "output": { "outputOnFailure": true }
+      "output": {
+        "outputOnFailure": true
+      }
     },
     {
       "name": "release",
       "configurePreset": "default",
       "configuration": "Release",
-      "output": { "outputOnFailure": true }
+      "output": {
+        "outputOnFailure": true
+      }
     },
     {
       "name": "asan",
       "configurePreset": "asan",
       "configuration": "Debug",
-      "output": { "outputOnFailure": true }
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }

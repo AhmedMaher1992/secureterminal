@@ -185,6 +185,13 @@ void ActiveTerminal::requestShutdown() {
 
 st::conn::StreamTransport* ActiveTerminal::streamTransport() const noexcept { return m_stream.data(); }
 
+void ActiveTerminal::setSecurity(bool unencrypted, const QString& description) {
+    if (m_unencrypted == unencrypted && m_securityNote == description) return;
+    m_unencrypted = unencrypted;
+    m_securityNote = description;
+    emit securityChanged(unencrypted, description);
+}
+
 void ActiveTerminal::startConnection(std::unique_ptr<st::conn::StreamTransport> transport, const QString& logHost, bool unencrypted) {
     using st::conn::StreamTransport;
     m_autoLogDone = false;
@@ -192,7 +199,6 @@ void ActiveTerminal::startConnection(std::unique_ptr<st::conn::StreamTransport> 
     m_ended = false;
     m_shutdownRequested = false;
     m_logHost = logHost;
-    m_unencrypted = unencrypted;
     StreamTransport* stream = transport.get();
     m_stream = stream;
     connect(stream, &StreamTransport::notice, this, [this](const QString& m) { note(m, 33); });
@@ -228,6 +234,8 @@ void ActiveTerminal::startConnection(std::unique_ptr<st::conn::StreamTransport> 
     stream->resize(st::terminal::TerminalSize{static_cast<std::uint16_t>(m_session->terminal().cols()),
                                               static_cast<std::uint16_t>(m_session->terminal().rows())});
     const QString target = stream->displayTarget();
+    setSecurity(unencrypted, unencrypted ? tr("Not encrypted: %1 - everything typed, including passwords, crosses the network in clear text").arg(target)
+                                         : QString());
     attach(std::move(transport));
     setStatus(PaneStatus::Connecting);
     note(unencrypted ? tr("Connecting to %1 (not encrypted) ...").arg(target) : tr("Opening %1 ...").arg(target), 2);
@@ -255,7 +263,7 @@ void ActiveTerminal::startLoopback() {
 void ActiveTerminal::startLocal(const st::shell::LocalShellConfig& baseConfig) {
     st::shell::LocalShellConfig config = baseConfig;
     m_autoLogDone = false;
-    m_unencrypted = false;
+    setSecurity(false, {});
     m_logHost = QSysInfo::machineHostName();
     // The profile's terminal type becomes TERM for the shell (programs like MSYS vim or ssh.exe read it), unless the
     // session's own environment settings already decide TERM.
@@ -317,7 +325,7 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     m_failed = false;
     m_ended = false;
     m_shutdownRequested = false;
-    m_unencrypted = false;
+    setSecurity(false, {});
     m_logHost = QString::fromStdString(cfg.host);
     cfg.columns = static_cast<std::uint16_t>(m_session->terminal().cols());
     cfg.rows = static_cast<std::uint16_t>(m_session->terminal().rows());

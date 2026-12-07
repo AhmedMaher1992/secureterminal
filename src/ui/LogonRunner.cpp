@@ -113,6 +113,15 @@ void LogonRunner::tryMatch() {
         m_window.remove(0, end);  // the next step only sees output after this match
         QByteArray bytes;
         if (a.sendKind == st::sessions::LogonSendKind::SavedSecret) {
+            if (m_secretGate && !m_secretGatePassed) {
+                if (!m_secretGate()) {
+                    complete(State::Failed, tr("Logon action %1 of %2 stopped: the saved secret was not sent over the unencrypted connection.")
+                                                .arg(m_step + 1)
+                                                .arg(steps()));
+                    return;
+                }
+                m_secretGatePassed = true;
+            }
             auto secret = m_secret ? m_secret() : std::nullopt;
             if (!secret) {
                 complete(State::Failed, tr("Logon action %1 of %2 stopped: this session has no saved secret to send.").arg(m_step + 1).arg(steps()));

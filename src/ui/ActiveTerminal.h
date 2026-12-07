@@ -104,6 +104,8 @@ signals:
     /// A connection ended (failed, ended remotely, or was closed here): SSH, Telnet, raw TCP, serial. Never emitted for
     /// local shells.
     void connectionEnded(const st::ssh::ConnectionEnd& end, const QString& reason);
+    /// The current connection crosses the network unencrypted (Telnet, raw TCP), with a short description of it.
+    void securityChanged(bool unencrypted, const QString& description);
     /// Agent forwarding state of the current connection (inactive again when it ends).
     void agentForwardingChanged(bool active, int channels, quint64 requests);
 
@@ -125,6 +127,13 @@ private:
 #endif
     QPointer<st::conn::StreamTransport> m_stream;
     bool m_unencrypted = false;
+    QString m_securityNote;
+    void setSecurity(bool unencrypted, const QString& description);
+
+public:
+    [[nodiscard]] const QString& securityNote() const noexcept { return m_securityNote; }
+
+private:
     st::workspace::PaneStatus m_status = st::workspace::PaneStatus::Idle;
     QString m_title;
     QString m_lastMessage;

@@ -26,6 +26,10 @@ public:
 
     LogonRunner(std::vector<st::sessions::LogonAction> actions, SecretProvider secret, QObject* parent = nullptr);
 
+    /// Asked once, right before the first saved-secret step sends anything. Used for unencrypted connections (Telnet,
+    /// raw TCP): returning false stops the script and nothing is sent.
+    void setSecretGate(std::function<bool()> gate) { m_secretGate = std::move(gate); }
+
     void start();
     /// Terminal output as received (raw bytes).
     void feed(const QByteArray& bytes);
@@ -53,6 +57,8 @@ private:
 
     std::vector<st::sessions::LogonAction> m_actions;
     SecretProvider m_secret;
+    std::function<bool()> m_secretGate;
+    bool m_secretGatePassed = false;
     State m_state = State::Idle;
     int m_step = 0;
     QString m_window;          // output since the current step began (bounded)

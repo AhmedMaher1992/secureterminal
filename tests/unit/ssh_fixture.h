@@ -484,6 +484,10 @@ public:
         }
         return false;
     }
+    /// Phase 10: the next start() also runs telnetd on port 23 (published on 127.0.0.1 only) and gives `tester` this
+    /// password for /bin/login. Empty: no telnetd.
+    void setTelnet(const QString& password) { m_telnetPassword = password; }
+    [[nodiscard]] quint16 telnetPort() const { return m_telnetPort; }
     /// Extra NAME=value variables for the next start() (e.g. ST_ALLOW_AGENT_FORWARDING=1).
     void setExtraEnvironment(QStringList env) { m_extraEnv = std::move(env); }
     bool pause() const { return docker({"pause", m_name}).ok(); }
@@ -509,6 +513,9 @@ public:
              << "-e" << "ST_AUTHORIZED_KEY=" + key.type + " " + key.base64 + " securet-test";
         if (m_keepHostKeys) args << "-e" << "ST_KEEP_HOST_KEYS=1";
         for (const QString& e : m_extraEnv) args << "-e" << e;
+        if (!m_telnetPassword.isEmpty() && publish) {
+            args << "-e" << "ST_TELNETD=1" << "-e" << "ST_TELNET_PASSWORD=" + m_telnetPassword << "-p" << "127.0.0.1::23";
+        }
         if (publish && m_fixedPort != 0) {
             args << "-p" << QString("127.0.0.1:%1:22").arg(m_fixedPort);  // loopback only, stable across restarts
         } else if (publish) {
@@ -552,6 +559,21 @@ public:
                 return false;
             }
             m_port = static_cast<quint16>(mapping.section(':', -1).toUInt());
+            if (!m_telnetPassword.isEmpty()) {
+                DockerResult tp;
+                QString tm;
+                for (int attempt = 0; attempt < 25 && tm.isEmpty(); ++attempt) {  // reported late like port 22, see above
+                    if (attempt > 0) QThread::msleep(200);
+                    tp = docker({"port", m_name, "23/tcp"});
+                    tm = QString::fromUtf8(tp.out).trimmed().section('\n', 0, 0);
+                }
+                if (!tp.ok() || !tm.startsWith("127.0.0.1:")) {
+                    qWarning() << "unexpected telnet port mapping" << tm;
+                    stop();
+                    return false;
+                }
+                m_telnetPort = static_cast<quint16>(tm.section(':', -1).toUInt());
+            }
         }
         // Ready when sshd says it is listening (the Docker port proxy accepts TCP before that).
         QElapsedTimer t;
@@ -559,6 +581,7 @@ public:
         while (t.elapsed() < 30000) {
             const DockerResult logs = docker({"logs", m_name}, 10000);
             if ((logs.out + logs.err).contains("Server listening on")) {
+                if (m_telnetPort != 0 && !tcpPortAccepts(m_telnetPort, 5000)) continue;
                 return !publish || tcpPortAccepts(m_port, 2000);
             }
             QThread::msleep(150);
@@ -578,6 +601,7 @@ public:
         m_started = false;
         m_name.clear();
         m_port = 0;
+        m_telnetPort = 0;
     }
 
     /// Runs a command inside the container as `tester` (or root) without going through SSH.
@@ -618,6 +642,8 @@ private:
     bool m_autoRemove = true;
     bool m_keepHostKeys = false;
     QStringList m_extraEnv;
+    QString m_telnetPassword;  // Phase 10: also run telnetd (busybox, /bin/login) with this password for `tester`
+    quint16 m_telnetPort = 0;
 };
 
 /// A user-defined Docker network for multi-container topologies (ProxyJump chains). Removed on destruction.

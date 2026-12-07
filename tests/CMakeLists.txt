@@ -191,6 +191,22 @@ endif()
 # Phase 10 connection layer (raw TCP, Telnet, serial transports) against in-test peers.
 st_add_test(test_conn st_conn)
 set_tests_properties(test_conn PROPERTIES TIMEOUT 300)
+# Phase 10 part 3: Telnet protocol, transport against the Python test double, and real telnetd in Docker.
+st_add_test(test_telnet st_conn)
+target_compile_definitions(test_telnet PRIVATE ST_TELNET_DOUBLE="${CMAKE_CURRENT_SOURCE_DIR}/telnet/telnet_double.py")
+set_tests_properties(test_telnet PROPERTIES TIMEOUT 300)
+if(ST_HAVE_SSH)
+    st_add_test(test_telnet_docker st_conn st_ssh st_ui)
+    target_compile_definitions(test_telnet_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_telnet_docker PRIVATE psapi ws2_32)
+    get_target_property(_ssh_dll_tn ssh IMPORTED_LOCATION_RELEASE)
+    get_filename_component(_ssh_bin_tn "${_ssh_dll_tn}" DIRECTORY)
+    set_property(TEST test_telnet_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:offscreen")
+    set_tests_properties(test_telnet_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+endif()
 st_add_test(test_conn_ui st_ui st_sessions st_conn)
 set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
 set_tests_properties(test_conn_ui PROPERTIES TIMEOUT 300)

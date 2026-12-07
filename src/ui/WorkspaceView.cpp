@@ -33,6 +33,19 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     layout->setSpacing(0);
     m_reconnectBar = new ReconnectBar(this);  // hidden until a reconnect needs attention
     layout->addWidget(m_reconnectBar);
+    m_cleartextIndicator = new QLabel(this);
+    m_cleartextIndicator->setObjectName(QStringLiteral("cleartextIndicator"));
+    m_cleartextIndicator->setContentsMargins(6, 2, 6, 2);
+    m_cleartextIndicator->setAutoFillBackground(true);
+    m_cleartextIndicator->setWordWrap(true);
+    {
+        QPalette warn = m_cleartextIndicator->palette();
+        warn.setColor(QPalette::Window, QColor(0xFF, 0xF4, 0xCE));
+        warn.setColor(QPalette::WindowText, QColor(0x5C, 0x2B, 0x00));
+        m_cleartextIndicator->setPalette(warn);
+    }
+    m_cleartextIndicator->hide();
+    layout->addWidget(m_cleartextIndicator);
     m_agentIndicator = new QLabel(this);
     m_agentIndicator->setObjectName(QStringLiteral("agentIndicator"));
     m_agentIndicator->setContentsMargins(6, 2, 6, 2);
@@ -91,6 +104,12 @@ void PaneFrame::setAgentForwarding(bool active, quint64 requests) {
 }
 
 void PaneFrame::setReconnectScheduler(ReconnectScheduler* scheduler) { m_reconnectBar->setScheduler(scheduler); }
+
+void PaneFrame::setCleartext(bool unencrypted, const QString& description) {
+    m_cleartextIndicator->setText(QStringLiteral("\U0001F513 ") + description);
+    m_cleartextIndicator->setToolTip(tr("Telnet and raw TCP do not encrypt anything. Prefer SSH where the device supports it."));
+    m_cleartextIndicator->setVisible(unencrypted);
+}
 
 void PaneFrame::setTerminalView(TerminalView* view) {
     if (m_view == view) {
@@ -189,6 +208,9 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
     connect(&m_controller, &WorkspaceController::tabAdded, this, &WorkspaceView::onTabAdded);
     connect(&m_controller, &WorkspaceController::tabRemoved, this, &WorkspaceView::onTabRemoved);
     connect(&m_controller, &WorkspaceController::layoutChanged, this, &WorkspaceView::rebuild);
+    connect(&m_controller, &WorkspaceController::paneSecurityChanged, this, [this](PaneId pane, bool unencrypted, const QString& text) {
+        if (PaneFrame* f = frameFor(pane)) f->setCleartext(unencrypted, text);
+    });
     connect(&m_controller, &WorkspaceController::agentForwardingChanged, this, [this](PaneId pane, bool active, quint64 requests) {
         if (PaneFrame* f = frameFor(pane)) {
             f->setAgentForwarding(active, requests);
@@ -320,6 +342,7 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         frame->setLogonRunner(m_controller.logonRunner(node.pane));
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
+            frame->setCleartext(t->unencrypted(), t->securityNote());
         }
         return frame;
     }

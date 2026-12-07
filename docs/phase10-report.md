@@ -50,3 +50,25 @@ Part 1 Debug suite with Docker: 64/64 CTest entries passed; QtTest 1139 passed, 
   1,056 ms (`ConnectTimeout`); cancel during a connect took 61 ms; while output was paused the transport read 0 bytes of a
   64 MiB flood, then delivered all of it.
 * Part 2 Debug suite with Docker: 66/66 CTest entries passed; QtTest 1165 passed, 0 failed, 2 skipped (the same two).
+
+## Part 3: Telnet and raw TCP
+
+* `telnet::TelnetProtocol`: RFC 854/855 with the RFC 1143 Q method per option and side; ECHO, SGA, BINARY accepted from
+  the server; NAWS, TTYPE, SGA, BINARY offered; NEW-ENVIRON refused by default (an explicit setting answers with an empty
+  list); unknown options refused; an option is frozen after 32 changes; subnegotiations bounded to 1 KiB; IAC doubling and
+  the NVT CR rules; a terminal-type setting cannot inject protocol bytes. NAWS is sent when enabled and after resizes.
+* A permanent "Not encrypted" strip on every Telnet and raw TCP pane; a saved secret in a logon action over an
+  unencrypted connection needs a confirmation (default: don't send); validation warns when such a step is saved; no
+  automatic login.
+* Tests: `test_telnet` (13, Python double `tests/telnet/telnet_double.py`, IPv4 and IPv6), `test_telnet_docker` (7,
+  busybox telnetd: NAWS and resize, vim, less, tmux, exit), `test_conn_ui` (+2: indicator, secret confirmation),
+  `fuzz_telnet_replay` (CTest) and `fuzz_telnet` (libFuzzer via MSVC `/fsanitize=fuzzer`, first trial 516,036 runs in
+  21 s). A 2,000-command toggle storm was answered 67 times; a 1.5 s connect timeout to a black-holed address ended after
+  1,549 ms.
+* Downloaded (Alpine 3.20 packages, as allowed): `busybox-extras 1.36.1-r31` (telnetd) and `socat 1.8.0.0-r0`.
+  `lrzsz` is not packaged for Alpine (3.20, edge main, community and testing were searched); see Part 5.
+* Not covered by Docker: TTYPE. busybox telnetd, the only telnetd Alpine packages, never asks for the terminal type
+  (TERM stays `dumb`), so the Docker test sets TERM after login; TTYPE is verified against the double only.
+* Part 3 Debug suite with Docker: 68 of 69 CTest entries passed (QtTest 1185 passed, 1 failed, 2 skipped). `test_telnet::serverCloseAndReconnect` failed once:
+  the double closed its socket without reading the client's negotiation, Windows answered with a reset and dropped the
+  unread "bye". The double now closes in order (shutdown, drain); 30 of 30 parallel runs passed afterwards.

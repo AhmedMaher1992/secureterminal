@@ -1,5 +1,8 @@
 #include "ui/WorkspaceController.h"
 
+#include <QMessageBox>
+#include <QPushButton>
+
 #include "conn/RawTcpTransport.h"
 #include "conn/SerialTransport.h"
 #include "conn/TelnetTransport.h"
@@ -159,6 +162,8 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     connect(term.get(), &ActiveTerminal::statusChanged, this, [this, pane](PaneStatus s) { onStatusChanged(pane, s); });
     connect(term.get(), &ActiveTerminal::titleChanged, this, [this, pane](const QString& t) { onTitleChanged(pane, t); });
     connect(term.get(), &ActiveTerminal::focused, this, [this, pane] { focusPane(pane); });
+    connect(term.get(), &ActiveTerminal::securityChanged, this,
+            [this, pane](bool unencrypted, const QString& description) { emit paneSecurityChanged(pane, unencrypted, description); });
     connect(term.get(), &ActiveTerminal::agentForwardingChanged, this,
             [this, pane](bool active, int, quint64 requests) { emit agentForwardingChanged(pane, active, requests); });
     connect(term.get(), &ActiveTerminal::connectionEnded, this,
@@ -634,6 +639,29 @@ void WorkspaceController::startLogonActions(PaneId pane) {
         return std::move(*loaded.value().secret);
     });
     LogonRunner* raw = runner.get();
+    const auto& actions = st::sessions::logonActionsOf(s.value());
+    const bool sendsSecret = std::any_of(actions.begin(), actions.end(), [](const auto& a) {
+        return a.sendKind == st::sessions::LogonSendKind::SavedSecret;
+    });
+    if (sendsSecret && st::sessions::isUnencrypted(s.value().protocol)) {
+        // Warn before a saved secret crosses the network in clear text; declining stops the script and sends nothing.
+        const QString name = QString::fromStdString(s.value().name);
+        const QString connection = QStringLiteral("%1 to %2").arg(QString::fromLatin1(st::sessions::displayName(s.value().protocol)),
+                                                                   QString::fromStdString(st::sessions::endpointOf(s.value())));
+        raw->setSecretGate([this, name, connection] {
+            if (m_confirmCleartextSecret) return m_confirmCleartextSecret(name, connection);
+            QMessageBox box(QMessageBox::Warning, tr("Send the saved password unencrypted?"),
+                            tr("The logon actions of \"%1\" are about to send its saved password over %2.\n\n"
+                               "This connection is not encrypted: anyone on the network path can read the password.")
+                                .arg(name, connection),
+                            QMessageBox::NoButton, m_dialogParent);
+            auto* send = box.addButton(tr("Send it"), QMessageBox::AcceptRole);
+            auto* keep = box.addButton(tr("Don't send"), QMessageBox::RejectRole);
+            box.setDefaultButton(keep);
+            box.exec();
+            return box.clickedButton() == send;
+        });
+    }
     // The script writes to this pane's own session only, never through the broadcast router.
     connect(raw, &LogonRunner::sendRequested, t->session(), &st::terminal::TerminalSession::sendBytes);
     connect(t->transport(), &st::terminal::TerminalTransport::dataReceived, raw, &LogonRunner::feed);

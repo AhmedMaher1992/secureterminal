@@ -17,6 +17,7 @@ option(ST_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(ST_ENABLE_ASAN "Enable AddressSanitizer (MSVC, GCC, Clang)" OFF)
 option(ST_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (GCC, Clang)" OFF)
 option(ST_ENABLE_LIBFUZZER "Build the libFuzzer parser target (Clang only)" OFF)
+option(ST_ENABLE_MSVC_FUZZER "Build the Phase 10 protocol fuzzers with MSVC /fsanitize=fuzzer (coverage-guided)" OFF)
 option(ST_ENABLE_SSH "Build the SSH transport (needs libssh >= 0.11 built with mbedTLS or OpenSSL)" ON)
 option(ST_BUILD_PUBLIC_SSH_SMOKE "Build the opt-in smoke test for public SSH/SFTP test servers" OFF)
 

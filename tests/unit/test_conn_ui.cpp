@@ -21,7 +21,9 @@
 #include "ui/ReconnectScheduler.h"
 #include "ui/SessionEditorDialog.h"
 #include "ui/SshDialogs.h"
+#include "ui/LogonRunner.h"
 #include "ui/WorkspaceController.h"
+#include "ui/WorkspaceView.h"
 
 using namespace st::ui;
 using namespace st::workspace;
@@ -209,6 +211,104 @@ private slots:
         QVERIFY(r.terminal(pane)->unencrypted());
         r.shutdown();
         r.destroyAllTerminals();
+    }
+
+    // Part 3: a permanent "not encrypted" strip on Telnet and raw TCP panes, never on SSH, local or serial panes.
+    void unencryptedPanesShowAPermanentIndicator() {
+        MultiPeer peer([](int, auto s, MultiPeer& p) { p.echo(s); });
+        SavedSession t;
+        t.name = "router";
+        t.protocol = Protocol::Telnet;
+        t.telnet.host = "127.0.0.1";
+        t.telnet.port = peer.port();
+        const auto telnet = m_manager->createSession(t).value();
+        WorkspaceController c;
+        configure(c);
+        WorkspaceView view(c);
+        view.resize(800, 500);
+        view.show();
+        const auto pane = c.openSaved(QString::fromStdString(telnet.id));
+        QTRY_VERIFY_WITH_TIMEOUT(c.terminal(*pane)->status() == PaneStatus::Running, 10000);
+        PaneFrame* frame = view.frameFor(*pane);
+        QVERIFY(frame != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(frame->cleartextIndicator()->isVisible(), 5000);
+        QVERIFY(frame->cleartextIndicator()->text().contains("Not encrypted"));
+        QVERIFY(frame->cleartextIndicator()->text().contains(QString::number(peer.port())));
+        const auto local = c.openLoopback(Placement::NewPane);
+        QVERIFY(!view.frameFor(*local)->cleartextIndicator()->isVisible());
+        st::conn::RawTcpConfig raw;
+        raw.endpoint.host = "127.0.0.1";
+        raw.endpoint.port = peer.port();
+        const auto rawPane = c.openRawTcp(raw, Placement::NewTab);
+        QTRY_VERIFY_WITH_TIMEOUT(view.frameFor(*rawPane) && view.frameFor(*rawPane)->cleartextIndicator()->isVisible(), 10000);
+        c.shutdown();
+        c.destroyAllTerminals();
+    }
+
+    // Part 3: no automatic login (only the user's logon actions are sent), and a warning before the saved secret is
+    // sent over an unencrypted connection: declining sends nothing, accepting sends it.
+    void aSavedSecretOverCleartextNeedsConfirmation() {
+        for (const bool accept : {false, true}) {
+            std::atomic<int> sawSecret{0};
+            QByteArray received;
+            std::mutex receivedMutex;
+            MultiPeer peer([&](int, auto s, MultiPeer&) {
+                MultiPeer::sendAll(s, "login: ");
+                QByteArray got;
+                char buffer[256];
+                for (int i = 0; i < 3000; ++i) {
+                    st::ssh::net::IoStatus io = st::ssh::net::IoStatus::Ok;
+                    const long n = st::ssh::net::recvSome(s, buffer, sizeof buffer, io);
+                    if (io == st::ssh::net::IoStatus::Closed || io == st::ssh::net::IoStatus::Error) break;
+                    if (n > 0) {
+                        got.append(buffer, n);
+                        {
+                            std::lock_guard l(receivedMutex);
+                            received = got;
+                        }
+                        if (got.contains("operator\r\n") && !got.contains("Password")) {
+                            MultiPeer::sendAll(s, "Password: ");
+                            got += "Password";
+                        }
+                        if (got.contains("Cleartext-Secret-91")) sawSecret = 1;
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                }
+            });
+            SavedSession s = rawSaved(accept ? "accepts" : "declines", peer.port());
+            s.raw.logonActions = {{"login:", false, 5000, st::sessions::LogonSendKind::Text, "operator", true},
+                                  {"Password:", false, 5000, st::sessions::LogonSendKind::SavedSecret, "", true}};
+            const auto saved = m_manager->createSession(s).value();
+            QVERIFY(m_manager->setSecret(saved.id, st::security::SecureString("Cleartext-Secret-91")).ok());
+            WorkspaceController c;
+            configure(c);
+            QStringList asked;
+            c.setCleartextSecretConfirmation([&](const QString& session, const QString& connection) {
+                asked << session + " | " + connection;
+                return accept;
+            });
+            const auto pane = c.openSaved(QString::fromStdString(saved.id));
+            QTRY_VERIFY_WITH_TIMEOUT(c.logonRunner(*pane) != nullptr &&
+                                         (c.logonRunner(*pane)->state() == LogonRunner::State::Done ||
+                                          c.logonRunner(*pane)->state() == LogonRunner::State::Failed),
+                                     15000);
+            QCOMPARE(asked.size(), 1);
+            QVERIFY(asked[0].contains("Raw TCP to 127.0.0.1"));
+            if (accept) {
+                QTRY_COMPARE_WITH_TIMEOUT(sawSecret.load(), 1, 5000);
+                QVERIFY(c.logonRunner(*pane)->state() == LogonRunner::State::Done);
+            } else {
+                QTest::qWait(300);
+                QCOMPARE(sawSecret.load(), 0);
+                QVERIFY(c.logonRunner(*pane)->state() == LogonRunner::State::Failed);
+                QVERIFY(c.logonRunner(*pane)->statusText().contains("not sent"));
+                std::lock_guard l(receivedMutex);
+                QCOMPARE(received, QByteArray("operator\r\n"));  // the first step only: nothing else was typed for the user
+            }
+            c.shutdown();
+            c.destroyAllTerminals();
+        }
     }
 
     void editorHasPagesForTelnetSerialAndRaw() {

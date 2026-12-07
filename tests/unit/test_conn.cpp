@@ -143,31 +143,7 @@ private slots:
         QCOMPARE(QString::fromStdString(first + second), QString("\r\n"));
     }
 
-    void telnetBaselineRefusesOptionsAndEscapesIac() {
-        telnet::TelnetProtocol p;
-        std::string term, reply;
-        const char in[] = "hi\xff\xfb\x01\xff\xfd\x18" "a\xff\xff" "b\r\0c\r\nd\xff\xfa\x18\x01\xff\xf0" "e\xff\xf1";
-        p.receive(std::string_view(in, sizeof in - 1), term, reply);
-        QCOMPARE(QByteArray::fromStdString(term), QByteArray("hia\xff" "b\rc\r\nde", 11));
-        QCOMPARE(QByteArray::fromStdString(reply), QByteArray("\xff\xfe\x01\xff\xfc\x18", 6));  // DONT ECHO, WONT TTYPE
-        // A refusal is never answered (no loops): WONT/DONT for options that are off produce nothing.
-        reply.clear();
-        p.receive(std::string_view("\xff\xfc\x01\xff\xfe\x18", 6), term, reply);
-        QVERIFY(reply.empty());
-        // Subnegotiation is bounded.
-        std::string sb = "\xff\xfa\x18";
-        sb += std::string(5000, 'x');
-        sb += "\xff\xf0" "Z";
-        term.clear();
-        p.receive(sb, term, reply);
-        QCOMPARE(QString::fromStdString(term), QString("Z"));
-        QVERIFY(p.stats().subnegotiationBytesDropped >= 5000 - telnet::TelnetProtocol::kMaxSubnegotiation);
-        // Typed bytes: IAC doubled, Enter is CR LF, a pasted CR LF stays one line end, a bare LF too.
-        std::string out;
-        p.send(std::string_view("a\xff" "b\r", 4), out);
-        p.send("x\r\ny\n", out);
-        QCOMPARE(QByteArray::fromStdString(out), QByteArray("a\xff\xff" "b\r\nx\r\ny\r\n", 12));
-    }
+    // (The Telnet protocol itself is covered by test_telnet.)
 
     // ---------------------------------------------------------------------------------- raw TCP transport
     void rawTcpRoundTripOverIpv4AndIpv6() {
@@ -349,9 +325,9 @@ private slots:
         QVERIFY(!shared->opened);
     }
 
-    void telnetTransportStartsInLocalEchoAndRefuses() {
+    void telnetTransportNegotiatesAndEchoesLocallyUntilTheServerEchoes() {
         TcpPeer peer([](auto s, TcpPeer& p) {
-            p.sendAll(s, QByteArray("\xff\xfd\x18login: ", 10));  // DO TTYPE + a prompt
+            p.sendAll(s, QByteArray("\xff\xfd\x18login: ", 10));  // DO TTYPE + a prompt; the server never offers ECHO
             p.readUntil(s, [](const QByteArray& r) { return r.endsWith("\r\n"); });
         });
         TelnetConfig cfg;
@@ -363,8 +339,9 @@ private slots:
         QVERIFY(!got.data.contains('\xff'));
         t.write("root\r");
         QTRY_VERIFY_WITH_TIMEOUT(peer.received().endsWith("root\r\n"), 5000);
-        QVERIFY(peer.received().startsWith(QByteArray("\xff\xfc\x18", 3)));  // WONT TTYPE
-        QVERIFY(got.data.contains("root\r\n"));  // the server did not offer ECHO: the client echoes
+        // The client's opening requests: DO SGA, DO ECHO, WILL NAWS, WILL TTYPE (the server's DO TTYPE needs no answer).
+        QVERIFY(peer.received().startsWith(QByteArray("\xff\xfd\x03\xff\xfd\x01\xff\xfb\x1f\xff\xfb\x18", 12)));
+        QVERIFY(got.data.contains("root\r\n"));  // the server did not agree to echo: the client echoes
     }
 };
 

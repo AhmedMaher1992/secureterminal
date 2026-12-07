@@ -4,9 +4,9 @@
 
 namespace st::conn {
 
-TelnetCodec::TelnetCodec(const TelnetConfig& config) { (void)config; }
+TelnetCodec::TelnetCodec(const TelnetConfig& config) : m_protocol(telnet::Settings{config.terminalType, false}) {}
 
-void TelnetCodec::opened(std::string& toPeer) { (void)toPeer; }
+void TelnetCodec::opened(std::string& toPeer) { m_protocol.start(toPeer); }
 
 void TelnetCodec::fromPeer(std::string_view data, std::string& toTerminal, std::string& toPeer) {
     m_protocol.receive(data, toTerminal, toPeer);
@@ -16,9 +16,8 @@ void TelnetCodec::fromPeer(std::string_view data, std::string& toTerminal, std::
 void TelnetCodec::fromTerminal(std::string_view data, std::string& toPeer) { m_protocol.send(data, toPeer); }
 
 void TelnetCodec::resized(int columns, int rows, std::string& toPeer) {
-    (void)columns;
-    (void)rows;
-    (void)toPeer;
+    m_protocol.setWindowSize(columns, rows, toPeer);  // NAWS, once the server enabled it
+    m_localEcho = m_protocol.localEcho();
 }
 
 TelnetTransport::TelnetTransport(TelnetConfig config, QObject* parent) : StreamTransport(parent), m_config(std::move(config)) {}

@@ -35,6 +35,9 @@ public:
     [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
     /// "Agent forwarded" indicator above the terminal while the remote host can use the user's agent.
     void setAgentForwarding(bool active, quint64 requests);
+    /// Permanent while the connection is unencrypted (Telnet, raw TCP); there is no way to dismiss it.
+    void setCleartext(bool unencrypted, const QString& description);
+    [[nodiscard]] QLabel* cleartextIndicator() const noexcept { return m_cleartextIndicator; }
     [[nodiscard]] QLabel* agentIndicator() const noexcept { return m_agentIndicator; }
     /// Logon-action progress above the terminal (nullptr hides it once the script is done).
     void setLogonRunner(LogonRunner* runner);
@@ -52,6 +55,7 @@ private:
     QPointer<TerminalView> m_view;
     ReconnectBar* m_reconnectBar = nullptr;
     QLabel* m_agentIndicator = nullptr;
+    QLabel* m_cleartextIndicator = nullptr;
     QWidget* m_logonBar = nullptr;
     QLabel* m_logonText = nullptr;
     QPushButton* m_logonCancel = nullptr;

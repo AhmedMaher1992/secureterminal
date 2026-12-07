@@ -18,6 +18,10 @@ RUN apk add --no-cache openssh-server openssh-sftp-server bash vim less nano tmu
 # agent. A separate layer, so the cached package layer above stays valid.
 RUN apk add --no-cache openssh-client-default
 
+# Phase 10: a Telnet server (busybox telnetd with /bin/login) and socat for the Telnet and raw TCP tests. A separate
+# layer, so the cached layers above stay valid.
+RUN apk add --no-cache busybox-extras socat
+
 COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0644 /etc/ssh/sshd_config && chmod 0755 /usr/local/bin/entrypoint.sh \

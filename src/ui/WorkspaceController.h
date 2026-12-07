@@ -133,6 +133,10 @@ public:
     void setReconnectSeed(std::optional<std::uint64_t> seed) noexcept { m_reconnectSeed = seed; }
     /// Timing (delays, factor, jitter) of reconnects; mode and attempt cap always come from the saved session.
     void setReconnectTiming(const st::ssh::ReconnectSettings& timing) noexcept { m_reconnectTiming = timing; }
+    /// Asked before a logon action sends the saved secret over an unencrypted connection (Telnet, raw TCP). Arguments:
+    /// the session name and the connection ("Telnet to host:23"). Default: a warning dialog whose default is "Don't send".
+    using CleartextSecretConfirmation = std::function<bool(const QString& session, const QString& connection)>;
+    void setCleartextSecretConfirmation(CleartextSecretConfirmation confirm) { m_confirmCleartextSecret = std::move(confirm); }
     void setBroadcastMode(BroadcastMode mode);
     void setBroadcastPanes(std::vector<st::workspace::PaneId> panes);
     [[nodiscard]] BroadcastMode broadcastMode() const noexcept { return m_broadcastMode; }
@@ -166,6 +170,8 @@ public:
     [[nodiscard]] st::sessions::TerminalProfile defaultProfile() const;
 
 signals:
+    /// The pane's connection is (or is no longer) unencrypted; `description` is the permanent indicator's text.
+    void paneSecurityChanged(st::workspace::PaneId pane, bool unencrypted, const QString& description);
     void tabAdded(st::workspace::TabId tab);
     void tabRemoved(st::workspace::TabId tab);
     void tabMoved(st::workspace::TabId tab, int index);
@@ -197,6 +203,7 @@ private:
     void launch(st::workspace::PaneId pane);
     void launchNow(st::workspace::PaneId pane);
     std::optional<st::workspace::PaneId> openUnsaved(std::string title, Origin origin, Placement placement);
+    CleartextSecretConfirmation m_confirmCleartextSecret;
     void startPhase10(ActiveTerminal& term, const std::optional<st::conn::TelnetConfig>& telnet,
                       const std::optional<st::conn::RawTcpConfig>& raw, const std::optional<st::conn::SerialConfig>& serial);
     bool launchLocalPane(st::workspace::PaneId pane, ActiveTerminal& term, const QString& spec);
