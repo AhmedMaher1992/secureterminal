@@ -1,13 +1,29 @@
 cmake_minimum_required(VERSION 3.25)
 
+# Registers a CTest entry that runs through run_test.cmake (see that file): the entry always leaves its complete
+# output on disk, also when it fails, crashes or hangs. QTEST adds QtTest's console and file reporters.
+function(st_add_wrapped_test name target)
+    cmake_parse_arguments(W "QTEST" "" "ARGS" ${ARGN})
+    set(_qtest OFF)
+    if(W_QTEST)
+        set(_qtest ON)
+    endif()
+    string(REPLACE ";" "|" _args "${W_ARGS}")  # run_test.cmake splits on "|": a ";" would split the -D argument
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:${target}>" -DNAME=${name}
+             "-DLOG_DIR=${CMAKE_BINARY_DIR}/Testing" -DQTEST=${_qtest} "-DARGS=${_args}"
+             -P "${PROJECT_SOURCE_DIR}/tests/run_test.cmake")
+endfunction()
+
 # Each test is a standalone QtTest executable registered with CTest.
 function(st_add_test name)
     add_executable(${name} unit/${name}.cpp)
     target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test)
     target_include_directories(${name} PRIVATE unit)
     st_apply_compiler_settings(${name})
-    # Results go to the console (for ctest and its regexes) and to Testing/qtest/<name>.txt (for the skip summary).
-    add_test(NAME ${name} COMMAND ${name} -o -,txt -o "${CMAKE_BINARY_DIR}/Testing/qtest/${name}.txt,txt")
+    # run_test.cmake keeps the full console output in Testing/qtest/<name>.console.txt and the QtTest result in
+    # Testing/qtest/<name>.txt (for the skip summary), and copies both to Testing/qtest-failures/ when the run fails or
+    # crashes. The output is echoed to the console for ctest and its regexes.
+    st_add_wrapped_test(${name} ${name} QTEST)
     # A QtTest whose initTestCase() skips ran nothing: report it as Skipped, not Passed. The summary test below
     # lists every skip with its reason at the end of the run.
     set_tests_properties(${name} PROPERTIES
@@ -207,6 +223,7 @@ endforeach()
 # Windows local-shell tests (ConPTY). They launch real shells and need no desktop.
 if(WIN32)
     st_add_test(test_winhandle st_platform_windows)
+    st_add_test(test_virtual_drag st_platform_windows)
     st_add_test(test_shellconfig st_shell shell32)
     st_add_test(test_conpty st_shell)
     st_add_test(test_localshell st_shell)
@@ -224,3 +241,16 @@ add_test(NAME skip_summary COMMAND ${CMAKE_COMMAND} -DMODE=report -DLOG_DIR=${CM
          -P ${CMAKE_CURRENT_SOURCE_DIR}/skip_summary.cmake)
 set_tests_properties(skip_summary_reset PROPERTIES FIXTURES_SETUP st_skip_summary)
 set_tests_properties(skip_summary PROPERTIES FIXTURES_CLEANUP st_skip_summary)
+
+# Pass each test's CTest timeout to run_test.cmake so it stops a hung child itself (and keeps its log) before CTest
+# kills the wrapper. Tests without a TIMEOUT use CTest's default of 1500 s.
+foreach(_dir IN ITEMS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/fuzz" "${CMAKE_CURRENT_SOURCE_DIR}/performance")
+    get_property(_tests DIRECTORY "${_dir}" PROPERTY TESTS)
+    foreach(_t IN LISTS _tests)
+        get_test_property(${_t} TIMEOUT _to DIRECTORY "${_dir}")
+        if(NOT _to)
+            set(_to 1500)
+        endif()
+        set_property(TEST ${_t} DIRECTORY "${_dir}" APPEND PROPERTY ENVIRONMENT_MODIFICATION "ST_TEST_TIMEOUT=set:${_to}")
+    endforeach()
+endforeach()

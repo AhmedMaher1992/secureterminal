@@ -68,9 +68,11 @@ add_library(st_platform_windows STATIC
     platform/windows/WindowsCredentialStore.cpp
     platform/windows/WindowsCredentialStore.h
     platform/windows/WinError.h
-    platform/windows/WinHandle.h)
+    platform/windows/WinHandle.h
+    platform/windows/VirtualFileDrag.cpp
+    platform/windows/VirtualFileDrag.h)
 target_include_directories(st_platform_windows PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32)
+target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32 ole32 shell32 uuid)
 st_apply_compiler_settings(st_platform_windows)
 
 # Local shells: portable command-line/environment/discovery logic plus the Qt transport.

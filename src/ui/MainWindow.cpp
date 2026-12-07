@@ -463,8 +463,7 @@ void MainWindow::updateActions() {
     const auto state = currentSession() != nullptr ? currentSession()->recordingState() : st::terminal::TerminalRecorder::State::Stopped;
     action(ActionId::StartLogging)->setEnabled(any && state != st::terminal::TerminalRecorder::State::Recording &&
                                               state != st::terminal::TerminalRecorder::State::Paused &&
-                                              state != st::terminal::TerminalRecorder::State::Starting &&
-                                              state != st::terminal::TerminalRecorder::State::Failed);
+                                              state != st::terminal::TerminalRecorder::State::Starting);  // a failed log can be restarted
     action(ActionId::PauseLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||
                                                state == st::terminal::TerminalRecorder::State::Paused);
     action(ActionId::StopLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||

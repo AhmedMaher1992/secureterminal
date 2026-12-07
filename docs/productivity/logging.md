@@ -44,9 +44,18 @@ overwritten: `name-2.log`, `name-3.log`, ... are used instead.
 
 ## Guarantees kept from Phase 8a
 
-Both formats go through the same 8 MiB bounded queue and recorder worker thread (rotation at 100 MiB by default, 10
+Both formats go through the same bounded queue and recorder worker thread (rotation at 100 MiB by default, 10
 files retained). If the queue fills or the disk fails, recording stops with a visible failure; the terminal is never
-slowed down or paused because of logging. Authentication dialogs, clipboard contents and typed input are not recorded
+slowed down or paused because of logging.
+
+Phase 10: the queue grows on demand up to a hard cap of 64 MiB per recorder (data queued or being written counts against
+it; it was a fixed 8 MiB). The writer takes up to 4 MiB per batch and writes through a 1 MiB stream buffer. Stopping,
+restarting or closing a pane never waits for the disk: a recording that still has data to write is handed to its
+worker, which finishes the file on its own. The recorder's state and its `failed()` signal now change together on the
+GUI thread (a race let callers see "failed" before the message arrived), and a failed log can be started again.
+Measured: 10 of 10 `bench_productivity` runs met all four logging rows on this disk (peak queue 1.2 MiB); under two
+competing writers that fsync 64 MiB files continuously the 50 MB/s plain-text row failed visibly in 3 of 10 runs (the
+disk delivered less than the 58 MB/s the transcript needs), see [phase10-report.md](../phase10-report.md). Authentication dialogs, clipboard contents and typed input are not recorded
 (only what the server sends). The application's diagnostic logger never records terminal payloads.
 
 Measured throughput (Release, this machine): see [testing.md](testing.md).

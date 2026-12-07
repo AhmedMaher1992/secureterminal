@@ -69,3 +69,18 @@ Phase 8b: plain-text transcripts are produced on the GUI thread inside the parse
 Reconnect schedulers (`ui/ReconnectScheduler`) are GUI-thread objects driven by `QTimer`s; an attempt is an ordinary
 launch (terminal: through the connect queue; SFTP/forwarding: a new connection object with its own worker). Nothing waits
 on the network on the GUI thread, and a cancelled attempt is stopped with the same non-blocking close/abort as before.
+
+## Phase 10
+
+* **Recorder.** One worker per recording. The queue, its byte count and the stop/pause/failed flags live in a state object
+  shared by the recorder and its worker (mutex inside). `state()` and the `stateChanged`/`failed` signals change only on
+  the owner (GUI) thread: the worker posts its transitions, tagged with the recording's generation so a late message of
+  an earlier recording is dropped. The final Stopped-or-Failed decision is taken under the mutex, after which an overflow
+  can no longer happen. Stop, restart and destruction never join a worker that still has data to write: it is detached
+  and finishes the file with its own reference to the shared state.
+* **Virtual-file drags.** The COM data object lives in the GUI thread's apartment and only builds descriptors and starts
+  downloads there. One process-wide helper thread keeps the multithreaded apartment alive and creates the file streams;
+  Explorer's reads arrive on COM's RPC threads and wait on a condition variable for the download (at most 120 minutes),
+  never on the GUI thread.
+* **Test runner.** Every CTest entry runs through `tests/run_test.cmake`; the child process writes straight into its log
+  file, so the log survives a crash or a hang, and the wrapper stops a hung child 20 s before CTest's timeout.

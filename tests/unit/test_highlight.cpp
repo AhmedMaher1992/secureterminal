@@ -182,7 +182,7 @@ private slots:
         QVERIFY(urls("ftp://a.test file:///etc/passwd javascript:alert(1) ssh://h").isEmpty());
     }
 
-    void osc8LinksAreRecordedBoundedAndReset() {
+    void osc8LinksAreRecordedAndBounded() {
         st::term::Terminal t({40, 3, 10});
         t.feed("a\x1b]8;;https://example.org/x\x1b\\link\x1b]8;;\x1b\\b");
         const auto& row = t.screen().row(0);
@@ -197,13 +197,73 @@ private slots:
         t.feed("\x1b]8;;https://bad .test/\x07q\x1b]8;;\x07");
         QCOMPARE(int(t.screen().row(0).cells[7].link), 0);
         QCOMPARE(t.linkCount(), std::size_t(1));
-        // Bounded: after 4096 distinct targets further links are plain text.
+        // Bounded at 4096 targets; ids that no cell or history line refers to are reclaimed when the table is full
+        // (these links have no text, so nothing refers to them).
         std::string flood;
         for (int i = 0; i < 4200; ++i) flood += "\x1b]8;;https://h.test/" + std::to_string(i) + "\x07" + "\x1b]8;;\x07";
         t.feed(flood);
+        QVERIFY(t.linkCount() <= 4096);
+        QCOMPARE(QString::fromLatin1(t.linkTarget(t.screen().row(0).cells[1].link)), QString("https://example.org/x"));  // still on screen
+        t.feed("\x1b]8;;https://after.test/\x07Y\x1b]8;;\x07");
+        QVERIFY(t.screen().row(0).cells[8].link != 0);
+    }
+
+    // Phase 10: OSC 8 targets are kept in scrollback history, survive a reset, and an id is never reused while a line
+    // still refers to it.
+    void osc8LinksSurviveScrollingIntoHistory() {
+        st::term::Terminal t({40, 3, 100});
+        t.feed("plain \x1b]8;;https://example.org/hist\x1b\\linked\x1b]8;;\x1b\\ tail\r\n");
+        for (int i = 0; i < 5; ++i) t.feed("filler\r\n");
+        QVERIFY(t.scrollback().size() >= 1);
+        std::vector<st::term::Cell> cells;
+        bool wrapped = false;
+        QVERIFY(t.scrollback().read(0, cells, wrapped));
+        QCOMPARE(int(cells[5].link), 0);
+        QVERIFY(cells[6].link != 0);
+        QCOMPARE(cells[11].link, cells[6].link);
+        QCOMPARE(int(cells[12].link), 0);
+        QCOMPARE(QString::fromLatin1(t.linkTarget(cells[6].link)), QString("https://example.org/hist"));
+        const std::uint16_t id = cells[6].link;
+        t.feed("\x1b" "c");  // RIS: the screen is reset, history and its link targets stay valid
+        QVERIFY(t.scrollback().read(0, cells, wrapped));
+        QCOMPARE(QString::fromLatin1(t.linkTarget(cells[6].link)), QString("https://example.org/hist"));
+        // Wide characters and styled text inside a link keep the id on both halves.
+        t.feed("\x1b[31m\x1b]8;;https://w.test/\x07\xe4\xb8\xad\xe6\x96\x87\x1b]8;;\x07\x1b[0m\r\n\r\n\r\n\r\n");
+        const std::size_t last = t.scrollback().size() - 1;
+        bool found = false;
+        for (std::size_t i = 0; i <= last && !found; ++i) {
+            QVERIFY(t.scrollback().read(i, cells, wrapped));
+            if (!cells.empty() && cells[0].cp == U'中') {
+                found = true;
+                QVERIFY(cells[0].link != 0 && cells[1].link == cells[0].link && cells[2].link == cells[0].link);
+                QCOMPARE(QString::fromLatin1(t.linkTarget(cells[0].link)), QString("https://w.test/"));
+            }
+        }
+        QVERIFY(found);
+        // Flooding new targets reclaims unreferenced ids but never the one history still uses.
+        std::string flood;
+        for (int i = 0; i < 9000; ++i) flood += "\x1b]8;;https://f.test/" + std::to_string(i) + "\x07" + "\x1b]8;;\x07";
+        t.feed(flood);
+        QVERIFY(t.scrollback().read(0, cells, wrapped));
+        QCOMPARE(cells[6].link, id);
+        QCOMPARE(QString::fromLatin1(t.linkTarget(id)), QString("https://example.org/hist"));
+    }
+
+    // When every id is still referenced (4096 linked lines in history) new links are plain text, and the table is not
+    // rescanned for every new link (at most once per 1000 history lines).
+    void aFullLinkTableIsScannedRarely() {
+        st::term::Terminal t({40, 3, 10000});
+        std::string lines;
+        for (int i = 0; i < 6000; ++i) lines += "\x1b]8;;https://u.test/" + std::to_string(i) + "\x07L\x1b]8;;\x07\r\n";
+        t.feed(lines);
         QCOMPARE(t.linkCount(), std::size_t(4096));
-        t.feed("\x1b" "c");  // RIS clears the table
-        QCOMPARE(t.linkCount(), std::size_t(0));
+        std::vector<st::term::Cell> cells;
+        bool wrapped = false;
+        QVERIFY(t.scrollback().read(t.scrollback().size() - 2, cells, wrapped));
+        QCOMPARE(int(cells[0].link), 0);  // the 6000th link: no free id
+        QVERIFY(t.scrollback().read(100, cells, wrapped));
+        QCOMPARE(QString::fromLatin1(t.linkTarget(cells[0].link)), QString("https://u.test/100"));
+        QVERIFY2(t.linkScans() <= 3, qPrintable(QString::number(t.linkScans())));
     }
 
     void ctrlHoverUnderlinesAndCtrlClickAsksFirst() {

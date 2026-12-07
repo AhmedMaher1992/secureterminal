@@ -117,6 +117,12 @@ SSH, SFTP and forwarding tests use a local asyncssh test server (`tests/ssh/test
 running, a real Linux OpenSSH container; tests whose prerequisites are missing are reported as **Skipped** by CTest,
 not Passed. See [docs/ssh/testing.md](docs/ssh/testing.md) and [docs/productivity/testing.md](docs/productivity/testing.md).
 
+Every CTest entry runs through `tests/run_test.cmake` (Phase 10). Its complete console output (stdout, stderr, exit code,
+crash or timeout reason) is written to `build/Testing/qtest/<test>.console.txt` while it runs, next to QtTest's own
+`<test>.txt`. A failed, crashed or hung run is also copied to `build/Testing/qtest-failures/<test>-<time>-<id>/`, which
+later runs do not clear. `python tools/stress_test.py --exe <test.exe> --runs 200 --jobs 8 --cpu-load 6 --disk-load 2
+--out <dir>` repeats one suite in parallel under load with a log per run.
+
 Benchmarks (Release): `bench_terminal`, `bench_localshell`, `bench_sessions`, `bench_workspace`, `bench_forwarding`
 under `build\tests\performance\Release\`.
 

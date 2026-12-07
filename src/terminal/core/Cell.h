@@ -70,7 +70,7 @@ struct Cell {
     Color fg = kDefaultColor;
     Color bg = kDefaultColor;
     std::uint16_t attrs = 0;
-    std::uint16_t link = 0;  // OSC 8 hyperlink id (0 = none), see Terminal::linkTarget(); not kept in history
+    std::uint16_t link = 0;  // OSC 8 hyperlink id (0 = none), see Terminal::linkTarget(); kept in history (Phase 10)
 
     [[nodiscard]] bool isWide() const noexcept { return (attrs & attr::Wide) != 0; }
     [[nodiscard]] bool isContinuation() const noexcept { return (attrs & attr::Continuation) != 0; }

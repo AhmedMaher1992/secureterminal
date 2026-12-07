@@ -108,9 +108,9 @@ void Terminal::clearScrollback() {
 // ---------------------------------------------------------------- reset
 
 void Terminal::reset() {
+    // The link table survives a reset: history lines keep their link ids, and an id must never come to mean another
+    // target while a line still refers to it. Unreferenced ids are reclaimed when the table is full (hyperlink()).
     m_link = 0;
-    m_links.clear();
-    m_linkIds.clear();
     m_modes.reset();
     m_modes.set(Mode::AutoWrap, true);
     m_modes.set(Mode::CursorVisible, true);
@@ -537,6 +537,8 @@ void Terminal::esc(std::string_view intermediates, char finalByte) {
 
 // OSC 8 ; params ; URI  starts a hyperlink for the following text, an empty URI ends it. The target is only recorded
 // here (bounded table, printable ASCII, 2048 bytes at most); whether and how it can be opened is decided by the UI.
+// Cells on both screens and lines in history refer to targets by id. When the table is full, ids that nothing refers
+// to any more are reclaimed; a scan that frees nothing is not repeated before 1000 more lines entered history.
 void Terminal::hyperlink(std::string_view rest) {
     const std::size_t semi = rest.find(';');
     if (semi == std::string_view::npos) {
@@ -562,13 +564,48 @@ void Terminal::hyperlink(std::string_view rest) {
         m_link = known->second;
         return;
     }
-    if (m_links.size() >= kMaxLinks) {
-        m_link = 0;  // table full: further links show as plain text until a reset
+    if (m_freeLinkIds.empty() && m_links.size() >= kMaxLinks) {
+        reclaimLinkIds();
+    }
+    if (!m_freeLinkIds.empty()) {
+        m_link = m_freeLinkIds.back();
+        m_freeLinkIds.pop_back();
+        m_links[m_link - 1] = std::string(uri);
+    } else if (m_links.size() < kMaxLinks) {
+        m_links.emplace_back(uri);
+        m_link = static_cast<std::uint16_t>(m_links.size());
+    } else {
+        m_link = 0;  // every id is still referenced: further links show as plain text for now
         return;
     }
-    m_links.emplace_back(uri);
-    m_link = static_cast<std::uint16_t>(m_links.size());
     m_linkIds.emplace(std::string(uri), m_link);
+}
+
+void Terminal::reclaimLinkIds() {
+    const std::uint64_t pushed = m_scrollback.evicted() + m_scrollback.size();
+    if (m_linkScanDone && pushed < m_linkScanMark + 1000) {
+        return;  // the last scan found nothing free and history has barely moved since
+    }
+    std::vector<bool> used(m_links.size() + 1, false);
+    m_scrollback.collectLinkIds(used);
+    for (const Screen* screen : {&m_primary, &m_alt}) {
+        for (int r = 0; r < screen->rows(); ++r) {
+            for (const Cell& c : screen->row(r).cells) {
+                used[c.link < used.size() ? c.link : 0] = true;
+            }
+        }
+    }
+    for (std::size_t id = 1; id <= m_links.size(); ++id) {
+        if (used[id] || m_links[id - 1].empty()) {
+            continue;
+        }
+        m_linkIds.erase(m_links[id - 1]);
+        m_links[id - 1].clear();
+        m_freeLinkIds.push_back(static_cast<std::uint16_t>(id));
+    }
+    ++m_linkScans;
+    m_linkScanDone = m_freeLinkIds.empty();
+    m_linkScanMark = pushed;
 }
 
 std::string_view Terminal::linkTarget(std::uint16_t id) const noexcept {

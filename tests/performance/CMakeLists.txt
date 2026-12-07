@@ -21,7 +21,7 @@ if(WIN32)
 endif()
 
 # Keeps the benchmark building and running in CI at reduced sizes.
-add_test(NAME bench_terminal_smoke COMMAND bench_terminal --quick --only=ADEG)
+st_add_wrapped_test(bench_terminal_smoke bench_terminal ARGS --quick --only=ADEG)
 if(WIN32)
     get_target_property(_qt_core_loc Qt6::Core IMPORTED_LOCATION_RELEASE)
     if(_qt_core_loc)

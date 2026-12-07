@@ -116,12 +116,23 @@ enum class ConflictPolicy {
     Fail        // report AlreadyExists
 };
 
-/// Upload: `localPath` is the source (file or directory), `remotePath` the full destination path.
-/// Download: `remotePath` is the source, `localPath` the full destination path. Directories are merged into an
-/// existing destination directory (conflicts apply per file). Symlinks are never followed.
-/// What is needed to continue an interrupted single-file transfer (Phase 9). Produced when a transfer fails because the
-/// connection was lost, handed back with the retried request. The partial is only continued when the source still has
-/// the recorded size and modification time and the last bytes of the partial equal the source at that offset.
+/// A file a directory transfer finished before it was interrupted (Phase 10). On resume it is not copied again when
+/// its destination still has `size` bytes; otherwise it is copied again over `target`.
+struct CompletedFile {
+    std::string relative;  // path below the transfer root, '/'-separated (UTF-8)
+    std::string target;    // the resolved destination (local for downloads, remote for uploads)
+    std::uint64_t size = 0;
+};
+
+/// What is needed to continue an interrupted transfer. Produced when a transfer fails because the connection was lost,
+/// handed back with the retried request.
+///
+/// Single files (Phase 9): the partial is only continued when the source still has the recorded size and modification
+/// time and the last bytes of the partial equal the source at that offset.
+/// Directories (Phase 10): `directory` is set; `rootSource`/`rootTarget` are the two folders, `completed` lists the
+/// files already copied, and the single-file fields describe the file that was being copied when the connection was
+/// lost (`fileRelative` empty when the interruption fell between two files). That file continues from its own
+/// verified offset under the same rules as a single file; files not reached yet follow the original `conflict`.
 struct ResumeInfo {
     std::string partialPath;   // download: the local temporary (UTF-8); upload: the remote temporary
     std::string targetPath;    // the resolved final name (local for downloads, remote for uploads)
@@ -129,15 +140,25 @@ struct ResumeInfo {
     std::uint64_t sourceSize = 0;
     std::optional<std::int64_t> sourceModified;  // seconds since the epoch
     std::uint64_t offset = 0;  // bytes in the partial when it was kept (informational)
+
+    bool directory = false;
+    std::string rootSource;
+    std::string rootTarget;
+    ConflictPolicy conflict = ConflictPolicy::Fail;
+    std::vector<CompletedFile> completed;
+    std::string fileRelative;
 };
 
+/// Upload: `localPath` is the source (file or directory), `remotePath` the full destination path.
+/// Download: `remotePath` is the source, `localPath` the full destination path. Directories are merged into an
+/// existing destination directory (conflicts apply per file). Symlinks are never followed.
 struct TransferRequest {
     TransferDirection direction = TransferDirection::Download;
     std::string localPath;  // UTF-8, native separators accepted
     SftpPath remotePath;
     bool isDirectory = false;
     ConflictPolicy conflict = ConflictPolicy::Fail;
-    std::optional<ResumeInfo> resume;  // single files only
+    std::optional<ResumeInfo> resume;  // continue an interrupted file or directory transfer
 };
 
 struct TransferProgress {

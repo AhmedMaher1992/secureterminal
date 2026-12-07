@@ -3,7 +3,7 @@ add_executable(fuzz_parser_replay fuzz_parser.cpp)
 target_compile_definitions(fuzz_parser_replay PRIVATE ST_FUZZ_STANDALONE)
 target_link_libraries(fuzz_parser_replay PRIVATE st_termcore)
 st_apply_compiler_settings(fuzz_parser_replay)
-add_test(NAME fuzz_parser_replay COMMAND fuzz_parser_replay)
+st_add_wrapped_test(fuzz_parser_replay fuzz_parser_replay)
 
 # libFuzzer target (Clang only; not built or run by default).
 if(ST_ENABLE_LIBFUZZER)

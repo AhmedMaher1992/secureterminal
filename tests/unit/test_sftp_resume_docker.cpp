@@ -3,6 +3,7 @@
 // compared by sha256 on both sides. A changed source or a damaged partial makes the transfer restart instead.
 // Skips (visibly) without Docker.
 #include <QCryptographicHash>
+#include <QDirIterator>
 #include <QtTest>
 #include <filesystem>
 
@@ -66,6 +67,24 @@ class TestSftpResumeDocker : public QObject {
                 if (p != nullptr && p->state == TransferState::Running && p->bytesTotal > 0 &&
                     p->bytesDone > static_cast<std::uint64_t>(fraction * static_cast<double>(p->bytesTotal))) {
                     at = p->bytesDone;
+                    (void)dropConnections(m_srv);
+                    return at;
+                }
+            }
+            QTest::qWait(5);
+        }
+        return 0;
+    }
+    // Directory transfers: kills the connection once `bytes` have been copied (a download tree has no known total).
+    std::uint64_t interruptAfter(st::ui::SftpController& c, st::ui::SftpController::Id id, std::uint64_t bytes) {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 120000) {
+            const auto* model = c.browser(id)->transferModel();
+            for (int r = 0; r < model->rowCount(); ++r) {
+                const TransferProgress* p = model->find(model->idAt(r));
+                if (p != nullptr && p->state == TransferState::Running && p->bytesDone > bytes) {
+                    const std::uint64_t at = p->bytesDone;
                     (void)dropConnections(m_srv);
                     return at;
                 }
@@ -211,6 +230,84 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr && completed(*c, id)->state == TransferState::Completed, 120000);
         QVERIFY2(completed(*c, id)->restarted, qPrintable(st::sftp::SftpTransferModel::describe(*completed(*c, id))));
         QCOMPARE(sha256File(local), remoteHash);
+        c->shutdown();
+    }
+
+    // Phase 10: a folder upload interrupted mid-way keeps the files it finished (same inode on the server afterwards),
+    // continues the file in progress from its verified offset and copies the rest; every file matches by sha256.
+    void interruptedDirectoryUploadResumesPerFile() {
+        QDir root(m_dir.filePath("uptree"));
+        QVERIFY(root.mkpath("a/b"));
+        QVERIFY(root.mkpath("c"));
+        const QStringList files{"f1.bin", "a/f2.bin", "a/b/f3.bin", "a/b/f4.bin", "c/f5.bin", "c/f6.bin"};
+        int seed = 100;
+        for (const QString& f : files) {
+            QFile out(root.filePath(f));
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            for (int i = 0; i < 16; ++i) out.write(sftptest::pseudoRandom(1 << 20, static_cast<quint64>(++seed)));
+        }
+        st::ui::SftpController::Id id = 0;
+        auto c = open(id, 4000ms);  // a slow first retry leaves time to look at the server before the resume
+        QVERIFY(c);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->isReady(), 30000);
+        QVERIFY(c->connection(id)->upload(root.path(), *SftpPath::parse("/home/tester/uptree"), true, st::sftp::ConflictPolicy::Fail) != 0);
+        const std::uint64_t at = interruptAt(*c, id, 0.4);
+        QVERIFY2(at > 0, "the upload finished before it could be interrupted");
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->pendingResumes() == 1, 20000);
+        // Files finished before the interruption, with their inode numbers.
+        QByteArray before = m_srv.exec("cd /home/tester/uptree && find . -type f ! -name '*.stpart' -exec stat -c '%n %i' {} + | sort").out;
+        const int finishedBefore = static_cast<int>(before.trimmed().isEmpty() ? 0 : before.trimmed().split('\n').size());
+        QVERIFY2(finishedBefore >= 1, before.constData());
+        QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr, 180000);
+        const TransferProgress* p = completed(*c, id);
+        QVERIFY2(p->state == TransferState::Completed, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        QVERIFY2(p->resumedFrom > 0 && !p->restarted, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        QCOMPARE(p->filesDone, 6u);
+        qInfo() << "folder upload interrupted at" << at / 1024 << "KiB with" << finishedBefore << "files done, resumed at"
+                << p->resumedFrom / 1024 << "KiB of" << p->bytesTotal / 1024;
+        const QByteArray after = m_srv.exec("cd /home/tester/uptree && find . -type f -exec stat -c '%n %i' {} + | sort").out;
+        for (const QByteArray& line : before.trimmed().split('\n')) QVERIFY2(after.contains(line), line.constData());  // not copied again
+        for (const QString& f : files) {
+            const QByteArray remote = m_srv.exec("sha256sum /home/tester/uptree/" + f + " | cut -d' ' -f1").out.trimmed();
+            QCOMPARE(remote, sha256File(root.filePath(f)));
+        }
+        QVERIFY(!m_srv.exec("find /home/tester/uptree -name '*.stpart'").out.contains(".stpart"));
+        c->shutdown();
+    }
+
+    void interruptedDirectoryDownloadResumesPerFile() {
+        QVERIFY(m_srv.exec("mkdir -p /home/tester/downtree/x/y /home/tester/downtree/z && cd /home/tester/downtree && "
+                           "for f in g1 x/g2 x/y/g3 x/y/g4 z/g5 z/g6; do head -c 16000000 /dev/urandom > $f.bin; done").ok());
+        const QString local = m_dir.filePath("downtree");
+        st::ui::SftpController::Id id = 0;
+        auto c = open(id, 4000ms);
+        QVERIFY(c);
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->isReady(), 30000);
+        QVERIFY(c->connection(id)->download(*SftpPath::parse("/home/tester/downtree"), local, true, st::sftp::ConflictPolicy::Fail) != 0);
+        const std::uint64_t at = interruptAfter(*c, id, 40ull * 1000 * 1000);
+        QVERIFY2(at > 0, "the download finished before it could be interrupted");
+        QTRY_VERIFY_WITH_TIMEOUT(c->browser(id)->pendingResumes() == 1, 20000);
+        QMap<QString, QDateTime> born;  // finished files and their creation time (a new copy would be a new file)
+        for (QDirIterator it(local, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
+            const QFileInfo fi(it.next());
+            if (!fi.fileName().endsWith(".stpart")) born.insert(fi.filePath(), fi.birthTime());
+        }
+        QVERIFY(!born.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(completed(*c, id) != nullptr, 180000);
+        const TransferProgress* p = completed(*c, id);
+        QVERIFY2(p->state == TransferState::Completed, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        QVERIFY2(p->resumedFrom > 0 && !p->restarted, qPrintable(st::sftp::SftpTransferModel::describe(*p)));
+        QCOMPARE(p->filesDone, 6u);
+        qInfo() << "folder download interrupted at" << at / 1024 << "KiB with" << born.size() << "files done, resumed at"
+                << p->resumedFrom / 1024 << "KiB";
+        for (auto it = born.cbegin(); it != born.cend(); ++it) QCOMPARE(QFileInfo(it.key()).birthTime(), it.value());
+        for (const QString f : {"g1", "x/g2", "x/y/g3", "x/y/g4", "z/g5", "z/g6"}) {
+            const QByteArray remote = m_srv.exec("sha256sum /home/tester/downtree/" + f + ".bin | cut -d' ' -f1").out.trimmed();
+            QCOMPARE(sha256File(QDir(local).filePath(f + ".bin")), remote);
+        }
+        int partials = 0;
+        for (QDirIterator it(local, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) partials += it.next().endsWith(".stpart") ? 1 : 0;
+        QCOMPARE(partials, 0);
         c->shutdown();
     }
 };

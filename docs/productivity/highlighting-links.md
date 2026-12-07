@@ -29,8 +29,9 @@ Target written into the benchmark before measuring: at most +16 ms with 50 rules
 * Detected: `http`/`https` URLs in the visible text (trailing sentence punctuation and an unbalanced `)` are trimmed),
   and OSC 8 hyperlinks (`ESC ] 8 ; params ; URI ST`). The engine records OSC 8 targets in a table of at most 4096
   distinct printable-ASCII URIs of up to 2048 bytes; the cell keeps a 16-bit link id in its formerly reserved field.
-  Links in scrollback history lose their OSC 8 target (history stores text and style only); plain URLs there are still
-  detected.
+  Since Phase 10 scrollback history keeps OSC 8 link ids (2 bytes per linked line plus 4 per link start or end; measured
+  97.1 bytes per 80-column line without links, 107.6 with one link); the table survives a reset and reclaims ids that
+  nothing refers to any more when it is full (a reclaim that frees nothing is not repeated for 1000 history lines).
 * Ctrl+hover underlines the link and shows the full target as a tooltip; Ctrl+click asks "Open this address in your
   browser?" with the **full target** and opens it only after the user confirms. A click without Ctrl, or with Ctrl
   elsewhere, behaves as before (selection, mouse reporting).
@@ -44,7 +45,8 @@ Target written into the benchmark before measuring: at most +16 ms with 50 rules
 |---|---|---|
 | Misleading link text (OSC 8 shows "bank.example", targets elsewhere) | The confirmation always shows the full target; nothing opens without Ctrl+click and a confirmation | A user can still confirm a malicious http(s) URL |
 | Dangerous schemes (file, javascript, custom protocol handlers) | Only http/https with a host are accepted, at detection and again at activation | - |
-| Memory exhaustion through many OSC 8 targets | 4096 distinct targets, 2048 bytes each, cleared on reset | Up to ~8 MB of targets per terminal in the worst case |
+| Memory exhaustion through many OSC 8 targets | 4096 distinct targets, 2048 bytes each; unreferenced ids reclaimed when full | Up to ~8 MB of targets per terminal in the worst case |
+| An old line in history pointing at a newer target after its id was reused | The table is not cleared on reset; an id is reused only after a scan of both screens and history found no reference to it | - |
 | Programs opening links by themselves | No escape sequence opens anything; opening needs the user's click and confirmation | - |
 
 ## Tests

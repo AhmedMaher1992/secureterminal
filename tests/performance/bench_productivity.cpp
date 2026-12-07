@@ -267,9 +267,9 @@ void benchTerminals(QTextStream& out, bool quick, double& worstGap) {
 // ------------------------------------------------------------------------------------------ C: logging
 void benchLogging(QTextStream& out, bool quick, double& worstGap) {
     out << "C. Terminal logging at a paced input rate (one session with a 1000x640 view; input arrives every 10 ms)\n\n";
-    out << row({"format", "offered MB/s", "seconds", "received MB", "parsed MB/s", "file MB", "recorder state", "max backlog KB", "worst gap ms",
-                "target"});
-    out << row({"---", "---", "---", "---", "---", "---", "---", "---", "---", "---"});
+    out << row({"format", "offered MB/s", "seconds", "received MB", "parsed MB/s", "file MB", "recorder state", "max backlog KB", "peak recorder queue MiB",
+                "worst gap ms", "target"});
+    out << row({"---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---"});
     QTemporaryDir dir;
     for (const bool plain : {false, true}) {
         for (const int rate : {10, 50}) {
@@ -285,7 +285,7 @@ void benchLogging(QTextStream& out, bool quick, double& worstGap) {
             o.timestamps = plain;
             o.maxFileBytes = 4ull * 1024 * 1024 * 1024;
             if (!session.startRecording(path, o)) {
-                out << row({plain ? "plain" : "raw", QString::number(rate), "-", "-", "-", "-", "start failed", "-", "-", "**missed**"});
+                out << row({plain ? "plain" : "raw", QString::number(rate), "-", "-", "-", "-", "start failed", "-", "-", "-", "**missed**"});
                 continue;
             }
             const QByteArray chunk = [&] {
@@ -322,6 +322,7 @@ void benchLogging(QTextStream& out, bool quick, double& worstGap) {
             const double secs = ms(t) / 1000.0;
             waitUntil([&] { return session.pendingBytes() == 0; }, 120000);
             const auto state = session.recordingState();
+            const double peakQueueMiB = static_cast<double>(session.recorder()->peakQueuedBytes()) / 1048576.0;
             const QString stateText = state == st::terminal::TerminalRecorder::State::Recording ? "recording" : "**failed/stopped**";
             session.stopRecording();
             waitUntil([&] {
@@ -336,7 +337,7 @@ void benchLogging(QTextStream& out, bool quick, double& worstGap) {
             // Logging must never slow the terminal: it has to keep parsing at (nearly) the offered rate.
             const bool met = state == st::terminal::TerminalRecorder::State::Recording && complete && gap <= 100.0 && parsedRate >= 0.95 * rate;
             out << row({plain ? "plain text + timestamps" : "raw", QString::number(rate), num(secs, 1), num(fedMB), num(parsedRate),
-                        num(fileMB), stateText, QString::number(maxPending / 1024), num(gap), met ? "met" : "**missed**"});
+                        num(fileMB), stateText, QString::number(maxPending / 1024), num(peakQueueMiB, 1), num(gap), met ? "met" : "**missed**"});
             view.setSession(nullptr);
         }
     }

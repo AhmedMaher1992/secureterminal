@@ -5,7 +5,10 @@
 #include <QTemporaryDir>
 
 #include <QRegularExpression>
+#include <QElapsedTimer>
+#include <QThread>
 #include <functional>
+#include <memory>
 
 #include "terminal/LogFileName.h"
 #include "terminal/TerminalRecorder.h"
@@ -61,14 +64,107 @@ private slots:
         QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
         QVERIFY(dir.isValid());
         TerminalRecorder recorder;
+        recorder.setQueueCapForTesting(8ull * 1024 * 1024);
         QSignalSpy failedSpy(&recorder, &TerminalRecorder::failed);
         QVERIFY(recorder.start(dir.filePath(QStringLiteral("overflow.raw.log"))));
         QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Recording, 3000);
         recorder.append(QByteArray(9 * 1024 * 1024, 'x'));
         QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Failed, 3000);
-        QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 3000);
+        QCOMPARE(failedSpy.count(), 1);  // state() and the signal change together
         QVERIFY(recorder.errorString().contains(QStringLiteral("8 MiB")));
         recorder.stop();
+    }
+
+    // Phase 10: the default queue grows up to 64 MiB of data waiting for the disk, never more.
+    void defaultQueueCapIs64MiB() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        QVERIFY(dir.isValid());
+        TerminalRecorder recorder;
+        QVERIFY(recorder.start(dir.filePath(QStringLiteral("cap.raw.log"))));
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Recording, 3000);
+        recorder.append(QByteArray(static_cast<qsizetype>(TerminalRecorder::kQueueHardCap) + 1, 'x'));
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Failed, 3000);
+        QVERIFY(recorder.errorString().contains(QStringLiteral("64 MiB")));
+        QCOMPARE(recorder.peakQueuedBytes(), quint64{0});
+        // 48 MiB in 1 MiB chunks fits under the cap and is written completely.
+        QVERIFY(recorder.start(dir.filePath(QStringLiteral("big.raw.log"))));
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Recording, 3000);
+        const QByteArray mib(1024 * 1024, 'y');
+        for (int i = 0; i < 48; ++i) recorder.append(mib);
+        QVERIFY(recorder.peakQueuedBytes() <= TerminalRecorder::kQueueHardCap);
+        recorder.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Stopped, 30000);
+        QCOMPARE(QFileInfo(dir.filePath(QStringLiteral("big.raw.log"))).size(), qint64{48} * 1024 * 1024);
+    }
+
+    // Phase 10: the stress run of Phase 9's flake (state() read Failed before failed() was delivered, and a worker
+    // ending at the same time as an overflow could overwrite Failed with Stopped). The state and the signals now
+    // change together on the owner thread, and the final state is decided under the recorder's mutex.
+    void failedStateAlwaysComesWithItsSignal() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        QVERIFY(dir.isValid());
+        for (int i = 0; i < 50; ++i) {
+            TerminalRecorder recorder;
+            QSignalSpy failedSpy(&recorder, &TerminalRecorder::failed);
+            QVERIFY(recorder.start(dir.path(), 128, 2));  // a directory: the worker fails at once
+            QThread::msleep(i % 3);                        // let the worker fail before or after the first check
+            QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Failed, 3000);
+            QCOMPARE(failedSpy.count(), 1);
+        }
+        for (int i = 0; i < 50; ++i) {
+            TerminalRecorder recorder;
+            recorder.setQueueCapForTesting(1024);
+            QVERIFY(recorder.start(dir.filePath(QStringLiteral("race-%1.log").arg(i))));
+            QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Recording, 3000);
+            recorder.append(QByteArray(2048, 'x'));  // overflow: stop requested and failure recorded together
+            QTRY_VERIFY_WITH_TIMEOUT(recorder.state() == TerminalRecorder::State::Failed ||
+                                         recorder.state() == TerminalRecorder::State::Stopped, 3000);
+            QTest::qWait(i % 3);
+            QCoreApplication::processEvents();
+            QCOMPARE(recorder.state(), TerminalRecorder::State::Failed);  // never overwritten by the worker's Stopped
+        }
+    }
+
+    void aFailedRecordingCanBeRestarted() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        QVERIFY(dir.isValid());
+        TerminalRecorder recorder;
+        recorder.setQueueCapForTesting(1024);
+        QVERIFY(recorder.start(dir.filePath(QStringLiteral("a.log"))));
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Recording, 3000);
+        recorder.append(QByteArray(4096, 'x'));
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Failed, 3000);
+        recorder.setQueueCapForTesting(0);
+        QVERIFY(recorder.start(dir.filePath(QStringLiteral("b.log"))));
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Recording, 3000);
+        QVERIFY(recorder.errorString().isEmpty());
+        recorder.append("after restart");
+        recorder.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.state(), TerminalRecorder::State::Stopped, 3000);
+        QFile file(dir.filePath(QStringLiteral("b.log")));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("after restart"));
+    }
+
+    // Destroying a recorder never waits for the disk: a recording with data still queued is handed to its worker,
+    // which writes it completely.
+    void destructionDoesNotWaitAndLosesNothing() {
+        QTemporaryDir dir(QDir::current().filePath(QStringLiteral("recorder-test-XXXXXX")));
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("detached.log"));
+        {
+            auto recorder = std::make_unique<TerminalRecorder>();
+            QVERIFY(recorder->start(path));
+            QTRY_COMPARE_WITH_TIMEOUT(recorder->state(), TerminalRecorder::State::Recording, 3000);
+            const QByteArray mib(1024 * 1024, 'z');
+            for (int i = 0; i < 40; ++i) recorder->append(mib);
+            QElapsedTimer t;
+            t.start();
+            recorder.reset();
+            QVERIFY2(t.elapsed() < 50, qPrintable(QString::number(t.elapsed())));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(path).size(), qint64{40} * 1024 * 1024, 30000);
+        QTest::qWait(200);  // let the detached worker close the file before the folder is removed
     }
 
     void rejectsInvalidBoundsAndReportsOpenFailure() {

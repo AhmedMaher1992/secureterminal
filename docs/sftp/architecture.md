@@ -92,10 +92,12 @@ Status after Phase 8b; items that Phase 9 addresses say so and are updated when 
 * Permissions editor is octal text only (no ACLs). Downloads keep the remote modification time; uploads and ownership
   are not adjusted.
 * Symlinks are listed but never followed in recursive transfers or deletes (skipped and counted).
-* No remote editing. Resume covers single files; an interrupted directory transfer restarts its remaining files.
+* No remote editing. Resume covers single files and (Phase 10) directory transfers.
   Automatic reconnect follows the saved session's policy ([ssh/reconnect.md](../ssh/reconnect.md)).
-* Dragging rows to Explorer downloads them into a private temporary folder when Explorer asks for the data (at the drop);
-  the drag waits for those downloads, and the temporary copies are removed when the browser closes.
+* Dragging plain files to Explorer uses virtual files (Phase 10): the drop completes at once and Explorer copies in the
+  background. A drag that includes folders still downloads at drop time and the drop waits for it. The temporary copies
+  are removed when the browser closes. No drop onto a real Explorer window was exercised by the automated tests (see
+  below).
 * Validated against the asyncssh test double and Linux OpenSSH `internal-sftp` in Docker (Phase 8b), plus read-only
   listings on two public SFTP services.
 * `ST_ENABLE_SSH=OFF` excludes the SFTP and forwarding transports and their UI sources. The SFTP path helpers and transfer scheduling core remain available for non-SSH builds.
@@ -115,3 +117,28 @@ modification time. The browser keeps these and resubmits them when the next conn
 reconnect). A resumed transfer continues from the partial's size only when the source still has the recorded size and
 mtime **and** the last 64 KiB of the partial equal the source at that offset; otherwise it deletes the partial and
 restarts, and the transfer list says so ("resumed at N KiB" / "restarted: the source changed").
+
+## Phase 10: directory resume and virtual-file drags
+
+**Directory resume.** A folder transfer interrupted by a lost connection reports a `ResumeInfo` with `directory` set: the
+two root folders, the original conflict policy, every file finished so far (relative path, resolved target, size) and,
+when a file was in progress, its partial with the same fields as a single-file resume. On the retry the walk keeps a
+finished file when its destination still has the recorded size (downloads: and the remote modification time it was
+given), continues the file in progress from its verified offset (same size/mtime/64 KiB tail checks as a single file;
+a mismatch restarts only that file), copies files not reached yet under the original policy, and removes a partial whose
+source disappeared. `abort()` runs twice after a failed copy; the first resume record is kept.
+
+**Virtual-file drag.** Plain files are offered as `CFSTR_FILEDESCRIPTORW` (name, size, modification time, progress UI)
+plus one `CFSTR_FILECONTENTS` stream per file, from a COM data object that also implements
+`IDataObjectAsyncCapability` (`src/platform/windows/VirtualFileDrag.*`, no Qt). With asynchronous mode Explorer finishes
+the drop immediately and copies on its own thread. A file's download starts the first time Explorer asks for its
+contents. The streams are created on a helper thread in the multithreaded apartment and handed out as proxies, so
+Explorer's `Read` calls go to the MTA over COM and wait there for the download; they never run on, or wait for, the GUI
+thread. A failed transfer or a closed browser ends the waiting reads with a read error.
+
+Tests: `test_sftp_resume_docker` (folder upload and download interrupted at about 40 %: finished files keep their inode
+or creation time, the file in progress resumes, all sha256 equal, no partial left), `test_virtual_drag` (descriptors,
+asynchronous mode, a stand-in drop target in its own apartment reading while the GUI thread pumps nothing) and
+`test_sftp_ui::draggingFilesToExplorerUsesVirtualFiles` (24 MiB end to end against the asyncssh server: stream handed
+out after 7 ms, data read after 1.3 s, worst GUI gap 9 ms). A drop onto a real Explorer window needs an interactive
+desktop and was not exercised.

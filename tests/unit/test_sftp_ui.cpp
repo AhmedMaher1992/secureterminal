@@ -19,6 +19,7 @@
 #include "sftp/SftpConnection.h"
 #include "sftp/SftpDirectoryModel.h"
 #include "sftp/SftpTransferModel.h"
+#include "drop_target.h"
 #include "sftp_fixture.h"
 #include "ui/MainWindow.h"
 #include "ui/SessionBrowser.h"
@@ -480,6 +481,60 @@ private slots:
             QVERIFY(QFileInfo(tempFolder).fileName().startsWith("SecureTerminal-drag-"));
         }
         QVERIFY(!QFileInfo::exists(tempFolder));  // removed with the browser
+    }
+
+    // Phase 10: a drag of plain files offers Explorer virtual files. Nothing is downloaded when the drag starts; the
+    // download begins when the drop target asks for the contents, the stream is handed out at once, and the target's
+    // reads wait for the data without running on (or stalling) the GUI thread.
+    void draggingFilesToExplorerUsesVirtualFiles() {
+        (void)OleInitialize(nullptr);
+        const QString d = fresh();
+        const QByteArray payload = sftptest::pseudoRandom(24 * 1024 * 1024, 77);
+        QVERIFY(sftptest::writeFile(m_root + "/" + d + "/big.bin", payload));
+        QDir().mkpath(m_root + "/" + d + "/folder");
+        auto p = open("/" + d);
+        QTRY_VERIFY_WITH_TIMEOUT(listed(*p.browser, "/" + d) && p.browser->directoryModel()->contains("big.bin") &&
+                                     p.browser->directoryModel()->contains("folder"), 30000);
+        select(*p.browser, {"big.bin", "folder"});
+        QVERIFY(p.browser->createVirtualFileData() == nullptr);  // folders keep the Phase 9 file-list drag
+        select(*p.browser, {"big.bin"});
+        IDataObject* data = p.browser->createVirtualFileData();
+        QVERIFY(data != nullptr);
+        QCOMPARE(p.browser->transferModel()->rowCount(), 0);  // nothing happens until the target asks
+        droptest::TargetThread target(data);
+        QVERIFY(target.ok());
+        std::atomic<qint64> streamMs{-1};
+        QElapsedTimer clock;
+        clock.start();
+        auto result = target.run([&](IDataObject* remote) -> QByteArray {
+            FORMATETC fmt{droptest::cf(CFSTR_FILECONTENTS), nullptr, DVASPECT_CONTENT, 0, TYMED_ISTREAM};
+            STGMEDIUM medium{};
+            if (FAILED(remote->GetData(&fmt, &medium))) return "GETDATA FAILED";
+            streamMs = clock.elapsed();
+            QByteArray bytes = droptest::readAll(medium.pstm);
+            ReleaseStgMedium(&medium);
+            return bytes;
+        });
+        // The GUI thread keeps running its event loop while the target reads; record the longest gap between turns.
+        qint64 worstGap = 0;
+        QElapsedTimer turn;
+        turn.start();
+        while (result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && clock.elapsed() < 120000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            worstGap = std::max(worstGap, turn.restart());
+        }
+        QCOMPARE(result.wait_for(std::chrono::milliseconds(0)), std::future_status::ready);
+        const qint64 totalMs = clock.elapsed();
+        const QByteArray got = result.get();
+        QCOMPARE(got.size(), payload.size());
+        QVERIFY(got == payload);
+        QCOMPARE(p.browser->transferModel()->rowCount(), 1);
+        qInfo() << "virtual-file drag: stream handed out after" << streamMs.load() << "ms, 24 MiB read after" << totalMs
+                << "ms, worst GUI gap" << worstGap << "ms";
+        QVERIFY2(streamMs.load() >= 0 && streamMs.load() < totalMs, "the stream must be handed out before the data is there");
+        QVERIFY2(worstGap < 250, qPrintable(QString::number(worstGap)));
+        target.finish();
+        data->Release();
     }
 
     void downloadSkipsSymlinksAndUnsafeNamesInsteadOfFollowingOrCreatingThem() {

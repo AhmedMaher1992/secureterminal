@@ -20,7 +20,8 @@ namespace st::term {
 // default style costs no style bytes at all). Packed lines live back-to-back in
 // fixed-size chunks, so appending is O(line length), there is no per-line heap
 // allocation, and evicting the oldest line frees whole chunks as they empty.
-// Typical cost is ~1 byte per character plus ~12 bytes of overhead per line.
+// Typical cost is ~1 byte per character plus ~12 bytes of overhead per line. OSC 8 links are kept as link-id runs
+// (Phase 10): 2 bytes per line that has links plus 4 bytes per link start or end; lines without links pay nothing.
 class Scrollback {
 public:
     static constexpr std::size_t kChunkBytes = 256U * 1024U;
@@ -41,6 +42,8 @@ public:
     bool read(std::size_t index, std::vector<Cell>& out, bool& wrapped) const;
     // Removes and decodes the newest line.
     bool popBack(std::vector<Cell>& out, bool& wrapped);
+    // Marks every OSC 8 link id referenced by a history line (`used` is indexed by id; ids beyond its size are ignored).
+    void collectLinkIds(std::vector<bool>& used) const;
 
 private:
     struct LineRef {
@@ -68,6 +71,7 @@ private:
     // Reusable encode buffers for push(); their sizes are capacities, not contents.
     std::vector<std::uint8_t> m_runs;
     std::vector<std::uint8_t> m_text;
+    std::vector<std::uint8_t> m_linkRuns;
     std::string m_utf8;
 };
 

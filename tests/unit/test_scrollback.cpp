@@ -327,6 +327,51 @@ private slots:
         (void)h.term().line(h.term().firstLine(), scratch, wrapped);
         QVERIFY(wrapped);
     }
+
+    // Phase 10: OSC 8 link ids are stored in history as sparse runs. Lines without links cost nothing extra; a line with
+    // one link costs 10 bytes more (2-byte count plus a start and an end run of 4 bytes). Measured over 100,000 lines of
+    // 80 characters; the per-line numbers are printed for the report.
+    void linkRunsCostOnlyLinesThatHaveLinks() {
+        auto bytesPerLine = [](int linksPerLine) {
+            ClusterTable clusters;
+            Scrollback sb(clusters, 200000);
+            std::vector<Cell> row(80);
+            for (int c = 0; c < 80; ++c) row[static_cast<std::size_t>(c)].cp = static_cast<char32_t>('a' + c % 26);
+            for (int l = 0; l < linksPerLine; ++l) {
+                for (int c = 10 + l * 20; c < 20 + l * 20; ++c) row[static_cast<std::size_t>(c)].link = static_cast<std::uint16_t>(l + 1);
+            }
+            for (int i = 0; i < 100000; ++i) sb.push(row, false);
+            return static_cast<double>(sb.memoryBytes()) / 100000.0;
+        };
+        const double none = bytesPerLine(0);
+        const double one = bytesPerLine(1);
+        const double three = bytesPerLine(3);
+        qInfo("history bytes per 80-column line: %.1f without links, %.1f with one link, %.1f with three links", none, one, three);
+        QVERIFY(none <= 101.0);              // Phase 1 budget: 84-101 bytes per plain line
+        QVERIFY(one - none <= 16.0);         // T6: at most 16 bytes per linked line (the target is stored once)
+        QVERIFY(three - none <= 2 + 6 * 4 + 6.0);
+
+        // The ids come back exactly where they were.
+        ClusterTable clusters;
+        Scrollback sb(clusters, 10);
+        std::vector<Cell> row(30);
+        for (int c = 0; c < 30; ++c) row[static_cast<std::size_t>(c)].cp = U'x';
+        for (int c = 3; c < 8; ++c) row[static_cast<std::size_t>(c)].link = 7;
+        for (int c = 8; c < 12; ++c) row[static_cast<std::size_t>(c)].link = 9;
+        sb.push(row, false);
+        std::vector<Cell> out;
+        bool wrapped = false;
+        QVERIFY(sb.read(0, out, wrapped));
+        for (int c = 0; c < 30; ++c) {
+            const int expected = c >= 3 && c < 8 ? 7 : (c >= 8 && c < 12 ? 9 : 0);
+            QCOMPARE(int(out[static_cast<std::size_t>(c)].link), expected);
+        }
+        std::vector<bool> used(16, false);
+        sb.collectLinkIds(used);
+        QVERIFY(used[7] && used[9] && !used[1]);
+        QVERIFY(sb.popBack(out, wrapped));  // reflow pulls lines back with their links
+        QCOMPARE(int(out[4].link), 7);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestScrollback)

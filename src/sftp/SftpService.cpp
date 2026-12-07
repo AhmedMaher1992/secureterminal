@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <unordered_map>
 
 #include "common/Logger.h"
 #include "sftp/SftpSession.h"
@@ -32,6 +33,12 @@ fs::path toLocal(const std::string& utf8) {
 
 std::string toUtf8(const fs::path& p) {
     const std::u8string u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+}
+
+// '/'-separated UTF-8 form of a relative path (the key of a directory transfer's completed files).
+std::string genericUtf8(const fs::path& p) {
+    const std::u8string u = p.generic_u8string();
     return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
@@ -153,16 +160,31 @@ public:
     /// Releases partial results after a failure, cancellation or shutdown. `connectionAlive` tells whether remote
     /// clean-up can be attempted; otherwise the leftover remote temporary is reported in keptPartial().
     void abort(SftpSession* s, bool connectionAlive) {
+        // A directory transfer interrupted by a lost connection remembers what it finished and keeps the partial of the
+        // file in progress, so a retry continues where it stopped (Phase 10).
+        const bool keepTree = !connectionAlive && m_req.isDirectory && m_treeReady;
         if (!m_copy) {
+            // Nothing in progress: carry a partial not reached yet forward. abort() runs twice after a failed copy
+            // (failCopy, then the service), so a record made by the first call is kept.
+            if (keepTree && !m_resume) {
+                m_resume = directoryResume(m_pending);
+            }
             return;
         }
         Copy& c = *m_copy;
         // A single file interrupted by a lost connection keeps its partial so a retry can continue it (Phase 9).
-        const bool keepForResume = !connectionAlive && !m_req.isDirectory && m_haveSource;
+        const bool keepForResume = !connectionAlive && ((!m_req.isDirectory && m_haveSource) || (keepTree && c.sourceKnown));
+        if (keepTree && !keepForResume) {
+            m_resume = directoryResume(std::nullopt);
+        }
+        if (keepTree && m_pending) {
+            m_kept = m_pending->partialPath;  // a partial of an earlier attempt that this attempt never reached
+        }
         if (m_req.direction == TransferDirection::Download) {
             c.out.close();
             if (keepForResume) {
-                m_resume = ResumeInfo{toUtf8(c.localTemp), toUtf8(c.localFinal), m_req.remotePath.str(), m_srcSize, m_srcMtime, c.copied};
+                const ResumeInfo file{toUtf8(c.localTemp), toUtf8(c.localFinal), c.sourcePath, c.sourceSize, c.sourceMtime, c.copied};
+                m_resume = keepTree ? directoryResume(file) : file;
             } else {
                 std::error_code ec;
                 fs::remove(c.localTemp, ec);
@@ -177,7 +199,8 @@ public:
                 removed = !s->removeFile(c.remoteTemp);
             }
             if (keepForResume) {
-                m_resume = ResumeInfo{c.remoteTemp.str(), c.remoteFinal.str(), m_req.localPath, m_srcSize, m_srcMtime, c.copied};
+                const ResumeInfo file{c.remoteTemp.str(), c.remoteFinal.str(), c.sourcePath, c.sourceSize, c.sourceMtime, c.copied};
+                m_resume = keepTree ? directoryResume(file) : file;
             } else if (!removed) {
                 m_kept = c.remoteTemp.str();
             }
@@ -196,6 +219,11 @@ private:
         std::uint64_t expected = 0;
         std::uint64_t copied = 0;
         std::optional<std::int64_t> remoteModified;
+        // The source as it was when the copy began (what a resume verifies against).
+        std::string sourcePath;
+        std::uint64_t sourceSize = 0;
+        std::optional<std::int64_t> sourceMtime;
+        bool sourceKnown = false;
     };
     struct DownFrame {
         std::unique_ptr<SftpSession::Directory> dir;
@@ -215,14 +243,24 @@ private:
         if (!m_req.isDirectory) {
             Began b = Began::Error;
             if (m_req.resume) {
-                b = upload ? resumeUpload(s, toLocal(m_req.localPath)) : resumeDownload(s, m_req.remotePath);
+                const ResumeInfo r = *m_req.resume;
+                b = upload ? resumeUpload(s, r, toLocal(m_req.localPath)) : resumeDownload(s, r, m_req.remotePath);
             } else {
-                b = upload ? beginUpload(s, toLocal(m_req.localPath), m_req.remotePath) : beginDownload(s, m_req.remotePath, toLocal(m_req.localPath));
+                b = upload ? beginUpload(s, toLocal(m_req.localPath), m_req.remotePath, m_req.conflict)
+                           : beginDownload(s, m_req.remotePath, toLocal(m_req.localPath), m_req.conflict);
             }
             if (b == Began::Error) {
                 return Result::Failed;
             }
             return b == Began::Skipped ? Result::Done : Result::More;
+        }
+        m_conflict = m_req.conflict;
+        if (m_req.resume && m_req.resume->directory) {
+            const ResumeInfo& r = *m_req.resume;
+            m_resumedTree = true;
+            m_conflict = r.conflict;
+            for (const CompletedFile& f : r.completed) recordCompleted(f.relative, f.target, f.size);
+            if (!r.fileRelative.empty() && !r.partialPath.empty()) m_pending = r;
         }
         return upload ? beginUploadTree(s) : beginDownloadTree(s);
     }
@@ -246,7 +284,7 @@ private:
         return e;
     }
 
-    Began beginUpload(SftpSession& s, const fs::path& local, SftpPath remote) {
+    Began beginUpload(SftpSession& s, const fs::path& local, SftpPath remote, ConflictPolicy policy) {
         std::error_code ec;
         const auto size = fs::file_size(local, ec);
         if (ec) {
@@ -274,7 +312,7 @@ private:
                 fail(localError(SftpErrorKind::AlreadyExists, "A directory named \"" + std::string(remote.name()) + "\" already exists on the server."));
                 return Began::Error;
             }
-            switch (m_req.conflict) {
+            switch (policy) {
                 case ConflictPolicy::Skip: ++m_skipped; return Began::Skipped;
                 case ConflictPolicy::Fail:
                     fail(localError(SftpErrorKind::AlreadyExists, "\"" + std::string(remote.name()) + "\" already exists on the server."));
@@ -320,6 +358,10 @@ private:
         copy->remoteTemp = *temp;
         copy->localFinal = local;
         copy->expected = size;
+        copy->sourcePath = toUtf8(local);
+        copy->sourceSize = size;
+        copy->sourceMtime = localModified(local);
+        copy->sourceKnown = true;
         m_current = toUtf8(local.filename());
         if (!m_req.isDirectory) {
             m_total = size;
@@ -328,7 +370,7 @@ private:
         return Began::Copying;
     }
 
-    Began beginDownload(SftpSession& s, const SftpPath& remote, fs::path local) {
+    Began beginDownload(SftpSession& s, const SftpPath& remote, fs::path local, ConflictPolicy policy) {
         auto info = s.stat(remote, true);
         if (std::holds_alternative<SftpError>(info)) {
             fail(std::get<SftpError>(info));
@@ -346,7 +388,7 @@ private:
                 fail(localError(SftpErrorKind::AlreadyExists, "A folder named \"" + toUtf8(local.filename()) + "\" already exists here."));
                 return Began::Error;
             }
-            switch (m_req.conflict) {
+            switch (policy) {
                 case ConflictPolicy::Skip: ++m_skipped; return Began::Skipped;
                 case ConflictPolicy::Fail:
                     fail(localError(SftpErrorKind::AlreadyExists, "\"" + toUtf8(local.filename()) + "\" already exists."));
@@ -386,6 +428,10 @@ private:
         }
         copy->expected = meta.hasSize ? meta.size : 0;
         copy->remoteModified = meta.modified;
+        copy->sourcePath = remote.str();
+        copy->sourceSize = meta.hasSize ? meta.size : 0;
+        copy->sourceMtime = meta.modified;
+        copy->sourceKnown = meta.hasSize;
         if (!m_req.isDirectory && meta.hasSize) {
             m_haveSource = true;
             m_srcSize = meta.size;
@@ -435,24 +481,38 @@ private:
     static constexpr std::size_t kVerifyBytes = 64 * 1024;
 
     // Falls back to a fresh transfer to the resolved target, telling the user it restarted.
-    Began restart(SftpSession& s, const std::string& why) {
-        ST_INFO(kLog, "transfer {}: restarting instead of resuming ({})", m_id, why);
+    // The target was resolved by the first attempt, so the fresh copy overwrites it.
+    Began restart(SftpSession& s, const ResumeInfo& r, const std::string& why) {
+        ST_INFO(kLog, "transfer {}: restarting {} instead of resuming ({})", m_id, m_req.isDirectory ? "one file" : "the file", why);
         m_restarted = true;
-        const ResumeInfo r = *m_req.resume;
-        m_req.resume.reset();
-        m_req.conflict = ConflictPolicy::Overwrite;  // the target was resolved by the first attempt
+        if (!m_req.isDirectory) m_req.resume.reset();
         if (m_req.direction == TransferDirection::Download) {
             std::error_code ec;
             fs::remove(toLocal(r.partialPath), ec);
-            return beginDownload(s, m_req.remotePath, toLocal(r.targetPath));
+            const auto source = SftpPath::parse(r.sourcePath);
+            return beginDownload(s, source ? *source : m_req.remotePath, toLocal(r.targetPath), ConflictPolicy::Overwrite);
         }
         if (const auto partial = SftpPath::parse(r.partialPath)) (void)s.removeFile(*partial);
         const auto target = SftpPath::parse(r.targetPath);
-        return beginUpload(s, toLocal(m_req.localPath), target ? *target : m_req.remotePath);
+        return beginUpload(s, toLocal(r.sourcePath), target ? *target : m_req.remotePath, ConflictPolicy::Overwrite);
     }
 
-    Began resumeDownload(SftpSession& s, const SftpPath& remote) {
-        const ResumeInfo r = *m_req.resume;
+    // Progress bookkeeping for a continued file: a single file starts at its offset, a directory adds it.
+    void countResumed(std::uint64_t have, std::uint64_t size, std::optional<std::int64_t> mtime) {
+        if (m_req.isDirectory) {
+            m_done += have;
+            m_resumedFrom += have;
+            return;
+        }
+        m_haveSource = true;
+        m_srcSize = size;
+        m_srcMtime = mtime;
+        m_done = have;
+        m_total = size;
+        m_resumedFrom = have;
+    }
+
+    Began resumeDownload(SftpSession& s, const ResumeInfo& r, const SftpPath& remote) {
         auto info = s.stat(remote, true);
         if (std::holds_alternative<SftpError>(info)) {
             fail(std::get<SftpError>(info));
@@ -463,12 +523,12 @@ private:
         std::error_code ec;
         const std::uint64_t have = fs::exists(partial, ec) ? fs::file_size(partial, ec) : 0;
         if (ec || have == 0 || !meta.hasSize || meta.size != r.sourceSize || meta.modified != r.sourceModified || have > meta.size) {
-            return restart(s, "the remote file changed or the partial file is gone");
+            return restart(s, r, "the remote file changed or the partial file is gone");
         }
         const std::size_t k = static_cast<std::size_t>(std::min<std::uint64_t>(have, kVerifyBytes));
         std::string mine, theirs;
         if (!readLocal(partial, have - k, mine, k) || !readRemote(s, remote, have - k, theirs, k) || mine != theirs) {
-            return restart(s, "the end of the partial file does not match the remote file");
+            return restart(s, r, "the end of the partial file does not match the remote file");
         }
         auto opened = s.openRead(remote);
         if (std::holds_alternative<SftpError>(opened)) {
@@ -478,7 +538,7 @@ private:
         auto copy = std::make_unique<Copy>();
         copy->remote = std::move(std::get<std::unique_ptr<SftpSession::File>>(opened));
         if (!copy->remote->seek(have)) {
-            return restart(s, "the server cannot seek");
+            return restart(s, r, "the server cannot seek");
         }
         copy->localFinal = toLocal(r.targetPath);
         copy->localTemp = partial;
@@ -491,20 +551,18 @@ private:
         copy->expected = meta.size;
         copy->remoteModified = meta.modified;
         copy->copied = have;
-        m_haveSource = true;
-        m_srcSize = meta.size;
-        m_srcMtime = meta.modified;
-        m_done = have;
-        m_total = meta.size;
-        m_resumedFrom = have;
+        copy->sourcePath = remote.str();
+        copy->sourceSize = meta.size;
+        copy->sourceMtime = meta.modified;
+        copy->sourceKnown = true;
+        countResumed(have, meta.size, meta.modified);
         m_current = toUtf8(copy->localFinal.filename());
         m_copy = std::move(copy);
         ST_INFO(kLog, "transfer {}: download resumed at {} of {} bytes", m_id, have, meta.size);
         return Began::Copying;
     }
 
-    Began resumeUpload(SftpSession& s, const fs::path& local) {
-        const ResumeInfo r = *m_req.resume;
+    Began resumeUpload(SftpSession& s, const ResumeInfo& r, const fs::path& local) {
         std::error_code ec;
         const std::uint64_t size = fs::file_size(local, ec);
         if (ec) {
@@ -514,19 +572,19 @@ private:
         const auto partial = SftpPath::parse(r.partialPath);
         const auto target = SftpPath::parse(r.targetPath);
         if (!partial || !target) {
-            return restart(s, "invalid resume paths");
+            return restart(s, r, "invalid resume paths");
         }
         auto pinfo = s.stat(*partial, false);
         const std::uint64_t have = std::holds_alternative<SftpFileInfo>(pinfo) && std::get<SftpFileInfo>(pinfo).hasSize
                                        ? std::get<SftpFileInfo>(pinfo).size
                                        : 0;
         if (size != r.sourceSize || localModified(local) != r.sourceModified || have == 0 || have > size) {
-            return restart(s, "the local file changed or the remote partial is gone");
+            return restart(s, r, "the local file changed or the remote partial is gone");
         }
         const std::size_t k = static_cast<std::size_t>(std::min<std::uint64_t>(have, kVerifyBytes));
         std::string mine, theirs;
         if (!readLocal(local, have - k, mine, k) || !readRemote(s, *partial, have - k, theirs, k) || mine != theirs) {
-            return restart(s, "the end of the remote partial does not match the local file");
+            return restart(s, r, "the end of the remote partial does not match the local file");
         }
         auto opened = s.openExisting(*partial);
         if (std::holds_alternative<SftpError>(opened)) {
@@ -536,7 +594,7 @@ private:
         auto copy = std::make_unique<Copy>();
         copy->remote = std::move(std::get<std::unique_ptr<SftpSession::File>>(opened));
         if (!copy->remote->seek(have)) {
-            return restart(s, "the server cannot seek");
+            return restart(s, r, "the server cannot seek");
         }
         copy->in.open(local, std::ios::binary);
         copy->in.seekg(static_cast<std::streamoff>(have));
@@ -546,16 +604,16 @@ private:
         }
         copy->remoteTemp = *partial;
         copy->remoteFinal = *target;
-        copy->replace = m_req.conflict == ConflictPolicy::Overwrite;
+        // The target was resolved (and its conflict decided) by the first attempt.
+        copy->replace = m_req.isDirectory || m_req.conflict == ConflictPolicy::Overwrite;
         copy->localFinal = local;
         copy->expected = size;
         copy->copied = have;
-        m_haveSource = true;
-        m_srcSize = size;
-        m_srcMtime = r.sourceModified;
-        m_done = have;
-        m_total = size;
-        m_resumedFrom = have;
+        copy->sourcePath = toUtf8(local);
+        copy->sourceSize = size;
+        copy->sourceMtime = r.sourceModified;
+        copy->sourceKnown = true;
+        countResumed(have, size, r.sourceModified);
         m_current = toUtf8(local.filename());
         m_copy = std::move(copy);
         ST_INFO(kLog, "transfer {}: upload resumed at {} of {} bytes", m_id, have, size);
@@ -626,6 +684,7 @@ private:
             m_copy->remote.reset();
             return failCopy(s, e);
         }
+        if (m_req.isDirectory) recordCompleted(m_rel, c.remoteFinal.str(), c.copied);
         ++m_files;
         m_copy.reset();
         return m_req.isDirectory ? Result::More : Result::Done;
@@ -648,6 +707,7 @@ private:
             const auto ft = std::chrono::clock_cast<fs::file_time_type::clock>(std::chrono::sys_seconds(std::chrono::seconds(*c.remoteModified)));
             fs::last_write_time(c.localFinal, ft, ec);
         }
+        if (m_req.isDirectory) recordCompleted(m_rel, toUtf8(c.localFinal), c.copied);
         ++m_files;
         m_copy.reset();
         return m_req.isDirectory ? Result::More : Result::Done;
@@ -689,6 +749,7 @@ private:
         if (ec) {
             return fail(localError(SftpErrorKind::LocalIo, "The local folder cannot be listed.", ec.message()));
         }
+        m_treeReady = true;
         return Result::More;
     }
 
@@ -709,7 +770,9 @@ private:
         if (ec) {
             return fail(localError(SftpErrorKind::LocalIo, "Cannot create the local folder.", ec.message()));
         }
-        return pushRemoteDir(s, m_req.remotePath, m_localRoot, 0);
+        const Result pushed = pushRemoteDir(s, m_req.remotePath, m_localRoot, 0);
+        m_treeReady = pushed == Result::More;
+        return pushed;
     }
 
     Result pushRemoteDir(SftpSession& s, const SftpPath& remote, const fs::path& local, int depth) {
@@ -731,7 +794,7 @@ private:
     Result walkUpload(SftpSession& s) {
         std::error_code ec;
         if (!m_upIter || *m_upIter == fs::recursive_directory_iterator()) {
-            return Result::Done;
+            return treeDone(s);
         }
         const fs::directory_entry entry = **m_upIter;
         m_upIter->increment(ec);
@@ -765,8 +828,7 @@ private:
             return Result::More;
         }
         if (entry.is_regular_file(e2)) {
-            const Began b = beginUpload(s, entry.path(), remote);
-            return b == Began::Error ? Result::Failed : Result::More;
+            return treeFile(s, genericUtf8(rel), entry.path(), remote, std::nullopt, std::nullopt);
         }
         ++m_skipped;
         return Result::More;
@@ -774,7 +836,7 @@ private:
 
     Result walkDownload(SftpSession& s) {
         if (m_stack.empty()) {
-            return Result::Done;
+            return treeDone(s);
         }
         DownFrame& top = m_stack.back();
         SftpError err;
@@ -784,7 +846,7 @@ private:
                 return fail(err);
             }
             m_stack.pop_back();
-            return m_stack.empty() ? Result::Done : Result::More;
+            return m_stack.empty() ? treeDone(s) : Result::More;
         }
         const auto remote = top.remote.child(entry->name);
         if (!remote || !isSafeLocalFileName(entry->name)) {
@@ -803,11 +865,102 @@ private:
                 return pushRemoteDir(s, *remote, local, depth + 1);
             }
             case SftpFileType::Regular: {
-                const Began b = beginDownload(s, *remote, local);
-                return b == Began::Error ? Result::Failed : Result::More;
+                std::error_code ec;
+                const fs::path rel = fs::relative(local, m_localRoot, ec);
+                if (ec) return fail(localError(SftpErrorKind::LocalIo, "Cannot compute the local path of \"" + entry->name + "\".", ec.message()));
+                return treeFile(s, genericUtf8(rel), local, *remote,
+                                entry->hasSize ? std::optional<std::uint64_t>(entry->size) : std::nullopt, entry->modified);
             }
             default: ++m_skipped; return Result::More;  // symlinks and special files are never followed or copied
         }
+    }
+
+    // ------------------------------------------------------------------ directory resume (Phase 10)
+
+    void recordCompleted(const std::string& rel, const std::string& target, std::uint64_t size) {
+        if (const auto it = m_completedIndex.find(rel); it != m_completedIndex.end()) {
+            m_completed[it->second] = CompletedFile{rel, target, size};
+            return;
+        }
+        m_completedIndex.emplace(rel, m_completed.size());
+        m_completed.push_back(CompletedFile{rel, target, size});
+    }
+
+    ResumeInfo directoryResume(const std::optional<ResumeInfo>& file) const {
+        ResumeInfo r = file.value_or(ResumeInfo{});
+        const bool download = m_req.direction == TransferDirection::Download;
+        r.directory = true;
+        r.rootSource = download ? m_req.remotePath.str() : m_req.localPath;
+        r.rootTarget = download ? m_req.localPath : m_req.remotePath.str();
+        r.conflict = m_conflict;
+        r.completed = m_completed;
+        r.fileRelative = file ? (file.value().fileRelative.empty() ? m_rel : file.value().fileRelative) : std::string();
+        return r;
+    }
+
+    // A completed file is kept when its destination still has the recorded size (downloads: and the source's
+    // modification time, which the download copied) and the source still has that size.
+    bool stillComplete(SftpSession& s, const CompletedFile& done, const fs::path& local, std::optional<std::uint64_t> remoteSize,
+                       std::optional<std::int64_t> remoteMtime) {
+        std::error_code ec;
+        if (m_req.direction == TransferDirection::Download) {
+            const fs::path target = toLocal(done.target);
+            if (!remoteSize || *remoteSize != done.size || !fs::is_regular_file(target, ec) || fs::file_size(target, ec) != done.size || ec) return false;
+            return !remoteMtime || localModified(target) == remoteMtime;
+        }
+        if (fs::file_size(local, ec) != done.size || ec) return false;
+        const auto target = SftpPath::parse(done.target);
+        if (!target) return false;
+        auto info = s.stat(*target, false);
+        return std::holds_alternative<SftpFileInfo>(info) && std::get<SftpFileInfo>(info).hasSize && std::get<SftpFileInfo>(info).size == done.size;
+    }
+
+    // One regular file of a directory transfer. In a resumed transfer, files finished earlier are kept, the file that
+    // was in progress continues from its verified offset, and the rest are copied under the original conflict policy.
+    Result treeFile(SftpSession& s, const std::string& rel, const fs::path& local, const SftpPath& remote,
+                    std::optional<std::uint64_t> remoteSize, std::optional<std::int64_t> remoteMtime) {
+        m_rel = rel;
+        const bool upload = m_req.direction == TransferDirection::Upload;
+        Began b = Began::Error;
+        if (m_resumedTree) {
+            if (const auto it = m_completedIndex.find(rel); it != m_completedIndex.end()) {
+                const CompletedFile done = m_completed[it->second];
+                if (stillComplete(s, done, local, remoteSize, remoteMtime)) {
+                    m_done += done.size;
+                    m_resumedFrom += done.size;
+                    ++m_files;
+                    return Result::More;
+                }
+                const auto remoteTarget = SftpPath::parse(done.target);
+                b = upload ? beginUpload(s, local, remoteTarget ? *remoteTarget : remote, ConflictPolicy::Overwrite)
+                           : beginDownload(s, remote, toLocal(done.target), ConflictPolicy::Overwrite);
+                m_restarted = true;
+                return b == Began::Error ? Result::Failed : Result::More;
+            }
+            if (m_pending && m_pending->fileRelative == rel) {
+                const ResumeInfo r = *m_pending;
+                m_pending.reset();
+                b = upload ? resumeUpload(s, r, local) : resumeDownload(s, r, remote);
+                return b == Began::Error ? Result::Failed : Result::More;
+            }
+        }
+        b = upload ? beginUpload(s, local, remote, m_conflict) : beginDownload(s, remote, local, m_conflict);
+        return b == Began::Error ? Result::Failed : Result::More;
+    }
+
+    // End of a directory walk: a partial of an earlier attempt whose source is gone is removed.
+    Result treeDone(SftpSession& s) {
+        if (m_pending) {
+            if (m_req.direction == TransferDirection::Download) {
+                std::error_code ec;
+                fs::remove(toLocal(m_pending->partialPath), ec);
+                if (ec) m_kept = m_pending->partialPath;
+            } else if (const auto partial = SftpPath::parse(m_pending->partialPath)) {
+                if (s.removeFile(*partial)) m_kept = m_pending->partialPath;
+            }
+            m_pending.reset();
+        }
+        return Result::Done;
     }
 
     TransferId m_id;
@@ -832,6 +985,14 @@ private:
     std::unique_ptr<Copy> m_copy;
     std::optional<fs::recursive_directory_iterator> m_upIter;
     std::vector<DownFrame> m_stack;
+    // Directory resume (Phase 10).
+    ConflictPolicy m_conflict = ConflictPolicy::Fail;  // policy for files not finished by an earlier attempt
+    bool m_treeReady = false;                          // the walk has begun (a lost connection can be resumed)
+    bool m_resumedTree = false;
+    std::string m_rel;                                 // relative path of the file being copied
+    std::vector<CompletedFile> m_completed;
+    std::unordered_map<std::string, std::size_t> m_completedIndex;
+    std::optional<ResumeInfo> m_pending;               // the partial of an earlier attempt, until the walk reaches it
 };
 
 // ================================================================================== service

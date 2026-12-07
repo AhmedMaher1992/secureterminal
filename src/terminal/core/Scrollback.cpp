@@ -9,11 +9,14 @@ namespace {
 
 // Record layout (little-endian host order, memcpy'd):
 //   u16 cellCount | u16 textBytes | u16 runCount | u8 flags | u8 pad
-//   text[textBytes] | run[runCount]
+//   text[textBytes] | run[runCount] | [kFlagLinks: u16 linkRunCount | linkRun[linkRunCount]]
 // run = u16 startCell | u16 attrs | u32 fg | u32 bg   (12 bytes)
+// linkRun = u16 startCell | u16 linkId (4 bytes; id 0 ends a link). Lines without OSC 8 links carry no link bytes.
 constexpr std::size_t kHeaderBytes = 8;
 constexpr std::size_t kRunBytes = 12;
+constexpr std::size_t kLinkRunBytes = 4;
 constexpr std::uint8_t kFlagWrapped = 1;
+constexpr std::uint8_t kFlagLinks = 2;
 constexpr std::size_t kMaxCells = 0xFFFF;
 
 template <typename T>
@@ -105,6 +108,12 @@ void Scrollback::push(std::span<const Cell> cells, bool wrapped) {
     if (m_runs.size() < (n + 1) * kRunBytes) {
         m_runs.resize((n + 1) * kRunBytes);
     }
+    if (m_linkRuns.size() < (n + 1) * kLinkRunBytes + 2) {
+        m_linkRuns.resize((n + 1) * kLinkRunBytes + 2);
+    }
+    std::size_t linkLen = 2;  // the count comes first
+    std::uint16_t linkRunCount = 0;
+    std::uint16_t previousLink = 0;
     if (m_text.size() < n + 16) {
         m_text.resize(n + 16);
     }
@@ -116,6 +125,15 @@ void Scrollback::push(std::span<const Cell> cells, bool wrapped) {
         const Cell& cell = data[col];
         if (cell.isContinuation()) {
             continue;
+        }
+        if (cell.link != previousLink) {
+            std::uint8_t* run = m_linkRuns.data() + linkLen;
+            const auto start = static_cast<std::uint16_t>(col);
+            std::memcpy(run, &start, 2);
+            std::memcpy(run + 2, &cell.link, 2);
+            linkLen += kLinkRunBytes;
+            ++linkRunCount;
+            previousLink = cell.link;
         }
         const Style style = cell.style();
         if (!(style == previous)) {
@@ -145,7 +163,12 @@ void Scrollback::push(std::span<const Cell> cells, bool wrapped) {
         textLen += m_utf8.size();
     }
 
-    const std::size_t recordBytes = kHeaderBytes + textLen + runLen;
+    if (linkRunCount > 0) {
+        std::memcpy(m_linkRuns.data(), &linkRunCount, 2);
+    } else {
+        linkLen = 0;
+    }
+    const std::size_t recordBytes = kHeaderBytes + textLen + runLen + linkLen;
     if (recordBytes > kChunkBytes || textLen > 0xFFFF) {
         return;  // pathological line; cannot be represented
     }
@@ -157,10 +180,13 @@ void Scrollback::push(std::span<const Cell> cells, bool wrapped) {
     std::uint8_t* out = chunk.data.get() + chunk.used;
     const std::uint16_t header[3] = {static_cast<std::uint16_t>(n), static_cast<std::uint16_t>(textLen), runCount};
     std::memcpy(out, header, sizeof header);
-    out[6] = wrapped ? kFlagWrapped : std::uint8_t{0};
+    out[6] = static_cast<std::uint8_t>((wrapped ? kFlagWrapped : 0) | (linkRunCount > 0 ? kFlagLinks : 0));
     out[7] = 0;
     std::memcpy(out + kHeaderBytes, m_text.data(), textLen);
     std::memcpy(out + kHeaderBytes + textLen, m_runs.data(), runLen);
+    if (linkLen > 0) {
+        std::memcpy(out + kHeaderBytes + textLen + runLen, m_linkRuns.data(), linkLen);
+    }
     m_lines.push_back(LineRef{seq, chunk.used});
     chunk.used += static_cast<std::uint32_t>(recordBytes);
     ++chunk.live;
@@ -179,8 +205,30 @@ void Scrollback::clear() {
 }
 
 std::size_t Scrollback::recordSize(const std::uint8_t* record) noexcept {
-    return kHeaderBytes + get<std::uint16_t>(record + 2) +
-           static_cast<std::size_t>(get<std::uint16_t>(record + 4)) * kRunBytes;
+    std::size_t size = kHeaderBytes + get<std::uint16_t>(record + 2) +
+                       static_cast<std::size_t>(get<std::uint16_t>(record + 4)) * kRunBytes;
+    if ((record[6] & kFlagLinks) != 0) {
+        size += 2 + static_cast<std::size_t>(get<std::uint16_t>(record + size)) * kLinkRunBytes;
+    }
+    return size;
+}
+
+void Scrollback::collectLinkIds(std::vector<bool>& used) const {
+    for (const LineRef& ref : m_lines) {
+        const std::uint8_t* record = m_chunks[ref.chunk - m_firstChunkSeq].data.get() + ref.offset;
+        if ((record[6] & kFlagLinks) == 0) {
+            continue;
+        }
+        const std::uint8_t* links = record + kHeaderBytes + get<std::uint16_t>(record + 2) +
+                                    static_cast<std::size_t>(get<std::uint16_t>(record + 4)) * kRunBytes;
+        const std::size_t count = get<std::uint16_t>(links);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto id = get<std::uint16_t>(links + 2 + i * kLinkRunBytes + 2);
+            if (id < used.size()) {
+                used[id] = true;
+            }
+        }
+    }
 }
 
 void Scrollback::decode(const std::uint8_t* record, std::vector<Cell>& out, bool& wrapped) const {
@@ -191,6 +239,15 @@ void Scrollback::decode(const std::uint8_t* record, std::vector<Cell>& out, bool
     const std::uint8_t* text = record + kHeaderBytes;
     const std::uint8_t* textEnd = text + textBytes;
     const std::uint8_t* runs = textEnd;
+    const std::uint8_t* links = nullptr;
+    std::size_t linkCount = 0;
+    if ((record[6] & kFlagLinks) != 0) {
+        links = runs + runCount * kRunBytes;
+        linkCount = get<std::uint16_t>(links);
+        links += 2;
+    }
+    std::size_t linkIndex = 0;
+    std::uint16_t link = 0;
 
     out.assign(cellCount, Cell{});
     std::size_t runIndex = 0;
@@ -219,11 +276,16 @@ void Scrollback::decode(const std::uint8_t* record, std::vector<Cell>& out, bool
             style.bg = get<std::uint32_t>(run + 8);
             ++runIndex;
         }
+        while (linkIndex < linkCount && get<std::uint16_t>(links + linkIndex * kLinkRunBytes) <= col) {
+            link = get<std::uint16_t>(links + linkIndex * kLinkRunBytes + 2);
+            ++linkIndex;
+        }
         Cell& cell = out[col];
         cell.cp = cp;
         cell.fg = style.fg;
         cell.bg = style.bg;
         cell.attrs = style.attrs;
+        cell.link = link;
         if (w == 2) {
             cell.attrs = static_cast<std::uint16_t>(cell.attrs | attr::Wide);
             Cell& second = out[col + 1];
@@ -231,6 +293,7 @@ void Scrollback::decode(const std::uint8_t* record, std::vector<Cell>& out, bool
             second.fg = style.fg;
             second.bg = style.bg;
             second.attrs = static_cast<std::uint16_t>(style.attrs | attr::Continuation);
+            second.link = link;
         }
         lastBase = col;
         col += w;

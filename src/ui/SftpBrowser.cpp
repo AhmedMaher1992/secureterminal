@@ -11,7 +11,10 @@
 #include <set>
 
 #include <utility>
+#include "platform/windows/VirtualFileDrag.h"
 #include "ui/ReconnectScheduler.h"
+
+#include <objidl.h>
 
 #include <QApplication>
 #include <QDir>
@@ -125,6 +128,9 @@ SftpBrowser::SftpBrowser(QWidget* parent) : QWidget(parent), m_dir(new SftpDirec
 }
 
 SftpBrowser::~SftpBrowser() {
+    for (auto& [id, drag] : m_dragDownloads) {
+        drag.data->setFailed(L"The SFTP browser was closed.");  // Explorer's waiting reads end with a read error
+    }
     for (const QString& folder : m_dragFolders) {
         QDir(folder).removeRecursively();  // copies made for drags to Explorer
     }
@@ -196,13 +202,69 @@ QMimeData* SftpBrowser::createDragData() {
     return new LazyFileMimeData([self, items]() -> QList<QUrl> { return self ? self->downloadForDrag(items) : QList<QUrl>{}; });
 }
 
+QString SftpBrowser::makeDragFolder() {
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const QString folder = QDir(base).filePath(QStringLiteral("SecureTerminal-drag-%1").arg(QRandomGenerator::global()->generate64(), 16, 16, QLatin1Char('0')));
+    if (!QDir().mkpath(folder)) return {};
+    m_dragFolders << folder;
+    return folder;
+}
+
+IDataObject* SftpBrowser::createVirtualFileData() {
+    std::vector<std::pair<SftpFileInfo, SftpPath>> items;
+    for (const auto& item : selection()) {
+        if (item.first.type != SftpFileType::Regular || !isSafeLocalFileName(item.first.name)) return nullptr;
+        items.push_back(item);
+    }
+    if (items.empty() || !m_connection || !isReady()) return nullptr;
+    const QString folder = makeDragFolder();
+    if (folder.isEmpty()) return nullptr;
+    std::vector<st::platform::win::VirtualFile> files;
+    for (const auto& [info, remote] : items) {
+        st::platform::win::VirtualFile f;
+        f.name = q(info.name).toStdWString();
+        f.size = info.hasSize ? info.size : 0;
+        f.modifiedUnix = info.modified.value_or(0);
+        files.push_back(std::move(f));
+    }
+    st::platform::win::VirtualFileCallbacks callbacks;
+    QPointer<SftpBrowser> self(this);
+    std::vector<std::shared_ptr<st::platform::win::VirtualFileData>> states;
+    for (const auto& f : files) states.push_back(f.data);
+    callbacks.requestFile = [self, items, states, folder](std::size_t index) {
+        if (!self) {
+            states[index]->setFailed(L"The SFTP browser was closed.");
+            return;
+        }
+        self->startDragDownload(items[index].first, items[index].second, folder, states[index]);
+    };
+    callbacks.operationEnded = [self](bool ok) {
+        if (self) emit self->statusMessage(ok ? tr("Explorer finished copying the dragged files.") : tr("Explorer did not complete the copy."));
+    };
+    return st::platform::win::createVirtualFileDataObject(std::move(files), std::move(callbacks));
+}
+
+void SftpBrowser::startDragDownload(const SftpFileInfo& info, const SftpPath& remote, const QString& folder,
+                                    std::shared_ptr<st::platform::win::VirtualFileData> state) {
+    if (!m_connection) {
+        state->setFailed(L"Not connected.");
+        return;
+    }
+    const QString local = QDir(folder).filePath(q(info.name));
+    const TransferId id = m_connection->download(remote, local, false, ConflictPolicy::Overwrite);
+    if (id == 0) {
+        state->setFailed(L"The download could not be started.");
+        return;
+    }
+    m_dragDownloads[id] = DragDownload{std::move(state), local};
+    emit statusMessage(tr("Downloading %1 for Explorer ...").arg(q(info.name)));
+}
+
 QList<QUrl> SftpBrowser::downloadForDrag(const std::vector<std::pair<SftpFileInfo, SftpPath>>& items) {
     QList<QUrl> out;
     if (!m_connection || !isReady() || items.empty()) return out;
-    const QString base = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    const QString folder = QDir(base).filePath(QStringLiteral("SecureTerminal-drag-%1").arg(QRandomGenerator::global()->generate64(), 16, 16, QLatin1Char('0')));
-    if (!QDir().mkpath(folder)) return out;
-    m_dragFolders << folder;
+    const QString folder = makeDragFolder();
+    if (folder.isEmpty()) return out;
     std::map<TransferId, QString> pending;
     for (const auto& [info, remote] : items) {
         const QString local = QDir(folder).filePath(q(info.name));
@@ -280,6 +342,11 @@ void SftpBrowser::buildUi() {
     auto* dragView = new DragTableView(m_splitter);
     dragView->onStartDrag = [this] {
         if (!isReady() || selection().empty()) return;
+        if (IDataObject* data = createVirtualFileData()) {  // plain files: Explorer copies them in the background
+            st::platform::win::runVirtualFileDrag(data);
+            data->Release();
+            return;
+        }
         auto* drag = new QDrag(m_view);
         drag->setMimeData(createDragData());
         drag->exec(Qt::CopyAction, Qt::CopyAction);
@@ -749,6 +816,11 @@ void SftpBrowser::downloadSelected(const QString& destinationFolder) {
 
 void SftpBrowser::onTransfer(const TransferProgress& p) {
     m_transfers->update(p);
+    if (const auto drag = m_dragDownloads.find(p.id); drag != m_dragDownloads.end() && isFinal(p.state)) {
+        if (p.state == TransferState::Completed) drag->second.data->setReady(drag->second.localPath.toStdWString());
+        else drag->second.data->setFailed(QString::fromStdString(p.error.message).toStdWString());
+        m_dragDownloads.erase(drag);
+    }
     if (p.state == TransferState::Completed && p.direction == TransferDirection::Upload) {
         scheduleRefresh();  // the new file shows up
     }
@@ -756,20 +828,24 @@ void SftpBrowser::onTransfer(const TransferProgress& p) {
         emit statusMessage(tr("Transfer failed: %1").arg(SftpTransferModel::describe(p)));
         if (p.resume) {
             // Continued from the verified offset when the next connection is ready (reconnect).
+            // A directory continues with its own completed-file list and partial (Phase 10); its roots are the folders.
             st::sftp::TransferRequest r;
             r.direction = p.direction;
-            r.conflict = ConflictPolicy::Overwrite;
+            r.isDirectory = p.resume->directory;
+            r.conflict = p.resume->directory ? p.resume->conflict : ConflictPolicy::Overwrite;
             r.resume = p.resume;
+            const std::string& source = p.resume->directory ? p.resume->rootSource : p.resume->sourcePath;
+            const std::string& target = p.resume->directory ? p.resume->rootTarget : p.resume->targetPath;
             if (p.direction == TransferDirection::Download) {
-                const auto remote = SftpPath::parse(p.resume->sourcePath);
+                const auto remote = SftpPath::parse(source);
                 if (!remote) return;
                 r.remotePath = *remote;
-                r.localPath = p.resume->targetPath;
+                r.localPath = target;
             } else {
-                const auto remote = SftpPath::parse(p.resume->targetPath);
+                const auto remote = SftpPath::parse(target);
                 if (!remote) return;
                 r.remotePath = *remote;
-                r.localPath = p.resume->sourcePath;
+                r.localPath = source;
             }
             m_pendingResume.push_back(std::move(r));
         }

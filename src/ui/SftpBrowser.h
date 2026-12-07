@@ -5,6 +5,7 @@
 #include <QWidget>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -20,6 +21,10 @@ class QToolButton;
 class QSplitter;
 
 class QMimeData;
+struct IDataObject;
+namespace st::platform::win {
+class VirtualFileData;
+}
 class QUrl;
 
 namespace st::ui {
@@ -76,6 +81,11 @@ public:
     /// The data a drag of the selection to Explorer offers: "text/uri-list" that downloads the items into a private
     /// temporary folder only when the drop target asks for it, then lists the local copies.
     [[nodiscard]] QMimeData* createDragData();
+    /// Windows (Phase 10): a drag of plain files offers Explorer virtual files (descriptors plus streams) so the drop
+    /// completes at once and Explorer copies in the background; each file is downloaded into the private temporary
+    /// folder when Explorer first asks for its contents. Returns an IDataObject* (reference held by the caller), or
+    /// nullptr when the selection holds anything but regular files with safe names (folders use createDragData()).
+    [[nodiscard]] IDataObject* createVirtualFileData();
     /// Interrupted transfers waiting for the next connection (resume, Phase 9).
     [[nodiscard]] int pendingResumes() const noexcept { return static_cast<int>(m_pendingResume.size()); }
     [[nodiscard]] bool isReady() const;
@@ -162,6 +172,15 @@ private:
     ReconnectBar* m_reconnectBar = nullptr;
     std::vector<st::sftp::TransferRequest> m_pendingResume;
     QStringList m_dragFolders;  // private temporary folders of drags to Explorer; removed with the browser
+    // Virtual-file drags: downloads that feed an Explorer stream, by transfer id.
+    struct DragDownload {
+        std::shared_ptr<st::platform::win::VirtualFileData> data;
+        QString localPath;
+    };
+    std::map<st::sftp::TransferId, DragDownload> m_dragDownloads;
+    void startDragDownload(const st::sftp::SftpFileInfo& info, const st::sftp::SftpPath& remote, const QString& folder,
+                           std::shared_ptr<st::platform::win::VirtualFileData> state);
+    QString makeDragFolder();
     QList<QUrl> downloadForDrag(const std::vector<std::pair<st::sftp::SftpFileInfo, st::sftp::SftpPath>>& items);  // interrupted transfers, resubmitted on the next Ready
     QLabel* m_overlay = nullptr;
     QTableView* m_view = nullptr;

@@ -80,7 +80,9 @@ public:
 
     // --- OSC 8 hyperlinks: the target of a cell's link id (empty when none). The UI decides what may be opened.
     [[nodiscard]] std::string_view linkTarget(std::uint16_t id) const noexcept;
-    [[nodiscard]] std::size_t linkCount() const noexcept { return m_links.size(); }
+    [[nodiscard]] std::size_t linkCount() const noexcept { return m_links.size() - m_freeLinkIds.size(); }
+    /// Diagnostics: how often a full link table was scanned for ids nothing refers to any more.
+    [[nodiscard]] std::uint64_t linkScans() const noexcept { return m_linkScans; }
 
     // --- Content access (also via LineSource) ---
     [[nodiscard]] const Screen& screen() const noexcept { return *m_screen; }
@@ -206,8 +208,13 @@ private:
     CursorState m_cursor;
     Style m_pen;
     std::uint16_t m_link = 0;                 // current OSC 8 hyperlink id for newly written cells
-    std::vector<std::string> m_links;         // id - 1 -> target
+    std::vector<std::string> m_links;         // id - 1 -> target ("" = free)
     std::unordered_map<std::string, std::uint16_t> m_linkIds;
+    std::vector<std::uint16_t> m_freeLinkIds;  // reclaimed ids, reused before the table grows
+    std::uint64_t m_linkScanMark = 0;          // history lines pushed when the last scan ran
+    std::uint64_t m_linkScans = 0;
+    bool m_linkScanDone = false;               // the last scan freed nothing
+    void reclaimLinkIds();
     ModeSet m_modes;
     std::vector<std::uint8_t> m_tabStops;
     SavedCursor m_savedPrimary;

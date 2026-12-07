@@ -12,6 +12,7 @@ if(MODE STREQUAL "reset")
 endif()
 
 file(GLOB results "${LOG_DIR}/qtest/*.txt")
+list(FILTER results EXCLUDE REGEX "\.console\.txt$")
 list(SORT results)
 set(lines "")
 set(suites 0)
