@@ -10,12 +10,15 @@ never exposed.
 | `terminal_profiles` | font family/size, scrollback, copy-on-select, colour scheme (only what the engine/view supports); seeded "Default" |
 | `credentials` | `ref` (opaque UUID), `kind` (password / passphrase), created_at - **no secret** |
 | `sessions` | common fields; `folder_id` SET NULL, `profile_id` RESTRICT, `credential_ref` FK; unique name per folder |
-| `ssh_settings` | 1:1 with `sessions` (CASCADE): host, port, user, auth, key path, host-key policy, TERM, timeout, keepalive; v3 adds `sftp_start_path`, v4 adds `forwarding_autostart`, v7 adds `reconnect_mode` (off/ask/automatic, default off) and `reconnect_max_attempts` (1-100, default 8), v8 adds `forward_agent` (0/1, default 0) |
+| `ssh_settings` | 1:1 with `sessions` (CASCADE): host, port, user, auth, key path, host-key policy, TERM, timeout, keepalive; v3 adds `sftp_start_path`, v4 adds `forwarding_autostart`, v7 adds `reconnect_mode` (off/ask/automatic, default off) and `reconnect_max_attempts` (1-100, default 8), v8 adds `forward_agent` (0/1, default 0), v9 adds `startup_command` |
 | `local_settings` | 1:1 with `sessions` (CASCADE): shell kind, executable, working directory mode/path |
 | `session_environment` | environment overrides of a local session (CASCADE) |
 | `application_settings` | key/value global settings (default profile, default local shell, startup behaviour) |
 | `forwarding_rules` (v4) | Saved local, remote and dynamic rule configuration; runtime state and secrets are excluded |
 | `jump_hops` (v4) | Ordered per-session ProxyJump chain; hop credentials remain references into the credential store |
+| `logon_actions` (v9) | Ordered expect/send steps per SSH session; `send_kind` 'secret' rows hold no text (CHECK) |
+| `highlight_rules` (v9) | Ordered keyword-highlighting rules per terminal profile; `terminal_profiles.links_enabled` (v9) |
+| `session_environment` | Also holds SSH sessions' environment since v9 (same table, rows of the session) |
 
 Indexes: `folders(parent_id)`, `sessions(folder_id)`, `sessions(modified_at)`, `sessions(last_used_at)`,
 `sessions(credential_ref)`, `sessions(profile_id)`, plus unique name indexes for folders, sessions and profiles. `loadAll` is four batched queries, never one per node.

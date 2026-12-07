@@ -130,7 +130,7 @@ and the static mbedTLS needs `bcrypt.lib` at link time.
 | Rendering | `QPainter` per-row runs with dirty-row invalidation behind `TerminalRenderer` | QOpenGLWidget / RHI / Direct2D now | Measured costs do not justify a GPU path; the interface keeps it possible. |
 | Threading | Engine single-threaded; `TerminalSession` parses on the GUI thread in 8 ms slices | Parser thread per terminal | Deterministic and simple; slicing keeps the UI live; no locks. |
 | Mouse/keys | Pure encode functions in the engine; Qt translation in `KeyMapper` | Encoding inside the widget | Testable, mode-dependent output in one place. |
-| OSC | Titles only; OSC 52/8 ignored | Implement clipboard/hyperlinks | Security: no application-controlled clipboard writes or links by default. |
+| OSC | Titles only; OSC 52/8 ignored (Phase 9: OSC 8 recorded, opened only on Ctrl+click after confirmation) | Implement clipboard/hyperlinks | Security: no application-controlled clipboard writes or links by default. |
 
 No Phase 0 component was rewritten. Phase 0 changes were limited to extending `MainWindow` (a placeholder
 label became the terminal view), `main.cpp` (new options), the CMake target list, and `Settings` use.
@@ -172,4 +172,7 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | Agent request filter (part 3) | Only "list identities" and "sign" reach the agent, for authentication and forwarding alike | A forwarded agent must never let a server add, remove or lock keys |
 | Forwarded agent channels (part 3) | Popped from libssh's message queue (`ssh_message_get`) instead of the client callback | Our libssh is built without server support, where the client callback is never dispatched; rebuilding libssh with server code only for this was not needed |
 | `loopbackPair()` hardening (part 3) | Accept only the connection whose remote end is our own client socket | A local process could otherwise race into the pair that carries jump-host traffic and agent requests |
+| Logon actions (part 4) | Expect/send steps per saved session; a "saved secret" step references the credential store (DB CHECK: no text) and sends only to the pane's own transport | An expect script must never store or broadcast a password |
+| Highlighting (part 4) | Render-time decoration of painted rows (`RowDecorator`), PCRE2 rules validated against a 1 ms/row adversarial budget plus an 8 ms per-repaint runtime guard | No per-cell state in the engine, no history scans; slow user regexes cannot freeze the UI |
+| Links (part 4) | http/https only, Ctrl+hover / Ctrl+click, confirmation with the full target; OSC 8 id in the cell's spare 16 bits | Keeps `Cell` at 16 bytes; misleading link text is exposed by the confirmation |
 | libssh window (part 1) | Not patched | `WINDOW_DEFAULT` (2 MB) is compile-time in libssh 0.11; patching the vendored build for a smaller or dynamic window is not justified now that 2 MB drains in about 1 s even in Debug |

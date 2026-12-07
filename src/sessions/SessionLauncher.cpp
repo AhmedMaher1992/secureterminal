@@ -64,6 +64,8 @@ st::ssh::SshSessionConfig SessionLauncher::toSshConfig(const SshSettings& s) {
     c.timeouts.connect = std::chrono::seconds(s.connectTimeoutSeconds);
     c.jumpChain = s.jumpChain;
     c.forwardAgent = s.forwardAgent;
+    c.environment = s.environment;
+    c.startupCommand = s.startupCommand;
     // Diagnostics/tests: SECURETERMINAL_AGENT_PIPE names another local agent pipe (validated; ignored when invalid).
     {
         char* pipe = nullptr;

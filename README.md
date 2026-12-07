@@ -25,7 +25,8 @@ and the per-area testing pages; nothing in this README is a performance claim.
 **Terminal engine** (`src/terminal/core`, standard library only): VT500-style parser with streaming UTF-8,
 256-colour and TrueColor, wide and combining characters, alternate screen, scroll regions, bracketed paste,
 mouse reporting, packed scrollback of 1,000,000+ lines, character/word/line/rectangular selection.
-Not implemented: grapheme-cluster segmentation, bidi, Arabic shaping, OSC 52 clipboard writes, OSC 8 links.
+OSC 8 hyperlinks are recorded (Phase 9). Not implemented: grapheme-cluster segmentation, bidi, Arabic shaping, OSC 52
+clipboard writes.
 
 **Local shells**: cmd, Windows PowerShell and pwsh (when installed) through the Windows pseudoconsole.
 File → New Local Terminal, or Ctrl+Shift+T for the default shell.
@@ -47,6 +48,13 @@ remote editing, resume.
 
 **Forwarding**: local, remote and SOCKS5 dynamic forwarding per saved session, ordered ProxyJump chains.
 Listeners bind to loopback unless configured otherwise; imported rules start disabled.
+
+**Phase 9**: automatic reconnect per session (off / ask / automatic, backoff with jitter, visible countdown) for terminals,
+SFTP and forwarding; the Windows OpenSSH agent and Pageant through an in-process bridge, and opt-in agent forwarding;
+environment variables, startup command and logon actions (expect/send, saved-secret references, never broadcast);
+keyword highlighting per profile; http/https and OSC 8 links opened only on Ctrl+click after confirmation. Details:
+[ssh/reconnect.md](docs/ssh/reconnect.md), [ssh/agent.md](docs/ssh/agent.md), [sessions/logon.md](docs/sessions/logon.md),
+[productivity/highlighting-links.md](docs/productivity/highlighting-links.md).
 
 **Productivity (Phase 8)**: find in terminal (Ctrl+F), command palette (Ctrl+Shift+P), customisable keyboard
 shortcuts (Edit → Keyboard Shortcuts; terminal keys cannot be taken), terminal profiles (font, Dark/Light/Solarized/High

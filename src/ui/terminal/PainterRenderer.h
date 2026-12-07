@@ -48,6 +48,8 @@ private:
     TerminalPalette m_palette;
     QFont m_fonts[4];
     std::vector<st::term::Cell> m_scratch;
+    std::vector<st::term::Cell> m_decorated;  // a decorated copy of the row being painted
+    std::vector<CellOverride> m_overrides;
     QString m_run;
     int m_rowsPainted = 0;
 };

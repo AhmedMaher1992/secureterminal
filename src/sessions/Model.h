@@ -60,6 +60,9 @@ using CustomPalette = std::array<std::uint32_t, kCustomPaletteSize>;
 [[nodiscard]] const char* toDb(CursorShape v) noexcept;
 [[nodiscard]] const char* toDb(BellMode v) noexcept;
 [[nodiscard]] const char* toDb(LogFormat v) noexcept;
+enum class LogonSendKind;
+[[nodiscard]] const char* toDb(LogonSendKind v) noexcept;
+[[nodiscard]] std::optional<LogonSendKind> logonSendFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<Protocol> protocolFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<SshAuthMethod> authFromDb(const std::string& s) noexcept;
 [[nodiscard]] std::optional<KnownHostPolicy> policyFromDb(const std::string& s) noexcept;
@@ -81,6 +84,20 @@ struct Folder {
     Timestamp modifiedAt = 0;
 };
 
+/// Keyword highlighting rule (Phase 9): applied when rows are painted, to visible rows only. Pure data: a rule can
+/// change how text looks and nothing else.
+struct HighlightRule {
+    std::string pattern;           // literal text or a regular expression (validated, including a match-time budget)
+    bool regex = false;
+    bool caseSensitive = false;
+    std::uint32_t color = 0xFFD700;  // foreground 0xRRGGBB
+    bool bold = false;
+    bool underline = false;
+    bool enabled = true;
+    friend bool operator==(const HighlightRule&, const HighlightRule&) = default;
+};
+inline constexpr std::size_t kMaxHighlightRules = 64;
+
 /// Terminal appearance and behaviour. Only settings the terminal engine and view really support.
 struct TerminalProfile {
     Id id;
@@ -101,9 +118,26 @@ struct TerminalProfile {
     bool logTimestamps = false;                    // plain-text logs only: "[yyyy-MM-dd hh:mm:ss.zzz] " per line
     std::string logDirectory;                      // empty: <Documents>/SecureTerminalLogs
     std::string logFileTemplate = kDefaultLogFileTemplate;
+    // Phase 9 (migration 9)
+    std::vector<HighlightRule> highlights;
+    bool linksEnabled = true;  // http/https URLs and OSC 8 hyperlinks: Ctrl+hover underlines, Ctrl+click asks, then opens
     Timestamp createdAt = 0;
     Timestamp modifiedAt = 0;
 };
+
+/// One step of a logon script (Phase 9): wait for `expect` (literal or regex; empty = do not wait), then send text or
+/// the session's saved secret. A secret is only ever referenced, never stored here.
+enum class LogonSendKind { Text, SavedSecret };
+struct LogonAction {
+    std::string expect;
+    bool regex = false;
+    int timeoutMs = 10000;  // 100..600000
+    LogonSendKind sendKind = LogonSendKind::Text;
+    std::string sendText;   // Text only; must be empty for SavedSecret
+    bool appendEnter = true;
+    friend bool operator==(const LogonAction&, const LogonAction&) = default;
+};
+inline constexpr std::size_t kMaxLogonActions = 32;
 
 struct SshSettings {
     std::string host;
@@ -122,6 +156,11 @@ struct SshSettings {
     bool forwardingAutostart = false;               // start the enabled rules when the session's forwarding connection opens
     std::vector<st::forwarding::ForwardRule> forwards;  // ids are UUID text; sessionId is implied by the owner
     std::vector<st::ssh::JumpHop> jumpChain;            // ProxyJump hops in connection order (credentials by reference)
+    // Phase 9 (migration 9): environment ("env" requests, accepted only for names the server lists in AcceptEnv) and
+    // a command run instead of the login shell. Logon actions run once after login.
+    std::vector<std::pair<std::string, std::string>> environment;
+    std::string startupCommand;
+    std::vector<LogonAction> logonActions;
     // Phase 9 (migration 7): what the terminal, SFTP browser and forwarding connection do after an unexpected end.
     st::ssh::ReconnectMode reconnectMode = st::ssh::ReconnectMode::Off;
     int reconnectMaxAttempts = 8;  // ReconnectSettings::kMinAttempts..kMaxAttempts

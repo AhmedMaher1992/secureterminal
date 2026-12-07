@@ -25,6 +25,7 @@
 #include "terminal/core/Harness.h"
 #include "terminal/core/Terminal.h"
 #include "ui/TerminalDemos.h"
+#include "ui/terminal/Highlighter.h"
 #include "ui/terminal/PainterRenderer.h"
 
 using namespace st::term;
@@ -326,6 +327,73 @@ void scenarioE(bool quick) {
     }
 }
 
+// Phase 9: keyword highlighting cost. Full repaint of a 200x60 screen of log-like text with 0, 10 and 50 rules (a mix of
+// literal words and typical regular expressions). Target, set before measuring: 50 rules add at most 16 ms (one frame
+// at 60 Hz) to a full 200x60 repaint in Release.
+void scenarioH(bool quick) {
+    std::printf("\n[H] Keyword highlighting: full 200x60 repaint (target: +<= 16 ms with 50 rules, Release)\n");
+    const int cols = 200;
+    const int rows = 60;
+    Terminal t({cols, rows, 1000});
+    std::string text;
+    const char* lines[] = {"2026-12-07 10:15:%02d INFO  [worker-%d] request id=%05d from 10.1.%d.%d took %d ms",
+                           "2026-12-07 10:15:%02d WARN  [worker-%d] retry %d of 5 for job-%05d (connection reset by peer)",
+                           "2026-12-07 10:15:%02d ERROR [worker-%d] failed to open /var/lib/app/data-%05d.db: permission denied %d",
+                           "2026-12-07 10:15:%02d DEBUG [worker-%d] cache hit ratio 0.%02d user=alice session=%08x %d"};
+    for (int r = 0; r < rows; ++r) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf, lines[r % 4], r % 60, r % 8, r * 37, r % 250, (r * 7) % 250, r * 3);
+        text += buf;
+        if (r + 1 < rows) text += "\r\n";
+    }
+    t.feed(text);
+    st::ui::PainterRenderer renderer;
+    st::ui::TerminalFontConfig font;
+    font.family = st::ui::defaultMonospaceFamily();
+    renderer.setFont(font, 1.0);
+    const auto& m = renderer.metrics();
+    QImage image(static_cast<int>(cols * m.cellWidth) + 1, static_cast<int>(rows * m.cellHeight) + 1, QImage::Format_ARGB32_Premultiplied);
+    // Ten distinct rules; 50 rules repeat them with different options, which costs the same as 50 distinct ones.
+    const std::vector<std::pair<std::string, bool>> pool = {
+        {"error", false}, {"warn", false}, {"failed", false}, {"denied", false}, {"timeout", false},
+        {R"(\b\d{1,3}(\.\d{1,3}){3}\b)", true}, {R"(\d{4}-\d{2}-\d{2})", true}, {R"(id=\d+)", true},
+        {R"(\bjob-\d+\b)", true}, {R"(/var/[\w/.-]+)", true}};
+    const int frames = quick ? 20 : 200;
+    double baseline = 0;
+    for (int count : {0, 10, 50}) {
+        std::vector<st::sessions::HighlightRule> rules;
+        for (int i = 0; i < count; ++i) {
+            st::sessions::HighlightRule r;
+            r.pattern = pool[static_cast<std::size_t>(i) % pool.size()].first;
+            r.regex = pool[static_cast<std::size_t>(i) % pool.size()].second;
+            r.caseSensitive = (i / static_cast<int>(pool.size())) % 2 == 1;
+            r.color = 0xFF5555u + static_cast<std::uint32_t>(i);
+            r.bold = i % 2 == 0;
+            rules.push_back(r);
+        }
+        st::ui::Highlighter h;
+        h.setRules(rules);
+        Timer timer;
+        for (int f = 0; f < frames; ++f) {
+            QPainter p(&image);
+            st::ui::FrameParams fp;
+            fp.terminal = &t;
+            fp.topLine = t.screenTopLine();
+            fp.visibleRows = rows;
+            h.beginFrame();
+            fp.decorator = count > 0 ? &h : nullptr;
+            renderer.paint(p, QRectF(0, 0, image.width(), image.height()), fp);
+        }
+        const double ms = timer.wallSeconds() / frames * 1e3;
+        if (count == 0) baseline = ms;
+        std::printf("    %2d rules: %6.2f ms per full repaint (+%.2f ms), %d rule(s) still active\n", count, ms, ms - baseline,
+                    h.activeRules());
+        if (count == 50) {
+            std::printf("    target +<= 16 ms with 50 rules: %s\n", ms - baseline <= 16.0 ? "met" : "MISSED");
+        }
+    }
+}
+
 // Two reasonable designs for history storage, measured head to head.
 struct NaiveScrollback {
     std::deque<std::vector<Cell>> lines;
@@ -414,6 +482,7 @@ int main(int argc, char** argv) {
     if (enabled(only, 'E')) scenarioE(quick);
     if (enabled(only, 'F')) scenarioF(quick);
     if (enabled(only, 'G')) scenarioG();
+    if (enabled(only, 'H')) scenarioH(quick);
     std::printf("\npeak working set: %.0f MB, main-thread cpu time: %.1f s\n", peakWorkingSetMB(), cpuSeconds());
     return 0;
 }

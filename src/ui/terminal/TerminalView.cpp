@@ -1,6 +1,10 @@
 #include "ui/terminal/TerminalView.h"
 
 #include <QApplication>
+#include <QCursor>
+#include <QDesktopServices>
+#include <QRegularExpression>
+#include <QUrl>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -457,6 +461,10 @@ void TerminalView::paintEvent(QPaintEvent* event) {
         frame.cursorFocused = hasFocus();
         frame.showCursor = term.cursor().visible && (!hasFocus() || !term.cursor().blinking || m_cursorPhaseOn);
     }
+    m_highlighter.beginFrame();
+    if (m_session != nullptr && (m_highlighter.activeRules() > 0 || m_hoverLink)) {
+        frame.decorator = &m_highlighter;
+    }
     m_renderer->paint(painter, QRectF(event->rect()), frame);
     if (m_flashing) {
         // Visual bell: a short translucent wash over the whole terminal.
@@ -521,6 +529,9 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     if (m_session == nullptr) {
         QAbstractScrollArea::keyPressEvent(event);
         return;
+    }
+    if (event->key() == Qt::Key_Control) {
+        updateLinkHover(viewport()->mapFromGlobal(QCursor::pos()), event->modifiers() | Qt::ControlModifier);
     }
     const auto mods = event->modifiers();
     const bool ctrl = (mods & Qt::ControlModifier) != 0;
@@ -605,6 +616,148 @@ void TerminalView::focusOutEvent(QFocusEvent* event) {
     }
 }
 
+// --------------------------------------------------------------------- links and highlighting
+
+void TerminalView::setHighlightRules(const std::vector<st::sessions::HighlightRule>& rules) {
+    m_highlighter.setRules(rules);
+    viewport()->update();
+}
+
+void TerminalView::setLinksEnabled(bool enabled) {
+    m_linksEnabled = enabled;
+    if (!enabled && m_hoverLink) {
+        m_hoverLink.reset();
+        m_highlighter.setLinkUnderline(std::nullopt, 0, -1);
+        viewport()->unsetCursor();
+        viewport()->update();
+    }
+}
+
+void TerminalView::setLinkHandlers(std::function<bool(const QString&)> confirm, std::function<void(const QString&)> open) {
+    m_confirmLink = std::move(confirm);
+    m_openLink = std::move(open);
+}
+
+std::vector<std::pair<qsizetype, qsizetype>> TerminalView::findUrls(const QString& text) {
+    // Scheme, then characters that commonly appear in URLs; trailing punctuation that usually ends a sentence is trimmed
+    // and an unbalanced closing parenthesis is left out ("(see https://x/y)").
+    static const QRegularExpression re(QStringLiteral(R"((?i)\bhttps?://[^\s<>"'`\x{2018}-\x{201D}]+)"));
+    std::vector<std::pair<qsizetype, qsizetype>> out;
+    auto it = re.globalMatch(text);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        qsizetype start = m.capturedStart();
+        qsizetype end = m.capturedEnd();
+        while (end > start && QStringLiteral(".,;:!?").contains(text[end - 1])) --end;
+        const QString candidate = text.mid(start, end - start);
+        if (candidate.endsWith(QLatin1Char(')')) && candidate.count(QLatin1Char('(')) < candidate.count(QLatin1Char(')'))) --end;
+        if (end - start > 8) out.emplace_back(start, end);
+    }
+    return out;
+}
+
+std::optional<TerminalView::LinkHit> TerminalView::linkAt(const QPoint& pos) const {
+    if (m_session == nullptr || !m_linksEnabled || pos.y() < 0) {
+        return std::nullopt;
+    }
+    const st::term::Terminal& term = m_session->terminal();
+    const LinePoint p = pointAt(pos);
+    std::vector<st::term::Cell> scratch;
+    bool wrapped = false;
+    const auto cells = term.line(p.line, scratch, wrapped);
+    if (p.col >= static_cast<int>(cells.size())) {
+        return std::nullopt;
+    }
+    auto accept = [](const QString& target) {
+        const QUrl url(target, QUrl::StrictMode);
+        const QString scheme = url.scheme().toLower();
+        return url.isValid() && (scheme == QLatin1String("http") || scheme == QLatin1String("https")) && !url.host().isEmpty();
+    };
+    // OSC 8 first: the application said explicitly what the text links to.
+    const std::uint16_t id = cells[static_cast<std::size_t>(p.col)].link;
+    if (id != 0) {
+        const QString target = QString::fromLatin1(term.linkTarget(id));
+        if (!accept(target)) {
+            return std::nullopt;  // file:, ssh:, javascript: ... are never offered
+        }
+        int start = p.col;
+        int end = p.col;
+        while (start > 0 && cells[static_cast<std::size_t>(start - 1)].link == id) --start;
+        while (end + 1 < static_cast<int>(cells.size()) && cells[static_cast<std::size_t>(end + 1)].link == id) ++end;
+        return LinkHit{p.line, start, end, target, true};
+    }
+    QString text;
+    std::vector<int> columnOf;
+    Highlighter::rowText(cells, term.clusters(), text, columnOf);
+    for (const auto& [s, e] : findUrls(text)) {
+        const int from = columnOf[static_cast<std::size_t>(s)];
+        const int to = columnOf[static_cast<std::size_t>(e - 1)];
+        if (p.col >= from && p.col <= to) {
+            const QString target = text.mid(s, e - s);
+            if (!accept(target)) return std::nullopt;
+            return LinkHit{p.line, from, to, target, false};
+        }
+    }
+    return std::nullopt;
+}
+
+void TerminalView::updateLinkHover(const QPoint& pos, Qt::KeyboardModifiers modifiers) {
+    std::optional<LinkHit> hit;
+    if ((modifiers & Qt::ControlModifier) != 0) {
+        hit = linkAt(pos);
+    }
+    const bool changed = hit.has_value() != m_hoverLink.has_value() ||
+                         (hit && (hit->line != m_hoverLink->line || hit->startCol != m_hoverLink->startCol || hit->target != m_hoverLink->target));
+    if (!changed) {
+        return;
+    }
+    m_hoverLink = hit;
+    if (hit) {
+        m_highlighter.setLinkUnderline(hit->line, hit->startCol, hit->endCol);
+        viewport()->setCursor(Qt::PointingHandCursor);
+        viewport()->setToolTip(hit->target);
+    } else {
+        m_highlighter.setLinkUnderline(std::nullopt, 0, -1);
+        viewport()->unsetCursor();
+        viewport()->setToolTip(QString());
+    }
+    viewport()->update();
+}
+
+bool TerminalView::activateLinkAt(const QPoint& pos) {
+    const auto hit = linkAt(pos);
+    if (!hit) {
+        return false;
+    }
+    // Always ask, showing the whole target (an OSC 8 link's visible text can say anything).
+    const bool confirmed = m_confirmLink ? m_confirmLink(hit->target)
+                                         : QMessageBox::question(this, tr("Open link"),
+                                                                 tr("Open this address in your browser?\n\n%1").arg(hit->target),
+                                                                 QMessageBox::Open | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Open;
+    if (confirmed) {
+        if (m_openLink) {
+            m_openLink(hit->target);
+        } else {
+            QDesktopServices::openUrl(QUrl(hit->target, QUrl::StrictMode));
+        }
+    }
+    return true;
+}
+
+void TerminalView::keyReleaseEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Control && m_hoverLink) {
+        updateLinkHover(QPoint(-1, -1), Qt::NoModifier);
+    }
+    QAbstractScrollArea::keyReleaseEvent(event);
+}
+
+void TerminalView::leaveEvent(QEvent* event) {
+    if (m_hoverLink) {
+        updateLinkHover(QPoint(-1, -1), Qt::NoModifier);
+    }
+    QAbstractScrollArea::leaveEvent(event);
+}
+
 // --------------------------------------------------------------------- mouse
 
 LinePoint TerminalView::pointAt(const QPoint& pos, bool clampRows) const {
@@ -636,6 +789,11 @@ st::term::MouseEvent TerminalView::mouseEventAt(const QMouseEvent& e, MouseActio
 void TerminalView::mousePressEvent(QMouseEvent* event) {
     setFocus(Qt::MouseFocusReason);
     if (m_session == nullptr) {
+        return;
+    }
+    // Ctrl+click on a link takes precedence over selection and mouse reporting; elsewhere Ctrl+click is unchanged.
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier) != 0 &&
+        activateLinkAt(event->position().toPoint())) {
         return;
     }
     if (mouseReportingActive(event->modifiers())) {
@@ -689,6 +847,7 @@ void TerminalView::mouseMoveEvent(QMouseEvent* event) {
     if (m_session == nullptr) {
         return;
     }
+    updateLinkHover(event->position().toPoint(), event->modifiers());
     if (m_selecting && (event->buttons() & Qt::LeftButton) != 0) {
         const QPoint pos = event->position().toPoint();
         if (pos.y() < 0) {

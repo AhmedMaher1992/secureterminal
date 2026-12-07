@@ -214,6 +214,39 @@ void applyV8(storage::Database& db) {
     db.exec("ALTER TABLE ssh_settings ADD COLUMN forward_agent INTEGER NOT NULL DEFAULT 0 CHECK (forward_agent IN (0, 1))");
 }
 
+// Phase 9 part 4. Logon actions reference the session's saved secret instead of holding one: a 'secret' step has no
+// text (CHECK). Highlight rules belong to a profile; links can be switched off per profile.
+void applyV9(storage::Database& db) {
+    db.exec(R"sql(
+ALTER TABLE ssh_settings ADD COLUMN startup_command TEXT NOT NULL DEFAULT '' CHECK (length(startup_command) <= 4096);
+CREATE TABLE logon_actions (
+    session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL CHECK (position BETWEEN 0 AND 31),
+    expect       TEXT NOT NULL DEFAULT '' CHECK (length(expect) <= 512),
+    is_regex     INTEGER NOT NULL DEFAULT 0 CHECK (is_regex IN (0, 1)),
+    timeout_ms   INTEGER NOT NULL DEFAULT 10000 CHECK (timeout_ms BETWEEN 100 AND 600000),
+    send_kind    TEXT NOT NULL DEFAULT 'text' CHECK (send_kind IN ('text', 'secret')),
+    send_text    TEXT NOT NULL DEFAULT '' CHECK (length(send_text) <= 1024),
+    append_enter INTEGER NOT NULL DEFAULT 1 CHECK (append_enter IN (0, 1)),
+    CHECK (send_kind = 'text' OR send_text = ''),
+    PRIMARY KEY (session_id, position)
+) WITHOUT ROWID;
+CREATE TABLE highlight_rules (
+    profile_id     TEXT NOT NULL REFERENCES terminal_profiles(id) ON DELETE CASCADE,
+    position       INTEGER NOT NULL CHECK (position BETWEEN 0 AND 63),
+    pattern        TEXT NOT NULL CHECK (length(pattern) BETWEEN 1 AND 512),
+    is_regex       INTEGER NOT NULL DEFAULT 0 CHECK (is_regex IN (0, 1)),
+    case_sensitive INTEGER NOT NULL DEFAULT 0 CHECK (case_sensitive IN (0, 1)),
+    color          INTEGER NOT NULL CHECK (color BETWEEN 0 AND 16777215),
+    bold           INTEGER NOT NULL DEFAULT 0 CHECK (bold IN (0, 1)),
+    underline      INTEGER NOT NULL DEFAULT 0 CHECK (underline IN (0, 1)),
+    enabled        INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    PRIMARY KEY (profile_id, position)
+) WITHOUT ROWID;
+ALTER TABLE terminal_profiles ADD COLUMN links_enabled INTEGER NOT NULL DEFAULT 1 CHECK (links_enabled IN (0, 1));
+)sql");
+}
+
 void applyV6(storage::Database& db) {
     db.exec(R"sql(
 CREATE TEMP TABLE v6_profile_refs AS SELECT id, profile_id FROM sessions WHERE profile_id IS NOT NULL;
@@ -268,6 +301,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {6, "terminal profiles: cursor, bell, terminal type, colour schemes, logging defaults", applyV6},
         {7, "automatic reconnect policy per SSH session", applyV7},
         {8, "agent forwarding opt-in per SSH session", applyV8},
+        {9, "SSH startup command, logon actions, keyword highlighting and links per profile", applyV9},
     };
     return migrations;
 }

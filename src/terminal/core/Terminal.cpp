@@ -108,6 +108,9 @@ void Terminal::clearScrollback() {
 // ---------------------------------------------------------------- reset
 
 void Terminal::reset() {
+    m_link = 0;
+    m_links.clear();
+    m_linkIds.clear();
     m_modes.reset();
     m_modes.set(Mode::AutoWrap, true);
     m_modes.set(Mode::CursorVisible, true);
@@ -336,6 +339,7 @@ void Terminal::writeCell(int row, int col, char32_t cp, int width) {
     c.cp = cp;
     c.fg = m_pen.fg;
     c.bg = m_pen.bg;
+    c.link = m_link;
     if (width == 2) {
         breakWide(r, col + 1);
         c.attrs = static_cast<std::uint16_t>(penAttrs | attr::Wide);
@@ -344,6 +348,7 @@ void Terminal::writeCell(int row, int col, char32_t cp, int width) {
         d.fg = m_pen.fg;
         d.bg = m_pen.bg;
         d.attrs = static_cast<std::uint16_t>(penAttrs | attr::Continuation);
+        d.link = m_link;
     } else {
         c.attrs = penAttrs;
     }
@@ -447,6 +452,7 @@ void Terminal::printAscii(const char* text, std::size_t length) {
             c.fg = m_pen.fg;
             c.bg = m_pen.bg;
             c.attrs = penAttrs;
+            c.link = m_link;
         }
         row.dirty = true;
         i += n;
@@ -529,14 +535,61 @@ void Terminal::esc(std::string_view intermediates, char finalByte) {
     }
 }
 
+// OSC 8 ; params ; URI  starts a hyperlink for the following text, an empty URI ends it. The target is only recorded
+// here (bounded table, printable ASCII, 2048 bytes at most); whether and how it can be opened is decided by the UI.
+void Terminal::hyperlink(std::string_view rest) {
+    const std::size_t semi = rest.find(';');
+    if (semi == std::string_view::npos) {
+        return;
+    }
+    const std::string_view uri = rest.substr(semi + 1);
+    if (uri.empty()) {
+        m_link = 0;
+        return;
+    }
+    constexpr std::size_t kMaxUri = 2048;
+    constexpr std::size_t kMaxLinks = 4096;
+    const bool printable = std::all_of(uri.begin(), uri.end(), [](char ch) {
+        const auto c = static_cast<unsigned char>(ch);
+        return c > 0x20 && c < 0x7f;
+    });
+    if (uri.size() > kMaxUri || !printable) {
+        m_link = 0;
+        return;
+    }
+    const auto known = m_linkIds.find(std::string(uri));
+    if (known != m_linkIds.end()) {
+        m_link = known->second;
+        return;
+    }
+    if (m_links.size() >= kMaxLinks) {
+        m_link = 0;  // table full: further links show as plain text until a reset
+        return;
+    }
+    m_links.emplace_back(uri);
+    m_link = static_cast<std::uint16_t>(m_links.size());
+    m_linkIds.emplace(std::string(uri), m_link);
+}
+
+std::string_view Terminal::linkTarget(std::uint16_t id) const noexcept {
+    if (id == 0 || id > m_links.size()) {
+        return {};
+    }
+    return m_links[id - 1];
+}
+
 void Terminal::osc(std::string_view data) {
     const std::size_t semi = data.find(';');
     if (semi == std::string_view::npos) {
         return;
     }
     const std::string_view command = data.substr(0, semi);
+    if (command == "8") {
+        hyperlink(data.substr(semi + 1));
+        return;
+    }
     if (command != "0" && command != "2") {
-        return;  // other OSC commands (clipboard, hyperlinks, ...) are deliberately ignored
+        return;  // other OSC commands (clipboard, ...) are deliberately ignored
     }
     std::string_view text = data.substr(semi + 1);
     constexpr std::size_t kMaxTitle = 1024;

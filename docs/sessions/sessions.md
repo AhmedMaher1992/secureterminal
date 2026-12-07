@@ -62,3 +62,7 @@ Schema v7 adds the per-session reconnect mode (off / ask / automatic) and attemp
 migrate to "off". The setting applies to the session's terminal panes, SFTP browsers and forwarding connection; see
 [ssh/reconnect.md](../ssh/reconnect.md). Schema v8 adds the agent-forwarding opt-in (off for every existing and every
 imported session; see [ssh/agent.md](../ssh/agent.md)).
+
+Schema v9 adds the SSH startup command, logon actions and (per profile) highlighting rules and the links switch; SSH
+environment variables use the existing `session_environment` table. See [logon.md](logon.md) and
+[productivity/highlighting-links.md](../productivity/highlighting-links.md).

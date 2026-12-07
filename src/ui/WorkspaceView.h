@@ -8,6 +8,7 @@
 #include "workspace/WorkspaceModel.h"
 
 class QLabel;
+class QPushButton;
 class QTabWidget;
 class QSplitter;
 
@@ -17,6 +18,7 @@ class WorkspaceController;
 class TerminalView;
 class ReconnectBar;
 class ReconnectScheduler;
+class LogonRunner;
 
 /// Hosts one terminal view inside a split and draws the active-pane highlight.
 class PaneFrame : public QFrame {
@@ -34,6 +36,11 @@ public:
     /// "Agent forwarded" indicator above the terminal while the remote host can use the user's agent.
     void setAgentForwarding(bool active, quint64 requests);
     [[nodiscard]] QLabel* agentIndicator() const noexcept { return m_agentIndicator; }
+    /// Logon-action progress above the terminal (nullptr hides it once the script is done).
+    void setLogonRunner(LogonRunner* runner);
+    [[nodiscard]] QWidget* logonBar() const noexcept { return m_logonBar; }
+    [[nodiscard]] QLabel* logonText() const noexcept { return m_logonText; }
+    [[nodiscard]] QPushButton* logonCancel() const noexcept { return m_logonCancel; }
     void setActive(bool active, bool showBorder);
 
 protected:
@@ -45,6 +52,12 @@ private:
     QPointer<TerminalView> m_view;
     ReconnectBar* m_reconnectBar = nullptr;
     QLabel* m_agentIndicator = nullptr;
+    QWidget* m_logonBar = nullptr;
+    QLabel* m_logonText = nullptr;
+    QPushButton* m_logonCancel = nullptr;
+    QPointer<LogonRunner> m_logonRunner;
+    QMetaObject::Connection m_logonConnection;
+    void refreshLogon();
     bool m_active = false;
     bool m_border = false;
 };

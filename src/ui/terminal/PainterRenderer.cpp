@@ -93,7 +93,22 @@ void PainterRenderer::paintRow(QPainter& p, const FrameParams& frame, int visibl
     const std::int64_t lineId = frame.topLine + visibleRow;
 
     bool wrapped = false;
-    const std::span<const Cell> cells = term.line(lineId, m_scratch, wrapped);
+    std::span<const Cell> cells = term.line(lineId, m_scratch, wrapped);
+    if (frame.decorator != nullptr) {
+        m_overrides.assign(cells.size(), CellOverride{});
+        if (frame.decorator->decorate(lineId, cells, term.clusters(), m_overrides)) {
+            m_decorated.assign(cells.begin(), cells.end());
+            for (std::size_t i = 0; i < m_decorated.size(); ++i) {
+                const CellOverride& o = m_overrides[i];
+                if (!o.active) continue;
+                Cell& c = m_decorated[i];
+                if (o.setForeground) c.fg = o.fg;
+                if (o.bold) c.attrs |= st::term::attr::Bold;
+                if (o.underline) c.attrs |= st::term::attr::Underline;
+            }
+            cells = std::span<const Cell>(m_decorated.data(), m_decorated.size());
+        }
+    }
     const auto cellAt = [&](int c) -> const Cell& {
         return static_cast<std::size_t>(c) < cells.size() ? cells[static_cast<std::size_t>(c)] : kBlankCell;
     };

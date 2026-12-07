@@ -129,6 +129,16 @@ if(ST_HAVE_SSH)
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
     set_tests_properties(test_agent_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
+    # Phase 9: environment, startup command and logon actions against Docker.
+    st_add_test(test_session_behaviour_docker st_ui st_sessions st_ssh)
+    target_compile_definitions(test_session_behaviour_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_session_behaviour_docker PRIVATE psapi ws2_32)
+    set_property(TEST test_session_behaviour_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+    set_tests_properties(test_session_behaviour_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+
     # Phase 9: automatic reconnect against Docker (stop/start, pause, host-key change, auth failure, 10-pane storm,
     # SFTP and forwarding). Skips itself when Docker is not running.
     st_add_test(test_reconnect_docker st_forwarding st_sftp st_ssh st_ui st_sessions)
@@ -172,7 +182,7 @@ foreach(t IN ITEMS shortcuts palette_findbar profiles_ui)
 endforeach()
 set_property(TEST test_terminal_search APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
 
-foreach(t IN ITEMS session keymapper renderer view reconnect)
+foreach(t IN ITEMS session keymapper renderer view reconnect logon highlight)
     st_add_test(test_${t} st_ui)
     set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
     if(ST_HAVE_SSH)

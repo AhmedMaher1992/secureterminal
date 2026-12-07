@@ -1,6 +1,10 @@
 #include "sessions/Validation.h"
 
 #include <algorithm>
+
+#include "sessions/Pattern.h"
+
+#include <algorithm>
 #include <cctype>
 #include <set>
 
@@ -93,6 +97,18 @@ std::vector<Issue> validate(const TerminalProfile& p) {
     if (hasControl(p.logDirectory) || p.logDirectory.size() > 1024) {
         error(out, "logDirectory", "Invalid log directory");
     }
+    if (p.highlights.size() > kMaxHighlightRules) {
+        error(out, "profile.highlights", "A profile can have at most 64 highlighting rules");
+    }
+    for (std::size_t i = 0; i < p.highlights.size(); ++i) {
+        const auto& r = p.highlights[i];
+        if (r.color > 0xFFFFFF) {
+            error(out, "profile.highlights[" + std::to_string(i) + "]", "Invalid highlight colour");
+        }
+        if (const auto check = checkPattern(r.pattern, r.regex, r.caseSensitive); !check.ok) {
+            error(out, "profile.highlights[" + std::to_string(i) + "]", "Highlight rule " + std::to_string(i + 1) + ": " + check.error);
+        }
+    }
     if (p.logFileTemplate.empty() || p.logFileTemplate.size() > 255 || hasControl(p.logFileTemplate) ||
         p.logFileTemplate.find_first_of("/\\:*?\"<>|") != std::string::npos) {
         error(out, "logFileTemplate", "The log file name template must be a file name (no folders or \\ / : * ? \" < > |)");
@@ -149,6 +165,55 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
         }
         if (c.forwards.size() > 64) {
             error(out, "ssh.forwards", "A session can have at most 64 forwarding rules");
+        }
+        // Phase 9: environment, startup command, logon actions.
+        if (c.environment.size() > 64) {
+            error(out, "ssh.environment", "A session can set at most 64 environment variables");
+        }
+        for (std::size_t i = 0; i < c.environment.size(); ++i) {
+            const auto& [name, value] = c.environment[i];
+            const std::string field = "ssh.environment[" + std::to_string(i) + "]";
+            const bool nameOk = !name.empty() && name.size() <= 255 &&
+                                std::all_of(name.begin(), name.end(), [](char ch) {
+                                    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+                                }) &&
+                                !(name.front() >= '0' && name.front() <= '9');
+            if (!nameOk) {
+                error(out, field, "Invalid environment variable name: '" + name + "' (letters, digits and _ only)");
+            } else if (value.size() > 4096 || hasControl(value)) {
+                error(out, field, "Invalid value for environment variable '" + name + "'");
+            }
+        }
+        if (c.startupCommand.size() > 4096 || hasControl(c.startupCommand)) {
+            error(out, "ssh.startupCommand", "The startup command must be one line of at most 4096 characters");
+        }
+        if (c.logonActions.size() > kMaxLogonActions) {
+            error(out, "ssh.logonActions", "A session can have at most 32 logon actions");
+        }
+        for (std::size_t i = 0; i < c.logonActions.size(); ++i) {
+            const auto& a = c.logonActions[i];
+            const std::string field = "ssh.logonActions[" + std::to_string(i) + "]";
+            if (a.timeoutMs < 100 || a.timeoutMs > 600000) {
+                error(out, field, "A logon action timeout must be between 0.1 and 600 seconds");
+            }
+            if (!a.expect.empty()) {
+                if (a.expect.size() > 512 || a.expect.find('\0') != std::string::npos) {
+                    error(out, field, "The expected text is too long");
+                } else if (const auto check = checkPattern(a.expect, a.regex, true); !check.ok) {
+                    error(out, field, "Logon action " + std::to_string(i + 1) + ": " + check.error);
+                }
+            }
+            if (a.sendKind == LogonSendKind::SavedSecret) {
+                if (!a.sendText.empty()) {
+                    error(out, field, "A step that sends the saved secret cannot also hold text");
+                }
+                if (!s.credentialRef) {
+                    warning(out, field, "Logon action " + std::to_string(i + 1) +
+                                            " sends the saved secret, but this session has none saved; the step will stop the script");
+                }
+            } else if (a.sendText.size() > 1024 || a.sendText.find('\0') != std::string::npos) {
+                error(out, field, "The text to send must be at most 1024 characters");
+            }
         }
         for (std::size_t i = 0; i < c.forwards.size(); ++i) {
             if (const auto problem = st::forwarding::validate(c.forwards[i])) {

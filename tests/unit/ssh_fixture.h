@@ -16,6 +16,9 @@
 #include <optional>
 #include <thread>
 
+#include <winsock2.h>
+#include <windows.h>
+
 #include "ssh/SshTransport.h"
 #include "ssh/net/Net.h"
 #include "terminal/TerminalSession.h"

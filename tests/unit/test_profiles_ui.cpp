@@ -176,6 +176,42 @@ private slots:
         QVERIFY(!dialog.save());
         QCOMPARE(QString::fromStdString(manager->getProfile(kDefaultProfileId).value().logFileTemplate), QString("%H.log"));
     }
+
+    // Phase 9: highlighting rules and the links switch are edited, validated and stored per profile.
+    void highlightRulesAndLinksRoundTrip() {
+        QTemporaryDir dir;
+        auto opened = SessionManager::open(std::filesystem::path(dir.filePath("h.db").toStdWString()),
+                                           std::make_shared<st::security::InMemoryCredentialStore>());
+        QVERIFY(opened.ok());
+        auto manager = std::move(opened).value();
+        st::ui::ProfilesDialog dialog(*manager);
+        dialog.selectProfile(kDefaultProfileId);
+        QVERIFY(dialog.linksCheck()->isChecked());  // links are on by default
+        st::sessions::HighlightRule r;
+        r.pattern = R"(\berror\b)";
+        r.regex = true;
+        r.color = 0x12AB34;
+        r.bold = true;
+        dialog.addHighlightRow(r);
+        dialog.linksCheck()->setChecked(false);
+        QVERIFY(dialog.save());
+        const TerminalProfile after = manager->getProfile(kDefaultProfileId).value();
+        QVERIFY(!after.linksEnabled);
+        QCOMPARE(after.highlights.size(), std::size_t(1));
+        QCOMPARE(after.highlights[0], r);
+
+        st::sessions::HighlightRule slow;
+        slow.pattern = "(a+)+$";
+        slow.regex = true;
+        dialog.addHighlightRow(slow);
+        QTimer::singleShot(0, [] {
+            for (QWidget* w : QApplication::topLevelWidgets()) {
+                if (auto* box = qobject_cast<QMessageBox*>(w)) box->accept();
+            }
+        });
+        QVERIFY(!dialog.save());  // rejected: too slow
+        QCOMPARE(manager->getProfile(kDefaultProfileId).value().highlights.size(), std::size_t(1));
+    }
 };
 
 QTEST_MAIN(TestProfilesUi)

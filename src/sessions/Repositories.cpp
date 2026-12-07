@@ -50,6 +50,7 @@ TerminalProfile readProfile(Statement& s) {
     p.logTimestamps = s.columnBool(16);
     p.logDirectory = s.columnText(17);
     p.logFileTemplate = s.columnText(18);
+    p.linksEnabled = s.columnBool(19);
     return p;
 }
 
@@ -57,7 +58,10 @@ constexpr const char* kFolderColumns = "id, name, parent_id, sort_order, created
 constexpr const char* kProfileColumns =
     "id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, modified_at, "
     "custom_palette, cursor_shape, cursor_blink, bell_mode, terminal_type, log_auto_start, log_format, log_timestamps, "
-    "log_directory, log_file_template";
+    "log_directory, log_file_template, links_enabled";
+
+void loadHighlights(storage::Database& db, TerminalProfile& p);
+void saveHighlights(storage::Database& db, const TerminalProfile& p);
 
 }  // namespace
 
@@ -144,13 +148,22 @@ std::vector<TerminalProfile> ProfileRepository::loadAll() {
     while (s.step()) {
         out.push_back(readProfile(s));
     }
+    for (auto& p : out) {
+        loadHighlights(m_db, p);
+    }
     return out;
 }
 
 std::optional<TerminalProfile> ProfileRepository::get(const Id& id) {
     Statement s = m_db.prepare(std::string("SELECT ") + kProfileColumns + " FROM terminal_profiles WHERE id = ?1");
     s.bind(1, id);
-    return s.step() ? std::optional<TerminalProfile>(readProfile(s)) : std::nullopt;
+    if (!s.step()) {
+        return std::nullopt;
+    }
+    TerminalProfile p = readProfile(s);
+    s.reset();
+    loadHighlights(m_db, p);
+    return p;
 }
 
 namespace {
@@ -158,6 +171,39 @@ namespace {
 void bindProfileOptions(Statement& s, const TerminalProfile& p) {
     s.bind(10, p.customPalette).bind(11, toDb(p.cursorShape)).bind(12, p.cursorBlink).bind(13, toDb(p.bell)).bind(14, p.terminalType);
     s.bind(15, p.logAutoStart).bind(16, toDb(p.logFormat)).bind(17, p.logTimestamps).bind(18, p.logDirectory).bind(19, p.logFileTemplate);
+    s.bind(20, p.linksEnabled);
+}
+
+void saveHighlights(storage::Database& db, const TerminalProfile& p) {
+    Statement d = db.prepare("DELETE FROM highlight_rules WHERE profile_id = ?1");
+    d.bind(1, p.id);
+    d.run();
+    Statement s = db.prepare("INSERT INTO highlight_rules(profile_id, position, pattern, is_regex, case_sensitive, color, bold, underline, "
+                             "enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
+    int position = 0;
+    for (const auto& r : p.highlights) {
+        s.reset();
+        s.bind(1, p.id).bind(2, position++).bind(3, r.pattern).bind(4, r.regex).bind(5, r.caseSensitive);
+        s.bind(6, static_cast<std::int64_t>(r.color & 0xFFFFFF)).bind(7, r.bold).bind(8, r.underline).bind(9, r.enabled);
+        s.run();
+    }
+}
+
+void loadHighlights(storage::Database& db, TerminalProfile& p) {
+    Statement s = db.prepare("SELECT pattern, is_regex, case_sensitive, color, bold, underline, enabled FROM highlight_rules "
+                             "WHERE profile_id = ?1 ORDER BY position");
+    s.bind(1, p.id);
+    while (s.step()) {
+        HighlightRule r;
+        r.pattern = s.columnText(0);
+        r.regex = s.columnBool(1);
+        r.caseSensitive = s.columnBool(2);
+        r.color = static_cast<std::uint32_t>(s.columnInt64(3));
+        r.bold = s.columnBool(4);
+        r.underline = s.columnBool(5);
+        r.enabled = s.columnBool(6);
+        p.highlights.push_back(std::move(r));
+    }
 }
 }  // namespace
 
@@ -165,12 +211,13 @@ void ProfileRepository::insert(const TerminalProfile& p) {
     Statement s = m_db.prepare(
         "INSERT INTO terminal_profiles(id, name, font_family, font_point_size, scrollback_lines, copy_on_select, color_scheme, created_at, "
         "modified_at, custom_palette, cursor_shape, cursor_blink, bell_mode, terminal_type, log_auto_start, log_format, log_timestamps, "
-        "log_directory, log_file_template) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)");
+        "log_directory, log_file_template, links_enabled) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)");
     s.bind(1, p.id).bind(2, p.name).bind(3, p.fontFamily).bind(4, p.fontPointSize).bind(5, p.scrollbackLines).bind(6, p.copyOnSelect);
     s.bind(7, toDb(p.colorScheme)).bind(8, p.createdAt).bind(9, p.modifiedAt);
     bindProfileOptions(s, p);
     s.run();
+    saveHighlights(m_db, p);
 }
 
 void ProfileRepository::update(const TerminalProfile& p) {
@@ -178,7 +225,7 @@ void ProfileRepository::update(const TerminalProfile& p) {
         "UPDATE terminal_profiles SET name = ?2, font_family = ?3, font_point_size = ?4, scrollback_lines = ?5, copy_on_select = ?6, "
         "color_scheme = ?7, modified_at = ?9, custom_palette = ?10, cursor_shape = ?11, cursor_blink = ?12, bell_mode = ?13, "
         "terminal_type = ?14, log_auto_start = ?15, log_format = ?16, log_timestamps = ?17, log_directory = ?18, "
-        "log_file_template = ?19 WHERE id = ?1");
+        "log_file_template = ?19, links_enabled = ?20 WHERE id = ?1");
     s.bind(1, p.id).bind(2, p.name).bind(3, p.fontFamily).bind(4, p.fontPointSize).bind(5, p.scrollbackLines).bind(6, p.copyOnSelect);
     s.bind(7, toDb(p.colorScheme)).bind(9, p.modifiedAt);
     bindProfileOptions(s, p);
@@ -186,6 +233,7 @@ void ProfileRepository::update(const TerminalProfile& p) {
     if (m_db.changes() != 1) {
         throw StorageError(ErrorKind::Misuse, "the profile to update does not exist");
     }
+    saveHighlights(m_db, p);
 }
 
 bool ProfileRepository::remove(const Id& id) {

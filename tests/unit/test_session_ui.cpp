@@ -13,6 +13,7 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QtTest>
 #include <filesystem>
 
@@ -184,6 +185,30 @@ private slots:
         QVERIFY(saved.ssh.forwardAgent);
         QCOMPARE(saved.ssh.reconnectMode, st::ssh::ReconnectMode::Automatic);
         QCOMPARE(saved.ssh.reconnectMaxAttempts, 12);
+    }
+
+    // Phase 9: the Logon tab stores the startup command, environment and logon actions; a "saved secret" step keeps no
+    // text even if some was typed before switching the kind.
+    void logonTabRoundTrips() {
+        SessionEditorDialog dialog(*m_manager, sshDraft("Scripted"), true, {});
+        dialog.setWarningConfirmation([](const QString&) { return true; });
+        dialog.startupCommandEdit()->setText("tmux attach || tmux");
+        dialog.addSshEnvironmentRow("ST_ROLE", "ops");
+        dialog.addLogonActionRow("login:", false, 5.0, 0, "admin", true);
+        dialog.addLogonActionRow("[Pp]assword:", true, 7.5, 0, "typed-by-mistake", true);
+        qobject_cast<QComboBox*>(dialog.logonActionsTable()->cellWidget(1, 3))->setCurrentIndex(1);  // -> saved secret
+        dialog.accept();
+        QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+        const auto saved = m_manager->getSession(dialog.savedId()).value();
+        QCOMPARE(QString::fromStdString(saved.ssh.startupCommand), QString("tmux attach || tmux"));
+        QCOMPARE(saved.ssh.environment.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(saved.ssh.environment[0].second), QString("ops"));
+        QCOMPARE(saved.ssh.logonActions.size(), std::size_t(2));
+        QCOMPARE(saved.ssh.logonActions[0].timeoutMs, 5000);
+        QVERIFY(saved.ssh.logonActions[1].regex);
+        QVERIFY(saved.ssh.logonActions[1].sendKind == st::sessions::LogonSendKind::SavedSecret);
+        QVERIFY(saved.ssh.logonActions[1].sendText.empty());
+        QCOMPARE(saved.ssh.logonActions[1].timeoutMs, 7500);
     }
 
     void cancelWithChangesAsksAndKeepsOriginal() {

@@ -13,7 +13,9 @@
 #include "sessions/SessionManager.h"
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
+#include "ui/LogonRunner.h"
 #include "ui/ReconnectScheduler.h"
+#include "terminal/TerminalTransport.h"
 #include "workspace/WorkspaceState.h"
 
 namespace st::ui {
@@ -168,6 +170,9 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
 }
 
 void WorkspaceController::destroyTerminal(PaneId pane) {
+    if (m_logon.erase(pane) > 0) {
+        emit logonStateChanged(pane);
+    }
     if (m_reconnect.erase(pane) > 0) {
         emit reconnectStateChanged(pane);
     }
@@ -196,6 +201,11 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
     if (status == PaneStatus::Running) {
         if (const auto it = m_reconnect.find(pane); it != m_reconnect.end()) {
             it->second->connected();
+        }
+        startLogonActions(pane);  // once per login (a reconnect is a new login)
+    } else if (status == PaneStatus::Failed || status == PaneStatus::Disconnected) {
+        if (const auto it = m_logon.find(pane); it != m_logon.end() && it->second->state() == LogonRunner::State::Running) {
+            it->second->cancel();
         }
     }
     emit paneStatusChanged(pane, status);
@@ -535,6 +545,43 @@ void WorkspaceController::pumpQueue() {
         }
     }
     m_pumping = false;
+}
+
+LogonRunner* WorkspaceController::logonRunner(PaneId pane) const {
+    const auto it = m_logon.find(pane);
+    return it == m_logon.end() ? nullptr : it->second.get();
+}
+
+void WorkspaceController::startLogonActions(PaneId pane) {
+    const Pane* p = m_ws.pane(pane);
+    ActiveTerminal* t = terminal(pane);
+    if (p == nullptr || t == nullptr || p->kind != PaneKind::Saved || m_manager == nullptr || t->transport() == nullptr) {
+        return;
+    }
+    auto s = m_manager->getSession(p->savedSessionId);
+    if (!s.ok() || s.value().protocol != st::sessions::Protocol::Ssh || s.value().ssh.logonActions.empty()) {
+        return;
+    }
+    const std::string sessionId = p->savedSessionId;
+    auto* manager = m_manager;
+    auto runner = std::make_unique<LogonRunner>(s.value().ssh.logonActions, [manager, sessionId]() -> std::optional<st::security::SecureString> {
+        auto loaded = manager->loadSecret(sessionId);  // read when the step runs; never kept by the runner
+        if (!loaded.ok() || !loaded.value().secret) return std::nullopt;
+        return std::move(*loaded.value().secret);
+    });
+    LogonRunner* raw = runner.get();
+    // The script writes to this pane's own session only, never through the broadcast router.
+    connect(raw, &LogonRunner::sendRequested, t->session(), &st::terminal::TerminalSession::sendBytes);
+    connect(t->transport(), &st::terminal::TerminalTransport::dataReceived, raw, &LogonRunner::feed);
+    connect(raw, &LogonRunner::changed, this, [this, pane] { emit logonStateChanged(pane); });
+    connect(raw, &LogonRunner::finished, this, [this, pane](LogonRunner::State state, const QString& message) {
+        if (ActiveTerminal* term = terminal(pane); term != nullptr && state != LogonRunner::State::Done) {
+            term->note(QStringLiteral("[%1]").arg(message), 33);
+        }
+    });
+    m_logon[pane] = std::move(runner);
+    raw->start();
+    emit logonStateChanged(pane);
 }
 
 ReconnectScheduler* WorkspaceController::reconnectScheduler(PaneId pane) const {
@@ -1107,6 +1154,7 @@ void WorkspaceController::shutdown() {
     m_queue.clear();
     m_restoreQueue.clear();
     m_reconnect.clear();
+    m_logon.clear();
     for (auto& [id, t] : m_terminals) {
         t->requestShutdown();
     }

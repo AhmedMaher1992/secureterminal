@@ -182,7 +182,8 @@ Status after Phase 8b; items that Phase 9 addresses say so and are updated when 
   the first hop (`proxy` is a reserved field), X11 forwarding. Compression is a configuration flag passed to libssh but
   has no UI and is untested.
 * Automatic reconnect is per saved session and off by default ([reconnect.md](reconnect.md)); Quick Connect is manual only.
-* The environment (`env` requests) and startup command exist in the model but are not wired to the UI (Phase 9 part 4).
+* Environment variables, a startup command and logon actions are per saved session ([sessions/logon.md](../sessions/logon.md));
+  Quick Connect has none of them.
 * Hashed (`|1|`), wildcard and `@cert-authority` `known_hosts` lines are preserved but not matched (Phase 9 part 5 for
   hashed entries).
 * Validated against Linux OpenSSH 9.7 on Alpine 3.20 in Docker, the asyncssh test double, Rebex and Wing FTP public

@@ -3,7 +3,9 @@
 #include <QApplication>
 #include <QEvent>
 #include <QIcon>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QPushButton>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -14,6 +16,7 @@
 #include <unordered_set>
 
 #include "ui/ActiveTerminal.h"
+#include "ui/LogonRunner.h"
 #include "ui/ReconnectScheduler.h"
 #include "ui/WorkspaceController.h"
 #include "ui/terminal/TerminalView.h"
@@ -40,6 +43,38 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     m_agentIndicator->setPalette(p);
     m_agentIndicator->hide();
     layout->addWidget(m_agentIndicator);
+    m_logonBar = new QWidget(this);
+    m_logonBar->setObjectName(QStringLiteral("logonBar"));
+    auto* logonLayout = new QHBoxLayout(m_logonBar);
+    logonLayout->setContentsMargins(6, 2, 6, 2);
+    m_logonText = new QLabel(m_logonBar);
+    m_logonCancel = new QPushButton(tr("Cancel"), m_logonBar);
+    logonLayout->addWidget(m_logonText, 1);
+    logonLayout->addWidget(m_logonCancel);
+    connect(m_logonCancel, &QPushButton::clicked, this, [this] {
+        if (m_logonRunner) m_logonRunner->cancel();
+    });
+    m_logonBar->hide();
+    layout->addWidget(m_logonBar);
+}
+
+void PaneFrame::setLogonRunner(LogonRunner* runner) {
+    if (m_logonRunner != runner) {
+        disconnect(m_logonConnection);
+        m_logonRunner = runner;
+        if (runner != nullptr) m_logonConnection = connect(runner, &LogonRunner::changed, this, &PaneFrame::refreshLogon);
+    }
+    refreshLogon();
+}
+
+void PaneFrame::refreshLogon() {
+    if (!m_logonRunner || m_logonRunner->state() == LogonRunner::State::Idle || m_logonRunner->state() == LogonRunner::State::Done) {
+        m_logonBar->hide();
+        return;
+    }
+    m_logonText->setText(m_logonRunner->statusText());
+    m_logonCancel->setVisible(m_logonRunner->state() == LogonRunner::State::Running);
+    m_logonBar->show();
 }
 
 void PaneFrame::setAgentForwarding(bool active, quint64 requests) {
@@ -157,6 +192,11 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
     connect(&m_controller, &WorkspaceController::agentForwardingChanged, this, [this](PaneId pane, bool active, quint64 requests) {
         if (PaneFrame* f = frameFor(pane)) {
             f->setAgentForwarding(active, requests);
+        }
+    });
+    connect(&m_controller, &WorkspaceController::logonStateChanged, this, [this](PaneId pane) {
+        if (PaneFrame* f = frameFor(pane)) {
+            f->setLogonRunner(m_controller.logonRunner(pane));
         }
     });
     connect(&m_controller, &WorkspaceController::reconnectStateChanged, this, [this](PaneId pane) {
@@ -277,6 +317,7 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
             frame->setTerminalView(t->view());
         }
         frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
+        frame->setLogonRunner(m_controller.logonRunner(node.pane));
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
         }

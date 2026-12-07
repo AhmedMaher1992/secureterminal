@@ -96,8 +96,10 @@ only). `CSI ? Ps $ p` (DECRQM) reports any of them.
 * SGR: 0-9, 21-29, 30-37, 38 (5;n, 2;r;g;b, and colon forms), 39, 40-47, 48, 49, 90-97, 100-107,
   underline sub-parameters `4:n`.
 * Reports: DSR 5/6 (and `?6`), DA1, DA2, DECRQM.
-* OSC 0 and 2 set the title (control characters stripped, 1 KB cap). All other OSC commands, including 52
-  (clipboard) and 8 (hyperlinks), are deliberately ignored.
+* OSC 0 and 2 set the title (control characters stripped, 1 KB cap). OSC 8 (hyperlinks, Phase 9) is recorded: the cell's
+  16-bit `link` field holds an id into a table of at most 4096 printable-ASCII targets (2048 bytes each, cleared on RIS);
+  the engine never acts on a target, the UI decides ([productivity/highlighting-links.md](productivity/highlighting-links.md)).
+  All other OSC commands, including 52 (clipboard), are deliberately ignored.
 * DCS, SOS, PM, APC are parsed and discarded (capped). DEC special graphics (line drawing) is supported
   through G0/G1 and SO/SI.
 * Only 7-bit C1 forms (ESC + letter) are recognized: bytes 0x80-0x9F are UTF-8 data, not controls.
@@ -135,5 +137,5 @@ alternate-screen switches.
 
 * Blinking text is drawn steady (the cursor does blink).
 * Box-drawing and block characters come from the font; pixel-perfect procedural drawing is future work.
-* History is not reflowed on resize; no sixel/graphics, no hyperlinks, no OSC 52.
+* History is not reflowed on resize; no sixel/graphics, no OSC 52. History lines keep no OSC 8 targets.
 * `charWidth` is a compact table, not generated from the Unicode database.

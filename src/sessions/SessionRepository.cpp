@@ -16,7 +16,7 @@ constexpr const char* kSelect =
     "h.host, h.port, h.username, h.auth_method, h.private_key_path, h.host_key_policy, h.terminal_type, h.connect_timeout_s, "
     "h.keepalive_enabled, h.keepalive_interval_s, h.keepalive_count_max, "
     "l.shell_kind, l.executable, l.working_dir_mode, l.working_directory, h.sftp_start_path, h.forwarding_autostart, s.favorite, "
-    "h.reconnect_mode, h.reconnect_max_attempts, h.forward_agent "
+    "h.reconnect_mode, h.reconnect_max_attempts, h.forward_agent, h.startup_command "
     "FROM sessions s LEFT JOIN ssh_settings h ON h.session_id = s.id LEFT JOIN local_settings l ON l.session_id = s.id ";
 
 // Auth methods of a jump hop are stored as "password;publickey:<path>;agent;keyboard-interactive".
@@ -97,6 +97,7 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
                 x.ssh.reconnectMode = required(st::ssh::reconnectModeFromString(s.columnText(30)), "reconnect mode");
                 x.ssh.reconnectMaxAttempts = s.columnInt(31);
                 x.ssh.forwardAgent = s.columnBool(32);
+                x.ssh.startupCommand = s.columnText(33);
             } else {
                 x.local.shell = required(shellKindFromDb(s.columnText(23)), "shell kind");
                 x.local.executable = s.columnText(24);
@@ -116,8 +117,33 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
         while (e.step()) {
             const auto it = index.find(e.columnText(0));
             if (it != index.end()) {
-                out[it->second].local.environment.push_back({e.columnText(1), e.columnOptionalText(2)});
+                SavedSession& owner = out[it->second];
+                if (owner.protocol == Protocol::Ssh) {
+                    owner.ssh.environment.emplace_back(e.columnText(1), e.columnOptionalText(2).value_or(std::string()));
+                } else {
+                    owner.local.environment.push_back({e.columnText(1), e.columnOptionalText(2)});
+                }
             }
+        }
+    }
+    {
+        Statement a = m_db.prepare(std::string("SELECT session_id, expect, is_regex, timeout_ms, send_kind, send_text, append_enter "
+                                               "FROM logon_actions ") +
+                                   (only ? "WHERE session_id = ?1 " : "") + "ORDER BY session_id, position");
+        if (only) {
+            a.bind(1, *only);
+        }
+        while (a.step()) {
+            const auto it = index.find(a.columnText(0));
+            if (it == index.end()) continue;
+            LogonAction action;
+            action.expect = a.columnText(1);
+            action.regex = a.columnBool(2);
+            action.timeoutMs = a.columnInt(3);
+            action.sendKind = required(logonSendFromDb(a.columnText(4)), "logon action kind");
+            action.sendText = a.columnText(5);
+            action.appendEnter = a.columnBool(6);
+            out[it->second].ssh.logonActions.push_back(std::move(action));
         }
     }
     loadForwarding(out, index, only);
@@ -157,7 +183,7 @@ void SessionRepository::update(const SavedSession& s) {
     }
     // The protocol rows are replaced wholesale (small, and it handles a protocol change).
     for (const char* sql : {"DELETE FROM ssh_settings WHERE session_id = ?1", "DELETE FROM local_settings WHERE session_id = ?1",
-                            "DELETE FROM session_environment WHERE session_id = ?1",
+                            "DELETE FROM session_environment WHERE session_id = ?1", "DELETE FROM logon_actions WHERE session_id = ?1",
                             "DELETE FROM forwarding_rules WHERE session_id = ?1", "DELETE FROM jump_hops WHERE session_id = ?1"}) {
         Statement d = m_db.prepare(sql);
         d.bind(1, s.id);
@@ -171,14 +197,37 @@ void SessionRepository::insertProtocolRows(const SavedSession& s) {
         Statement st = m_db.prepare(
             "INSERT INTO ssh_settings(session_id, host, port, username, auth_method, private_key_path, host_key_policy, terminal_type, "
             "connect_timeout_s, keepalive_enabled, keepalive_interval_s, keepalive_count_max, sftp_start_path, forwarding_autostart, "
-            "reconnect_mode, reconnect_max_attempts, forward_agent) "
-            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)");
+            "reconnect_mode, reconnect_max_attempts, forward_agent, startup_command) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)");
         const SshSettings& c = s.ssh;
         st.bind(1, s.id).bind(2, c.host).bind(3, c.port).bind(4, c.username).bind(5, toDb(c.auth)).bind(6, c.privateKeyPath);
         st.bind(7, toDb(c.hostKeyPolicy)).bind(8, c.terminalType).bind(9, c.connectTimeoutSeconds).bind(10, c.keepaliveEnabled);
         st.bind(11, c.keepaliveIntervalSeconds).bind(12, c.keepaliveCountMax).bind(13, c.sftpStartPath).bind(14, c.forwardingAutostart);
         st.bind(15, std::string(st::ssh::toString(c.reconnectMode))).bind(16, c.reconnectMaxAttempts).bind(17, c.forwardAgent);
+        st.bind(18, c.startupCommand);
         st.run();
+        {
+            Statement env = m_db.prepare("INSERT INTO session_environment(session_id, position, name, value) VALUES (?1, ?2, ?3, ?4)");
+            int position = 0;
+            for (const auto& [name, value] : c.environment) {
+                env.reset();
+                env.bind(1, s.id).bind(2, position++).bind(3, name).bind(4, value);
+                env.run();
+            }
+        }
+        {
+            Statement a = m_db.prepare(
+                "INSERT INTO logon_actions(session_id, position, expect, is_regex, timeout_ms, send_kind, send_text, append_enter) "
+                "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+            int position = 0;
+            for (const auto& action : c.logonActions) {
+                a.reset();
+                a.bind(1, s.id).bind(2, position++).bind(3, action.expect).bind(4, action.regex).bind(5, action.timeoutMs);
+                a.bind(6, toDb(action.sendKind)).bind(7, action.sendKind == LogonSendKind::Text ? action.sendText : std::string());
+                a.bind(8, action.appendEnter);
+                a.run();
+            }
+        }
         insertForwarding(s);
     } else {
         {

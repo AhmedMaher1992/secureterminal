@@ -10,6 +10,8 @@
 #include <optional>
 
 #include "terminal/core/Selection.h"
+#include "sessions/Model.h"
+#include "ui/terminal/Highlighter.h"
 #include "ui/terminal/TerminalRenderer.h"
 #include "ui/terminal/TerminalSearchProvider.h"
 
@@ -47,6 +49,30 @@ public:
     [[nodiscard]] TerminalFontConfig fontConfig() const { return m_renderer->fontConfig(); }
     void setPalette(const TerminalPalette& palette);
     void setCopyOnSelect(bool enabled) noexcept { m_copyOnSelect = enabled; }
+
+    /// Keyword highlighting (profile rules; applied when visible rows are painted).
+    void setHighlightRules(const std::vector<st::sessions::HighlightRule>& rules);
+    [[nodiscard]] Highlighter& highlighter() noexcept { return m_highlighter; }
+    /// Links: http/https URLs in the text and OSC 8 hyperlinks. Ctrl+hover underlines, Ctrl+click asks for
+    /// confirmation (showing the full target) and only then opens. Off when the profile switches links off.
+    void setLinksEnabled(bool enabled);
+    [[nodiscard]] bool linksEnabled() const noexcept { return m_linksEnabled; }
+    struct LinkHit {
+        std::int64_t line = 0;
+        int startCol = 0;
+        int endCol = 0;
+        QString target;
+        bool fromOsc8 = false;
+    };
+    /// The link under a viewport position, if any (http/https only).
+    [[nodiscard]] std::optional<LinkHit> linkAt(const QPoint& pos) const;
+    [[nodiscard]] const std::optional<LinkHit>& hoveredLink() const noexcept { return m_hoverLink; }
+    /// Replaces the confirmation dialog and the opener (tests). The confirmation receives the full target.
+    void setLinkHandlers(std::function<bool(const QString&)> confirm, std::function<void(const QString&)> open);
+    /// Ctrl+click on `pos`: returns true when a link was there (opened or declined).
+    bool activateLinkAt(const QPoint& pos);
+    /// Finds http/https URLs in plain text (exposed for tests): [start, end) UTF-16 ranges.
+    [[nodiscard]] static std::vector<std::pair<qsizetype, qsizetype>> findUrls(const QString& text);
 
     /// What BEL (0x07) from the terminal does. Bells are rate-limited (one per 200 ms) so a program printing BEL in a
     /// loop cannot flood the desktop with sounds or flashes.
@@ -105,6 +131,8 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool focusNextPrevChild(bool next) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -127,6 +155,7 @@ private:
     [[nodiscard]] st::term::LinePoint pointAt(const QPoint& pos, bool clampRows = true) const;
     [[nodiscard]] st::term::MouseEvent mouseEventAt(const QMouseEvent& e, st::term::MouseAction action) const;
     [[nodiscard]] bool mouseReportingActive(Qt::KeyboardModifiers modifiers) const;
+    void updateLinkHover(const QPoint& pos, Qt::KeyboardModifiers modifiers);
     void syncGeometryToViewport();
     void syncScrollBar();
     void updateRow(int visibleRow);
@@ -163,6 +192,11 @@ private:
     TerminalSearchProvider::Direction m_searchDirection = TerminalSearchProvider::Direction::Forward;
     bool m_cursorPhaseOn = true;
     bool m_copyOnSelect = false;
+    Highlighter m_highlighter;
+    bool m_linksEnabled = true;
+    std::optional<LinkHit> m_hoverLink;
+    std::function<bool(const QString&)> m_confirmLink;
+    std::function<void(const QString&)> m_openLink;
     BellMode m_bellMode = BellMode::Visual;
     QElapsedTimer m_lastBell;
     int m_bellsRung = 0;

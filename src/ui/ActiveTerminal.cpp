@@ -59,6 +59,11 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
     m_view->setFontConfig(font);
     m_view->setPalette(paletteFor(profile));
     m_view->setCopyOnSelect(profile.copyOnSelect);
+    m_view->setHighlightRules(profile.highlights);
+    m_view->setLinksEnabled(profile.linksEnabled);
+    m_view->highlighter().setDisabledCallback([this](const QString& pattern) {
+        note(tr("[Highlighting rule \"%1\" was switched off for this terminal: too slow on this output]").arg(pattern), 33);
+    });
     st::term::CursorShape shape = st::term::CursorShape::Block;
     if (profile.cursorShape == st::sessions::CursorShape::Underline) shape = st::term::CursorShape::Underline;
     if (profile.cursorShape == st::sessions::CursorShape::Bar) shape = st::term::CursorShape::Bar;

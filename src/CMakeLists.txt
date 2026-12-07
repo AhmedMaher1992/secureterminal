@@ -204,6 +204,8 @@ st_apply_compiler_settings(st_storage)
 add_library(st_sessions STATIC
     sessions/Model.cpp
     sessions/Model.h
+    sessions/Pattern.cpp
+    sessions/Pattern.h
     sessions/Repositories.cpp
     sessions/Repositories.h
     sessions/Result.h
@@ -219,7 +221,7 @@ add_library(st_sessions STATIC
     sessions/Validation.cpp
     sessions/Validation.h)
 target_include_directories(st_sessions PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_forwarding_core st_sshimport st_shell st_platform_windows st_common)
+target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_forwarding_core st_sshimport st_shell st_platform_windows st_common Qt6::Core)
 st_apply_compiler_settings(st_sessions)
 
 add_library(st_app STATIC
@@ -263,10 +265,14 @@ add_library(st_ui STATIC
     ui/SessionEditorDialog.h
     ui/ProfilesDialog.cpp
     ui/ProfilesDialog.h
+    ui/LogonRunner.cpp
+    ui/LogonRunner.h
     ui/ReconnectScheduler.cpp
     ui/ReconnectScheduler.h
     ui/OpenSshImportDialog.cpp
     ui/OpenSshImportDialog.h
+    ui/terminal/Highlighter.cpp
+    ui/terminal/Highlighter.h
     ui/terminal/KeyMapper.cpp
     ui/terminal/KeyMapper.h
     ui/terminal/PainterRenderer.cpp

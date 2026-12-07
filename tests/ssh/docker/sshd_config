@@ -19,5 +19,7 @@ PermitTunnel no
 X11Forwarding no
 AllowAgentForwarding no
 
+# Phase 9: only ST_* variables are accepted from clients ("env" requests); everything else is refused.
+AcceptEnv ST_*
 Subsystem sftp internal-sftp
 LogLevel VERBOSE

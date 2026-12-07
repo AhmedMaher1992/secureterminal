@@ -63,6 +63,12 @@ public:
     QComboBox* folderCombo() const noexcept { return m_folder; }
     QComboBox* shellCombo() const noexcept { return m_shell; }
     QTableWidget* environmentTable() const noexcept { return m_env; }
+    QLineEdit* startupCommandEdit() const noexcept { return m_startupCommand; }
+    QTableWidget* sshEnvironmentTable() const noexcept { return m_sshEnv; }
+    QTableWidget* logonActionsTable() const noexcept { return m_logon; }
+    void addSshEnvironmentRow(const QString& name, const QString& value);
+    /// kind: 0 = text, 1 = the saved secret
+    void addLogonActionRow(const QString& expect, bool regex, double timeoutSeconds, int kind, const QString& text, bool enter);
     QDialogButtonBox* buttons() const noexcept { return m_buttons; }
 
     // The two confirmations are replaceable so tests (and future automation) never block on a modal box.
@@ -123,6 +129,10 @@ private:
     QComboBox* m_workDirMode = nullptr;
     QLineEdit* m_workDir = nullptr;
     QTableWidget* m_env = nullptr;
+    QWidget* m_logonTab = nullptr;
+    QLineEdit* m_startupCommand = nullptr;
+    QTableWidget* m_sshEnv = nullptr;
+    QTableWidget* m_logon = nullptr;
     // authentication
     QWidget* m_authTab = nullptr;
     QComboBox* m_auth = nullptr;

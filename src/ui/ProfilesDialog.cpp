@@ -17,6 +17,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTableWidget>
+#include <QHeaderView>
 #include <QVBoxLayout>
 
 #include "sessions/SessionManager.h"
@@ -153,6 +155,39 @@ ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDial
     logForm->addRow(QString(), templateHelp);
     tabs->addTab(logging, tr("Logging"));
 
+    // ---- Highlighting and links
+    auto* marks = new QWidget(this);
+    auto* marksLayout = new QVBoxLayout(marks);
+    m_links = new QCheckBox(tr("Links: Ctrl+hover underlines http/https addresses and OSC 8 links; Ctrl+click asks before opening"), marks);
+    m_links->setObjectName(QStringLiteral("linksEnabled"));
+    marksLayout->addWidget(m_links);
+    auto* hlNote = new QLabel(tr("Highlighting rules colour matching text on screen when it is drawn; they never run commands. "
+                                 "Later rules win where rules overlap. Slow regular expressions are rejected."),
+                              marks);
+    hlNote->setWordWrap(true);
+    marksLayout->addWidget(hlNote);
+    m_highlights = new QTableWidget(0, 7, marks);
+    m_highlights->setObjectName(QStringLiteral("highlightRules"));
+    m_highlights->setHorizontalHeaderLabels({tr("Pattern"), tr("Regex"), tr("Match case"), tr("Colour"), tr("Bold"), tr("Underline"), tr("On")});
+    m_highlights->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    marksLayout->addWidget(m_highlights, 1);
+    auto* hlButtons = new QHBoxLayout;
+    auto* addRule = new QPushButton(tr("Add rule"), marks);
+    auto* removeRule = new QPushButton(tr("Remove"), marks);
+    hlButtons->addWidget(addRule);
+    hlButtons->addWidget(removeRule);
+    hlButtons->addStretch();
+    marksLayout->addLayout(hlButtons);
+    connect(addRule, &QPushButton::clicked, this, [this] {
+        st::sessions::HighlightRule r;
+        r.pattern = "error";
+        addHighlightRow(r);
+    });
+    connect(removeRule, &QPushButton::clicked, this, [this] {
+        if (m_highlights->currentRow() >= 0) m_highlights->removeRow(m_highlights->currentRow());
+    });
+    tabs->addTab(marks, tr("Highlighting && links"));
+
     m_save = new QPushButton(tr("Save"), this);
     auto* add = new QPushButton(tr("New"), this);
     m_delete = new QPushButton(tr("Delete"), this);
@@ -220,6 +255,26 @@ void ProfilesDialog::reload(const Id& select) {
     if (m_list->currentItem() != nullptr) showProfile(u8(m_list->currentItem()->data(Qt::UserRole).toString()));
 }
 
+void ProfilesDialog::addHighlightRow(const st::sessions::HighlightRule& rule) {
+    const int row = m_highlights->rowCount();
+    m_highlights->insertRow(row);
+    m_highlights->setItem(row, 0, new QTableWidgetItem(q(rule.pattern)));
+    auto check = [](bool on) {
+        auto* it = new QTableWidgetItem;
+        it->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+        it->setCheckState(on ? Qt::Checked : Qt::Unchecked);
+        return it;
+    };
+    m_highlights->setItem(row, 1, check(rule.regex));
+    m_highlights->setItem(row, 2, check(rule.caseSensitive));
+    auto* colour = new QTableWidgetItem(QColor::fromRgb(rule.color & 0xFFFFFF).name());
+    colour->setForeground(QColor::fromRgb(rule.color & 0xFFFFFF));
+    m_highlights->setItem(row, 3, colour);
+    m_highlights->setItem(row, 4, check(rule.bold));
+    m_highlights->setItem(row, 5, check(rule.underline));
+    m_highlights->setItem(row, 6, check(rule.enabled));
+}
+
 void ProfilesDialog::showProfile(const Id& id) {
     auto p = m_manager.getProfile(id);
     if (!p.ok()) return;
@@ -240,6 +295,9 @@ void ProfilesDialog::showProfile(const Id& id) {
     m_bell->setCurrentIndex(m_bell->findData(static_cast<int>(v.bell)));
     m_terminalType->setCurrentIndex(m_terminalType->findData(q(v.terminalType)));
     m_logAuto->setChecked(v.logAutoStart);
+    m_links->setChecked(v.linksEnabled);
+    m_highlights->setRowCount(0);
+    for (const auto& r : v.highlights) addHighlightRow(r);
     m_logFormat->setCurrentIndex(m_logFormat->findData(static_cast<int>(v.logFormat)));
     m_logTimestamps->setChecked(v.logTimestamps);
     m_logTimestamps->setEnabled(v.logFormat == LogFormat::PlainText);
@@ -301,6 +359,20 @@ TerminalProfile ProfilesDialog::editedProfile() const {
     p.logTimestamps = m_logTimestamps->isChecked();
     p.logDirectory = u8(m_logDirectory->text().trimmed());
     p.logFileTemplate = u8(m_logTemplate->text().trimmed());
+    p.linksEnabled = m_links->isChecked();
+    p.highlights.clear();
+    for (int r = 0; r < m_highlights->rowCount(); ++r) {
+        st::sessions::HighlightRule rule;
+        rule.pattern = u8(m_highlights->item(r, 0)->text());
+        rule.regex = m_highlights->item(r, 1)->checkState() == Qt::Checked;
+        rule.caseSensitive = m_highlights->item(r, 2)->checkState() == Qt::Checked;
+        const QColor c(m_highlights->item(r, 3)->text().trimmed());
+        rule.color = c.isValid() ? (static_cast<std::uint32_t>(c.rgb()) & 0xFFFFFFu) : 0x1000000u;  // invalid: rejected on save
+        rule.bold = m_highlights->item(r, 4)->checkState() == Qt::Checked;
+        rule.underline = m_highlights->item(r, 5)->checkState() == Qt::Checked;
+        rule.enabled = m_highlights->item(r, 6)->checkState() == Qt::Checked;
+        p.highlights.push_back(std::move(rule));
+    }
     return p;
 }
 

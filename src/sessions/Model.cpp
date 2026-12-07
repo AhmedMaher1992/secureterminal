@@ -112,6 +112,7 @@ const char* toDb(BellMode v) noexcept {
 }
 
 const char* toDb(LogFormat v) noexcept { return v == LogFormat::PlainText ? "plain" : "raw"; }
+const char* toDb(LogonSendKind v) noexcept { return v == LogonSendKind::SavedSecret ? "secret" : "text"; }
 
 bool isSupportedTerminalType(const std::string& term) noexcept {
     for (const char* t : kTerminalTypes) {
@@ -243,6 +244,12 @@ std::optional<BellMode> bellFromDb(const std::string& s) noexcept {
     if (s == "none") return BellMode::None;
     if (s == "visual") return BellMode::Visual;
     if (s == "audible") return BellMode::Audible;
+    return std::nullopt;
+}
+
+std::optional<LogonSendKind> logonSendFromDb(const std::string& s) noexcept {
+    if (s == "text") return LogonSendKind::Text;
+    if (s == "secret") return LogonSendKind::SavedSecret;
     return std::nullopt;
 }
 

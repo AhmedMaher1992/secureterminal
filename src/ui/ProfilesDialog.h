@@ -6,6 +6,7 @@
 #include "sessions/Model.h"
 
 class QCheckBox;
+class QTableWidget;
 class QComboBox;
 class QDoubleSpinBox;
 class QFontComboBox;
@@ -33,6 +34,10 @@ public:
     [[nodiscard]] st::sessions::TerminalProfile editedProfile() const;
     void selectProfile(const st::sessions::Id& id) { reload(id); }
     bool save() { return saveCurrent(); }
+    [[nodiscard]] QTableWidget* highlightTable() const noexcept { return m_highlights; }
+    [[nodiscard]] QCheckBox* linksCheck() const noexcept { return m_links; }
+    /// Adds a highlighting row (tests and the Add button).
+    void addHighlightRow(const st::sessions::HighlightRule& rule);
 
 private:
     void reload(const st::sessions::Id& select = {});
@@ -68,6 +73,8 @@ private:
     QCheckBox* m_logAuto = nullptr;
     QComboBox* m_logFormat = nullptr;
     QCheckBox* m_logTimestamps = nullptr;
+    QTableWidget* m_highlights = nullptr;
+    QCheckBox* m_links = nullptr;
     QLineEdit* m_logDirectory = nullptr;
     QLineEdit* m_logTemplate = nullptr;
     QPushButton* m_save = nullptr;

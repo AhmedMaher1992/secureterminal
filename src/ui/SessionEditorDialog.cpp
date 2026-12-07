@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <tuple>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -287,6 +288,140 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
         updateVisibility();
         markDirty();
     });
+
+    // ---- Logon (SSH): startup command, environment, logon actions
+    m_logonTab = new QWidget(this);
+    auto* logon = new QVBoxLayout(m_logonTab);
+    auto* cmdForm = new QFormLayout;
+    m_startupCommand = new QLineEdit(m_logonTab);
+    m_startupCommand->setPlaceholderText(tr("empty = the login shell; otherwise this command runs instead (the session ends with it)"));
+    cmdForm->addRow(tr("Startup command"), m_startupCommand);
+    logon->addLayout(cmdForm);
+    logon->addWidget(new QLabel(tr("Environment variables (the server accepts only names listed in its AcceptEnv setting):"), m_logonTab));
+    m_sshEnv = new QTableWidget(0, 2, m_logonTab);
+    m_sshEnv->setObjectName(QStringLiteral("sshEnvironment"));
+    m_sshEnv->setHorizontalHeaderLabels({tr("Variable"), tr("Value")});
+    m_sshEnv->horizontalHeader()->setStretchLastSection(true);
+    logon->addWidget(m_sshEnv);
+    auto* envButtons = new QHBoxLayout;
+    auto* addEnv = new QPushButton(tr("Add variable"), m_logonTab);
+    auto* removeEnv = new QPushButton(tr("Remove"), m_logonTab);
+    envButtons->addWidget(addEnv);
+    envButtons->addWidget(removeEnv);
+    envButtons->addStretch();
+    logon->addLayout(envButtons);
+    connect(addEnv, &QPushButton::clicked, this, [this] {
+        addSshEnvironmentRow({}, {});
+        markDirty();
+    });
+    connect(removeEnv, &QPushButton::clicked, this, [this] {
+        if (m_sshEnv->currentRow() >= 0) {
+            m_sshEnv->removeRow(m_sshEnv->currentRow());
+            markDirty();
+        }
+    });
+    auto* actionsNote = new QLabel(tr("Logon actions run once after login, in order: wait for the expected text (or regular expression), "
+                                      "then send. They are never broadcast and stop at the first timeout. To send a password, choose "
+                                      "\"Saved secret\" (taken from the Windows credential store); never type secrets as text."),
+                                   m_logonTab);
+    actionsNote->setWordWrap(true);
+    logon->addWidget(actionsNote);
+    m_logon = new QTableWidget(0, 6, m_logonTab);
+    m_logon->setObjectName(QStringLiteral("logonActions"));
+    m_logon->setHorizontalHeaderLabels({tr("Expect"), tr("Regex"), tr("Timeout (s)"), tr("Send"), tr("Text"), tr("Enter")});
+    m_logon->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_logon->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    logon->addWidget(m_logon, 1);
+    auto* actionButtons = new QHBoxLayout;
+    auto* addAction = new QPushButton(tr("Add step"), m_logonTab);
+    auto* removeAction = new QPushButton(tr("Remove"), m_logonTab);
+    auto* upAction = new QPushButton(tr("Up"), m_logonTab);
+    auto* downAction = new QPushButton(tr("Down"), m_logonTab);
+    for (auto* b : {addAction, removeAction, upAction, downAction}) actionButtons->addWidget(b);
+    actionButtons->addStretch();
+    logon->addLayout(actionButtons);
+    connect(addAction, &QPushButton::clicked, this, [this] {
+        addLogonActionRow({}, false, 10.0, 0, {}, true);
+        markDirty();
+    });
+    connect(removeAction, &QPushButton::clicked, this, [this] {
+        if (m_logon->currentRow() >= 0) {
+            m_logon->removeRow(m_logon->currentRow());
+            markDirty();
+        }
+    });
+    auto move = [this](int delta) {
+        const int row = m_logon->currentRow();
+        const int to = row + delta;
+        if (row < 0 || to < 0 || to >= m_logon->rowCount()) return;
+        // Rebuild both rows from their values (cell widgets cannot be moved between rows).
+        auto read = [this](int r) {
+            auto* spin = qobject_cast<QDoubleSpinBox*>(m_logon->cellWidget(r, 2));
+            auto* kind = qobject_cast<QComboBox*>(m_logon->cellWidget(r, 3));
+            return std::tuple{m_logon->item(r, 0)->text(), m_logon->item(r, 1)->checkState() == Qt::Checked, spin->value(),
+                              kind->currentIndex(), m_logon->item(r, 4)->text(), m_logon->item(r, 5)->checkState() == Qt::Checked};
+        };
+        auto a = read(row), b = read(to);
+        auto write = [this](int r, const auto& v) {
+            m_logon->item(r, 0)->setText(std::get<0>(v));
+            m_logon->item(r, 1)->setCheckState(std::get<1>(v) ? Qt::Checked : Qt::Unchecked);
+            qobject_cast<QDoubleSpinBox*>(m_logon->cellWidget(r, 2))->setValue(std::get<2>(v));
+            qobject_cast<QComboBox*>(m_logon->cellWidget(r, 3))->setCurrentIndex(std::get<3>(v));
+            m_logon->item(r, 4)->setText(std::get<4>(v));
+            m_logon->item(r, 5)->setCheckState(std::get<5>(v) ? Qt::Checked : Qt::Unchecked);
+        };
+        write(row, b);
+        write(to, a);
+        m_logon->setCurrentCell(to, 0);
+        markDirty();
+    };
+    connect(upAction, &QPushButton::clicked, this, [move] { move(-1); });
+    connect(downAction, &QPushButton::clicked, this, [move] { move(1); });
+    connect(m_logon, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
+    connect(m_sshEnv, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
+    tabs->addTab(m_logonTab, tr("Logon"));
+}
+
+void SessionEditorDialog::addSshEnvironmentRow(const QString& name, const QString& value) {
+    const int row = m_sshEnv->rowCount();
+    m_sshEnv->insertRow(row);
+    m_sshEnv->setItem(row, 0, new QTableWidgetItem(name));
+    m_sshEnv->setItem(row, 1, new QTableWidgetItem(value));
+}
+
+void SessionEditorDialog::addLogonActionRow(const QString& expect, bool regex, double timeoutSeconds, int kind, const QString& text,
+                                            bool enter) {
+    const int row = m_logon->rowCount();
+    m_logon->insertRow(row);
+    m_logon->setItem(row, 0, new QTableWidgetItem(expect));
+    auto* re = new QTableWidgetItem;
+    re->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+    re->setCheckState(regex ? Qt::Checked : Qt::Unchecked);
+    m_logon->setItem(row, 1, re);
+    auto* spin = new QDoubleSpinBox(m_logon);
+    spin->setRange(0.1, 600.0);
+    spin->setDecimals(1);
+    spin->setValue(timeoutSeconds);
+    m_logon->setCellWidget(row, 2, spin);
+    auto* combo = new QComboBox(m_logon);
+    combo->addItem(tr("Text"));
+    combo->addItem(tr("Saved secret"));
+    combo->setCurrentIndex(kind);
+    m_logon->setCellWidget(row, 3, combo);
+    auto* textItem = new QTableWidgetItem(kind == 1 ? QString() : text);
+    m_logon->setItem(row, 4, textItem);
+    auto* en = new QTableWidgetItem;
+    en->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+    en->setCheckState(enter ? Qt::Checked : Qt::Unchecked);
+    m_logon->setItem(row, 5, en);
+    connect(spin, &QDoubleSpinBox::valueChanged, this, &SessionEditorDialog::markDirty);
+    connect(combo, &QComboBox::currentIndexChanged, this, [this, combo] {
+        // A secret step never keeps text: clear it so nothing typed there can be stored by mistake.
+        for (int r = 0; r < m_logon->rowCount(); ++r) {
+            if (m_logon->cellWidget(r, 3) == combo && combo->currentIndex() == 1) m_logon->item(r, 4)->setText(QString());
+        }
+        markDirty();
+    });
 }
 
 void SessionEditorDialog::addEnvironmentRow(const QString& name, const QString& value, bool unset) {
@@ -323,6 +458,14 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_reconnectMode->setCurrentIndex(std::max(0, m_reconnectMode->findData(static_cast<int>(s.ssh.reconnectMode))));
     m_reconnectAttempts->setValue(s.ssh.reconnectMaxAttempts);
     m_forwardAgent->setChecked(s.ssh.forwardAgent);
+    m_startupCommand->setText(q(s.ssh.startupCommand));
+    m_sshEnv->setRowCount(0);
+    for (const auto& [name, value] : s.ssh.environment) addSshEnvironmentRow(q(name), q(value));
+    m_logon->setRowCount(0);
+    for (const auto& a : s.ssh.logonActions) {
+        addLogonActionRow(q(a.expect), a.regex, a.timeoutMs / 1000.0, a.sendKind == LogonSendKind::SavedSecret ? 1 : 0, q(a.sendText),
+                          a.appendEnter);
+    }
     m_forwardAgentWarning->setVisible(s.ssh.forwardAgent);
     m_reconnectAttempts->setEnabled(s.ssh.reconnectMode == st::ssh::ReconnectMode::Automatic);
     m_originalJumpChain = s.ssh.jumpChain;
@@ -372,6 +515,7 @@ void SessionEditorDialog::updateVisibility() {
     const bool ssh = m_protocol->currentData().toInt() == static_cast<int>(Protocol::Ssh);
     m_connectionStack->setCurrentIndex(ssh ? 1 : 0);
     m_authTab->setEnabled(ssh);
+    m_logonTab->setEnabled(ssh);
     m_executable->setEnabled(m_shell->currentData().toInt() == static_cast<int>(LocalShellKind::Custom));
     m_workDir->setEnabled(m_workDirMode->currentData().toInt() == static_cast<int>(WorkingDirMode::Configured));
     const auto method = static_cast<SshAuthMethod>(m_auth->currentData().toInt());
@@ -411,6 +555,25 @@ SavedSession SessionEditorDialog::collect() const {
     s.ssh.reconnectMode = static_cast<st::ssh::ReconnectMode>(m_reconnectMode->currentData().toInt());
     s.ssh.reconnectMaxAttempts = m_reconnectAttempts->value();
     s.ssh.forwardAgent = m_forwardAgent->isChecked();
+    s.ssh.startupCommand = u8(m_startupCommand->text().trimmed());
+    s.ssh.environment.clear();
+    for (int r = 0; r < m_sshEnv->rowCount(); ++r) {
+        const QString name = m_sshEnv->item(r, 0) ? m_sshEnv->item(r, 0)->text().trimmed() : QString();
+        const QString value = m_sshEnv->item(r, 1) ? m_sshEnv->item(r, 1)->text() : QString();
+        if (!name.isEmpty()) s.ssh.environment.emplace_back(u8(name), u8(value));
+    }
+    s.ssh.logonActions.clear();
+    for (int r = 0; r < m_logon->rowCount(); ++r) {
+        st::sessions::LogonAction a;
+        a.expect = u8(m_logon->item(r, 0)->text());
+        a.regex = m_logon->item(r, 1)->checkState() == Qt::Checked;
+        a.timeoutMs = static_cast<int>(qobject_cast<QDoubleSpinBox*>(m_logon->cellWidget(r, 2))->value() * 1000.0 + 0.5);
+        a.sendKind = qobject_cast<QComboBox*>(m_logon->cellWidget(r, 3))->currentIndex() == 1 ? LogonSendKind::SavedSecret
+                                                                                               : LogonSendKind::Text;
+        a.sendText = a.sendKind == LogonSendKind::Text ? u8(m_logon->item(r, 4)->text()) : std::string();
+        a.appendEnter = m_logon->item(r, 5)->checkState() == Qt::Checked;
+        s.ssh.logonActions.push_back(std::move(a));
+    }
     {
         // Edit the chain as text but keep what the text cannot express (credential references, per-hop authentication)
         // for hops that are unchanged.
