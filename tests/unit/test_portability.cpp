@@ -86,7 +86,7 @@ private slots:
         QVERIFY(!json.contains("SUPER-SECRET-91x"));
         QVERIFY(!json.contains(QByteArray::fromStdString(credentialRef)));
         QVERIFY(!json.contains("credentialRef") && !json.contains("savedSessionId"));
-        QVERIFY(json.contains("\"version\": 2"));  // Phase 10 format (adds Telnet, serial, raw TCP)
+        QVERIFY(json.contains("\"version\": 3"));  // Phase 10 format (adds Telnet, serial, raw TCP, then macros and buttons)
 
         Db b;
         const auto parsed = parseExport(json);
@@ -183,11 +183,11 @@ private slots:
         }
         // Version 1 still reads.
         QByteArray v1 = json;
-        v1.replace("\"version\": 2", "\"version\": 1");
+        v1.replace("\"version\": 3", "\"version\": 1");
         QVERIFY(parseExport(v1).bundle.has_value());
-        QByteArray v3 = json;
-        v3.replace("\"version\": 2", "\"version\": 3");
-        QVERIFY(!parseExport(v3).bundle.has_value());
+        QByteArray v4 = json;
+        v4.replace("\"version\": 3", "\"version\": 4");
+        QVERIFY(!parseExport(v4).bundle.has_value());
         // A hostile file naming a device as the serial port is shown as invalid and never imported.
         QByteArray hostile = json;
         hostile.replace("\"COM4\"", "\"\\\\\\\\.\\\\PhysicalDrive0\"");  // JSON for \\.\PhysicalDrive0
@@ -238,7 +238,7 @@ private slots:
         QVERIFY(reject("{", "invalid JSON"));
         QVERIFY(reject("[]", "not a SecureTerminal export"));
         QVERIFY(reject(R"({"format":"other","version":1})", "not a SecureTerminal session export"));
-        QVERIFY(reject(R"({"format":"securet-sessions","version":3})", "newer version"));
+        QVERIFY(reject(R"({"format":"securet-sessions","version":4})", "newer version"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"folders":[{"key":"a","name":"A","parent":"b"},{"key":"b","name":"B","parent":"a"}]})", "cycle"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","protocol":"ssh","ssh":{"host":"h","port":70000}}]})", "out of range"));
         QVERIFY(reject(R"({"format":"securet-sessions","version":1,"sessions":[{"name":"x","protocol":"gopher"}]})", "unknown value"));

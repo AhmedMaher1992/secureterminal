@@ -1,7 +1,7 @@
 # Session export and import (Phase 9)
 
-File → Export Sessions writes a versioned JSON file (`"format": "securet-sessions", "version": 2`; version 2 adds Telnet, serial and raw TCP sessions, version 1 files from
-Phase 9 are still read) with folders,
+File → Export Sessions writes a versioned JSON file (`"format": "securet-sessions", "version": 3`; version 2 adds Telnet, serial and raw TCP sessions, version 3 macros and
+buttons (see macros.md) and a file-local key per session; version 1 and 2 files are still read) with folders,
 sessions (including environment, startup command, logon actions, forwarding rules and jump chains) and terminal profiles
 (including highlighting rules). File → Import Sessions reads one, shows a preview, and writes only after **Import**.
 
@@ -14,7 +14,7 @@ sessions (including environment, startup command, logon actions, forwarding rule
 
 ## What an import does
 
-1. **Parse strictly** (`parseExport`): at most 16 MB, the exact format name and version 1 or 2 (a newer version is refused with
+1. **Parse strictly** (`parseExport`): at most 16 MB, the exact format name and version 1, 2 or 3 (a newer version is refused with
    that reason), every field type-checked and length-limited, enums only from the known values, ports and counts in
    range, folder parents must exist and must not form a cycle, profile names unique. The first problem rejects the whole
    file with a message; nothing is half-read.

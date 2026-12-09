@@ -17,6 +17,7 @@
 
 #include "ui/ActiveTerminal.h"
 #include "ui/LogonRunner.h"
+#include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
 #include "ui/WorkspaceController.h"
 #include "ui/terminal/TerminalView.h"
@@ -69,7 +70,61 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     });
     m_logonBar->hide();
     layout->addWidget(m_logonBar);
+    m_macroBar = new QWidget(this);
+    m_macroBar->setObjectName(QStringLiteral("macroBar"));
+    auto* macroLayout = new QHBoxLayout(m_macroBar);
+    macroLayout->setContentsMargins(6, 2, 6, 2);
+    m_macroText = new QLabel(m_macroBar);
+    m_macroCancel = new QPushButton(tr("Cancel"), m_macroBar);
+    m_macroCancel->setObjectName(QStringLiteral("macroCancel"));
+    macroLayout->addWidget(m_macroText, 1);
+    macroLayout->addWidget(m_macroCancel);
+    connect(m_macroCancel, &QPushButton::clicked, this, [this] {
+        if (m_macroRunner) m_macroRunner->cancel();
+    });
+    m_macroBar->hide();
+    layout->addWidget(m_macroBar);
+    m_recordBar = new QWidget(this);
+    m_recordBar->setObjectName(QStringLiteral("recordBar"));
+    m_recordBar->setAutoFillBackground(true);
+    {
+        QPalette rec = m_recordBar->palette();
+        rec.setColor(QPalette::Window, QColor(0xFD, 0xE2, 0xE1));
+        rec.setColor(QPalette::WindowText, QColor(0x7A, 0x12, 0x0B));
+        m_recordBar->setPalette(rec);
+    }
+    auto* recordLayout = new QHBoxLayout(m_recordBar);
+    recordLayout->setContentsMargins(6, 2, 6, 2);
+    auto* recordText = new QLabel(tr("\u25CF Recording a macro: what you type here is captured (never at a password prompt)."), m_recordBar);
+    auto* recordStop = new QPushButton(tr("Stop and Review..."), m_recordBar);
+    recordStop->setObjectName(QStringLiteral("recordStop"));
+    recordLayout->addWidget(recordText, 1);
+    recordLayout->addWidget(recordStop);
+    connect(recordStop, &QPushButton::clicked, this, &PaneFrame::stopRecordingRequested);
+    m_recordBar->hide();
+    layout->addWidget(m_recordBar);
 }
+
+void PaneFrame::setMacroRunner(MacroRunner* runner) {
+    if (m_macroRunner != runner) {
+        disconnect(m_macroConnection);
+        m_macroRunner = runner;
+        if (runner != nullptr) m_macroConnection = connect(runner, &MacroRunner::changed, this, &PaneFrame::refreshMacro);
+    }
+    refreshMacro();
+}
+
+void PaneFrame::refreshMacro() {
+    if (!m_macroRunner || m_macroRunner->state() == MacroRunner::State::Idle || m_macroRunner->state() == MacroRunner::State::Done) {
+        m_macroBar->hide();
+        return;
+    }
+    m_macroText->setText(m_macroRunner->statusText());
+    m_macroCancel->setVisible(m_macroRunner->running());
+    m_macroBar->show();
+}
+
+void PaneFrame::setRecording(bool recording) { m_recordBar->setVisible(recording); }
 
 void PaneFrame::setLogonRunner(LogonRunner* runner) {
     if (m_logonRunner != runner) {
@@ -221,6 +276,16 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
             f->setLogonRunner(m_controller.logonRunner(pane));
         }
     });
+    connect(&m_controller, &WorkspaceController::macroStateChanged, this, [this](PaneId pane) {
+        if (PaneFrame* f = frameFor(pane)) {
+            f->setMacroRunner(m_controller.macroRunner(pane));
+        }
+    });
+    connect(&m_controller, &WorkspaceController::recordingChanged, this, [this](bool recording, PaneId pane) {
+        if (PaneFrame* f = frameFor(pane)) {
+            f->setRecording(recording);
+        }
+    });
     connect(&m_controller, &WorkspaceController::reconnectStateChanged, this, [this](PaneId pane) {
         if (PaneFrame* f = frameFor(pane)) {
             f->setReconnectScheduler(m_controller.reconnectScheduler(pane));
@@ -340,6 +405,9 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         }
         frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
         frame->setLogonRunner(m_controller.logonRunner(node.pane));
+        frame->setMacroRunner(m_controller.macroRunner(node.pane));
+        frame->setRecording(m_controller.recordingPane() == node.pane);
+        connect(frame, &PaneFrame::stopRecordingRequested, this, &WorkspaceView::stopRecordingRequested);
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
             frame->setCleartext(t->unencrypted(), t->securityNote());

@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <deque>
 #include <functional>
@@ -38,6 +39,17 @@ namespace st::ui {
 class ActiveTerminal;
 class ReconnectScheduler;
 class LogonRunner;
+class MacroRunner;
+class MacroRecorder;
+
+/// What a recording captured (MacroRecorder), for the review before it is saved.
+struct RecordedMacro {
+    std::vector<st::sessions::MacroStep> steps;
+    int skippedSecretInputs = 0;  // answers typed at password or code prompts: never recorded
+    int unknownKeys = 0;          // key sequences without a key name: left out
+    bool full = false;            // the step limit was reached
+    std::optional<std::string> sessionId;  // the recorded pane's saved session, if any
+};
 
 /// Where a launch puts its terminal.
 enum class Placement {
@@ -155,6 +167,26 @@ public:
     void routeKeyboardInput(st::workspace::PaneId source, const QByteArray& bytes);
     void routePasteInput(st::workspace::PaneId source, const QString& text);
 
+    // ---- macros and buttons (Phase 10). Each pane runs at most one macro; it only ever writes to its own pane.
+    /// Starts `macro` in each target pane. Refused for a pane that is not connected, where a file transfer is running
+    /// or a macro is already running; `refused` receives one line per refused pane. Returns how many started.
+    /// Several targets are the caller's explicit choice (the UI asks, with the broadcast warning).
+    int runMacro(const st::sessions::Macro& macro, const std::vector<st::workspace::PaneId>& targets, QStringList* refused = nullptr);
+    /// Sends a button's text to each target pane (refused while a file transfer runs there). Returns how many got it.
+    int sendButtonText(const QString& text, bool appendEnter, const std::vector<st::workspace::PaneId>& targets,
+                       QStringList* refused = nullptr);
+    [[nodiscard]] MacroRunner* macroRunner(st::workspace::PaneId pane) const;
+    void cancelMacro(st::workspace::PaneId pane, const QString& why = {});
+    /// Connected panes in display order with a title for each (for the target choice).
+    [[nodiscard]] std::vector<std::pair<st::workspace::PaneId, QString>> livePanes() const;
+    /// Records what the user types into `pane` (keyboard and paste) until stopRecording(). Input at a password or
+    /// verification-code prompt is never recorded. False when a recording runs already or the pane is not live.
+    bool startRecording(st::workspace::PaneId pane);
+    [[nodiscard]] bool isRecording() const noexcept { return m_recorder != nullptr; }
+    [[nodiscard]] std::optional<st::workspace::PaneId> recordingPane() const noexcept { return m_recordingPane; }
+    /// Ends the recording and returns what it captured (nullopt when none was running). Nothing is saved here.
+    std::optional<RecordedMacro> stopRecording();
+
     // ---- persistence and lifecycle
     using MissingHandler = std::function<MissingDecision(const MissingSession&)>;
     bool saveWorkspace();
@@ -198,6 +230,8 @@ signals:
     void reconnectStateChanged(st::workspace::PaneId pane);
     void agentForwardingChanged(st::workspace::PaneId pane, bool active, quint64 requests);
     void logonStateChanged(st::workspace::PaneId pane);  // a scheduler appeared, vanished or changed phase
+    void macroStateChanged(st::workspace::PaneId pane);  // a macro started, progressed or ended in the pane
+    void recordingChanged(bool recording, st::workspace::PaneId pane);
     /// A pane's file transfer started, progressed or ended (for the Terminal Transfers panel).
     void transferProgress(st::workspace::PaneId pane, const st::sftp::TransferProgress& progress);
     void transferActiveChanged(st::workspace::PaneId pane, bool active);
@@ -232,6 +266,8 @@ private:
     void onConnectionEnded(st::workspace::PaneId pane, const st::ssh::ConnectionEnd& end, const QString& reason);
     void reconnectInPlace(st::workspace::PaneId pane);
     void startLogonActions(st::workspace::PaneId pane);
+    /// The unencrypted-connection question before a saved secret is sent (logon actions and macro credential steps).
+    bool confirmCleartextSecret(const QString& session, const QString& connection);
     [[nodiscard]] std::optional<st::ssh::ReconnectSettings> reconnectSettingsFor(st::workspace::PaneId pane) const;
     void afterTabClosed(st::workspace::TabId tab, bool remember);
     void rememberClosedTab(st::workspace::TabId tab);
@@ -249,6 +285,9 @@ private:
     std::unordered_map<st::workspace::PaneId, std::unique_ptr<ReconnectScheduler>> m_reconnect;
     std::optional<std::uint64_t> m_reconnectSeed;
     std::unordered_map<st::workspace::PaneId, std::unique_ptr<LogonRunner>> m_logon;
+    std::unordered_map<st::workspace::PaneId, std::unique_ptr<MacroRunner>> m_macros;
+    std::unique_ptr<MacroRecorder> m_recorder;
+    std::optional<st::workspace::PaneId> m_recordingPane;
     st::ssh::ReconnectSettings m_reconnectTiming;
 
     st::sessions::SessionManager* m_manager = nullptr;

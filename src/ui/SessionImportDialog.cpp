@@ -20,6 +20,8 @@ QString kindText(ImportPlan::Kind k) {
         case ImportPlan::Kind::Folder: return QObject::tr("Folder");
         case ImportPlan::Kind::Profile: return QObject::tr("Profile");
         case ImportPlan::Kind::Session: return QObject::tr("Session");
+        case ImportPlan::Kind::Macro: return QObject::tr("Macro");
+        case ImportPlan::Kind::Button: return QObject::tr("Button");
     }
     return {};
 }

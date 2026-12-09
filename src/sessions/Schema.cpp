@@ -365,6 +365,50 @@ DROP TABLE v6_profile_refs;
 )sql");
 }
 
+// Version 11: macros and the button bar (Phase 10). Configuration only. A macro is an ordered list of steps from a
+// fixed vocabulary; a credential step is a reference to the pane's own saved secret and can carry no text (CHECK).
+// Buttons are global (no session) or belong to one saved session; deleting the session or the macro deletes the button.
+void applyV11(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE macros (
+    id          TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 1024),
+    created_at  INTEGER NOT NULL,
+    modified_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX uq_macros_name ON macros(name COLLATE NOCASE);
+
+CREATE TABLE macro_steps (
+    macro_id     TEXT NOT NULL REFERENCES macros(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL CHECK (position BETWEEN 0 AND 255),
+    kind         TEXT NOT NULL CHECK (kind IN ('text', 'key', 'wait', 'pause', 'credential', 'stop')),
+    text         TEXT NOT NULL DEFAULT '' CHECK (length(text) <= 4096),
+    is_regex     INTEGER NOT NULL DEFAULT 0 CHECK (is_regex IN (0, 1)),
+    timeout_ms   INTEGER NOT NULL DEFAULT 10000 CHECK (timeout_ms BETWEEN 0 AND 600000),
+    append_enter INTEGER NOT NULL DEFAULT 0 CHECK (append_enter IN (0, 1)),
+    CHECK (kind NOT IN ('credential', 'pause', 'stop') OR text = ''),
+    PRIMARY KEY (macro_id, position)
+) WITHOUT ROWID;
+
+CREATE TABLE macro_buttons (
+    id           TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    label        TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 64),
+    session_id   TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    action       TEXT NOT NULL CHECK (action IN ('macro', 'text')),
+    macro_id     TEXT REFERENCES macros(id) ON DELETE CASCADE,
+    send_text    TEXT NOT NULL DEFAULT '' CHECK (length(send_text) <= 4096),
+    append_enter INTEGER NOT NULL DEFAULT 0 CHECK (append_enter IN (0, 1)),
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    modified_at  INTEGER NOT NULL,
+    CHECK ((action = 'macro' AND macro_id IS NOT NULL AND send_text = '') OR (action = 'text' AND macro_id IS NULL))
+) WITHOUT ROWID;
+CREATE INDEX idx_macro_buttons_session ON macro_buttons(session_id);
+CREATE INDEX idx_macro_buttons_macro ON macro_buttons(macro_id);
+)sql");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -379,6 +423,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {8, "agent forwarding opt-in per SSH session", applyV8},
         {9, "SSH startup command, logon actions, keyword highlighting and links per profile", applyV9},
         {10, "Telnet, serial and raw TCP sessions", applyV10, true},
+        {11, "macros and the button bar", applyV11},
     };
     return migrations;
 }

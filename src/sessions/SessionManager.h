@@ -41,7 +41,7 @@ struct ReconcileReport {
 };
 
 struct Change {
-    enum class Kind { Sessions, Folders, Profiles, Settings };
+    enum class Kind { Sessions, Folders, Profiles, Settings, Macros, Buttons };
     Kind kind = Kind::Sessions;
 };
 
@@ -98,6 +98,18 @@ public:
     // The profile a session uses: its own, else the default profile.
     [[nodiscard]] Result<TerminalProfile> profileFor(const SavedSession& session);
 
+    // ---- macros and the button bar (Phase 10). Configuration only: a credential step references the pane's own
+    // saved secret and stores nothing. Deleting a macro deletes the buttons that run it.
+    [[nodiscard]] Result<std::vector<Macro>> listMacros();
+    [[nodiscard]] Result<Macro> getMacro(const Id& id);
+    [[nodiscard]] Result<Macro> createMacro(Macro draft);
+    [[nodiscard]] Result<Macro> updateMacro(Macro edited);
+    [[nodiscard]] Status deleteMacro(const Id& id);
+    [[nodiscard]] Result<std::vector<MacroButton>> listButtons();
+    [[nodiscard]] Result<MacroButton> createButton(MacroButton draft);
+    [[nodiscard]] Result<MacroButton> updateButton(MacroButton edited);
+    [[nodiscard]] Status deleteButton(const Id& id);
+
     // --- application settings
     [[nodiscard]] Result<ApplicationSettings> applicationSettings();
     [[nodiscard]] Status updateApplicationSettings(const ApplicationSettings& settings);
@@ -134,6 +146,8 @@ private:
     std::unique_ptr<SessionRepository> m_sessions;
     std::unique_ptr<FolderRepository> m_folders;
     std::unique_ptr<ProfileRepository> m_profiles;
+    std::unique_ptr<MacroRepository> m_macros;
+    std::unique_ptr<ButtonRepository> m_buttons;
     std::unique_ptr<SettingsRepository> m_settings;
     std::unique_ptr<WorkspaceStateRepository> m_workspaceState;
     std::unique_ptr<CredentialRepository> m_credentialRecords;

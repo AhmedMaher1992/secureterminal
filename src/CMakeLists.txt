@@ -270,6 +270,7 @@ st_apply_compiler_settings(st_storage)
 # Saved sessions: domain model, validation, repositories, SessionManager and SessionLauncher (no widgets).
 add_library(st_sessions STATIC
     sessions/Model.cpp
+    sessions/MacroRepository.cpp
     sessions/Model.h
     sessions/Portability.cpp
     sessions/Portability.h
@@ -338,6 +339,14 @@ add_library(st_ui STATIC
     ui/ProfilesDialog.h
     ui/LogonRunner.cpp
     ui/LogonRunner.h
+    ui/MacroRunner.cpp
+    ui/MacroRunner.h
+    ui/MacroRecorder.cpp
+    ui/MacroRecorder.h
+    ui/MacroDialogs.cpp
+    ui/MacroDialogs.h
+    ui/ButtonBar.cpp
+    ui/ButtonBar.h
     ui/ReconnectScheduler.cpp
     ui/ReconnectScheduler.h
     ui/TerminalTransfer.cpp

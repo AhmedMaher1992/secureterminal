@@ -21,6 +21,8 @@
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/LogonRunner.h"
+#include "ui/MacroRecorder.h"
+#include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
 #include "terminal/TerminalTransport.h"
 #include "workspace/WorkspaceState.h"
@@ -48,8 +50,13 @@ bool isSensitivePrompt(const st::terminal::TerminalSession& session) {
         if (!cell.isContinuation()) st::term::appendCellText(text, cell, terminal.clusters());
     }
     const QString lower = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())).trimmed().toLower();
-    return lower.endsWith(QStringLiteral("password:")) || lower.endsWith(QStringLiteral("passphrase:")) ||
-           lower.endsWith(QStringLiteral("verification code:")) || lower.endsWith(QStringLiteral("one-time code:"));
+    if (lower.endsWith(QStringLiteral("password:")) || lower.endsWith(QStringLiteral("passphrase:")) ||
+        lower.endsWith(QStringLiteral("verification code:")) || lower.endsWith(QStringLiteral("one-time code:"))) {
+        return true;
+    }
+    // "[sudo] password for alice:", "Enter passphrase for key '/home/a/.ssh/id_ed25519':", "Password for 'https://x':"
+    return lower.endsWith(QLatin1Char(':')) &&
+           (lower.contains(QStringLiteral("password for ")) || lower.contains(QStringLiteral("passphrase for ")));
 }
 }  // namespace
 
@@ -172,7 +179,10 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     term->transfer()->setAutoDetect(m_transferAutoDetect);
     connect(term->transfer(), &TerminalTransfer::progressChanged, this,
             [this, pane](const st::sftp::TransferProgress& p) { emit transferProgress(pane, p); });
-    connect(term->transfer(), &TerminalTransfer::activeChanged, this, [this, pane](bool active) { emit transferActiveChanged(pane, active); });
+    connect(term->transfer(), &TerminalTransfer::activeChanged, this, [this, pane](bool active) {
+        if (active) cancelMacro(pane, tr("stopped: a file transfer started in this pane."));  // never runs alongside a transfer
+        emit transferActiveChanged(pane, active);
+    });
     connect(term.get(), &ActiveTerminal::cleanExit, this, [this, pane] {
         QTimer::singleShot(0, this, [this, pane] {
             if (m_ws.pane(pane) != nullptr) {
@@ -196,6 +206,11 @@ void WorkspaceController::setTransferAutoDetect(bool on) {
 void WorkspaceController::destroyTerminal(PaneId pane) {
     if (m_logon.erase(pane) > 0) {
         emit logonStateChanged(pane);
+    }
+    if (const auto it = m_macros.find(pane); it != m_macros.end()) {
+        it->second.release()->deleteLater();  // it may be inside one of its own signals
+        m_macros.erase(it);
+        emit macroStateChanged(pane);
     }
     if (m_reconnect.erase(pane) > 0) {
         emit reconnectStateChanged(pane);
@@ -663,19 +678,7 @@ void WorkspaceController::startLogonActions(PaneId pane) {
         const QString name = QString::fromStdString(s.value().name);
         const QString connection = QStringLiteral("%1 to %2").arg(QString::fromLatin1(st::sessions::displayName(s.value().protocol)),
                                                                    QString::fromStdString(st::sessions::endpointOf(s.value())));
-        raw->setSecretGate([this, name, connection] {
-            if (m_confirmCleartextSecret) return m_confirmCleartextSecret(name, connection);
-            QMessageBox box(QMessageBox::Warning, tr("Send the saved password unencrypted?"),
-                            tr("The logon actions of \"%1\" are about to send its saved password over %2.\n\n"
-                               "This connection is not encrypted: anyone on the network path can read the password.")
-                                .arg(name, connection),
-                            QMessageBox::NoButton, m_dialogParent);
-            auto* send = box.addButton(tr("Send it"), QMessageBox::AcceptRole);
-            auto* keep = box.addButton(tr("Don't send"), QMessageBox::RejectRole);
-            box.setDefaultButton(keep);
-            box.exec();
-            return box.clickedButton() == send;
-        });
+        raw->setSecretGate([this, name, connection] { return confirmCleartextSecret(name, connection); });
     }
     // The script writes to this pane's own session only, never through the broadcast router.
     connect(raw, &LogonRunner::sendRequested, t->session(), &st::terminal::TerminalSession::sendBytes);
@@ -689,6 +692,164 @@ void WorkspaceController::startLogonActions(PaneId pane) {
     m_logon[pane] = std::move(runner);
     raw->start();
     emit logonStateChanged(pane);
+}
+
+bool WorkspaceController::confirmCleartextSecret(const QString& name, const QString& connection) {
+    if (m_confirmCleartextSecret) return m_confirmCleartextSecret(name, connection);
+    QMessageBox box(QMessageBox::Warning, tr("Send the saved password unencrypted?"),
+                    tr("\"%1\" is about to send its saved password over %2.\n\n"
+                       "This connection is not encrypted: anyone on the network path can read the password.")
+                        .arg(name, connection),
+                    QMessageBox::NoButton, m_dialogParent);
+    auto* send = box.addButton(tr("Send it"), QMessageBox::AcceptRole);
+    auto* keep = box.addButton(tr("Don't send"), QMessageBox::RejectRole);
+    box.setDefaultButton(keep);
+    box.exec();
+    return box.clickedButton() == send;
+}
+
+// ------------------------------------------------------------------------------------------------------ macros
+
+MacroRunner* WorkspaceController::macroRunner(PaneId pane) const {
+    const auto it = m_macros.find(pane);
+    return it == m_macros.end() ? nullptr : it->second.get();
+}
+
+void WorkspaceController::cancelMacro(PaneId pane, const QString& why) {
+    if (MacroRunner* r = macroRunner(pane); r != nullptr && r->running()) r->cancel(why);
+}
+
+std::vector<std::pair<PaneId, QString>> WorkspaceController::livePanes() const {
+    std::vector<std::pair<PaneId, QString>> out;
+    for (const auto& tab : m_ws.tabs()) {
+        const auto panes = m_ws.paneOrder(tab->id);
+        int n = 0;
+        for (PaneId id : panes) {
+            ++n;
+            const Pane* p = m_ws.pane(id);
+            const ActiveTerminal* t = terminal(id);
+            if (p == nullptr || t == nullptr || !isLive(p->status)) continue;
+            QString title = tabTitle(tab->id);
+            if (panes.size() > 1) title += tr(" (pane %1: %2)").arg(n).arg(t->title());
+            out.emplace_back(id, title);
+        }
+    }
+    return out;
+}
+
+int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::vector<PaneId>& targets, QStringList* refused) {
+    int started = 0;
+    for (PaneId pane : targets) {
+        const Pane* p = m_ws.pane(pane);
+        ActiveTerminal* t = terminal(pane);
+        auto refuse = [&](const QString& why) {
+            if (refused != nullptr) refused->push_back(why);
+        };
+        if (p == nullptr || t == nullptr || !isLive(p->status) || t->transport() == nullptr) {
+            refuse(tr("%1: not connected").arg(p != nullptr ? tabTitle(p->tab) : tr("pane")));
+            continue;
+        }
+        if (t->session()->inputBlocked()) {
+            refuse(tr("%1: a file transfer is running").arg(tabTitle(p->tab)));
+            continue;
+        }
+        if (MacroRunner* old = macroRunner(pane); old != nullptr && old->running()) {
+            refuse(tr("%1: macro \"%2\" is still running").arg(tabTitle(p->tab), old->name()));
+            continue;
+        }
+        QPointer<st::terminal::TerminalSession> session(t->session());
+        MacroRunner::Sink sink;
+        sink.send = [session](const QByteArray& bytes) {
+            if (session) session->sendBytes(bytes);
+        };
+        sink.key = [session](const st::term::KeyEvent& e) {
+            if (session) session->sendKey(e);
+        };
+        sink.blocked = [session] { return session.isNull() || session->inputBlocked(); };
+        if (p->kind == PaneKind::Saved && m_manager != nullptr) {
+            // A credential step sends this pane's own saved secret: read when the step runs, never kept.
+            const std::string sessionId = p->savedSessionId;
+            auto* manager = m_manager;
+            sink.secret = [manager, sessionId]() -> std::optional<st::security::SecureString> {
+                auto loaded = manager->loadSecret(sessionId);
+                if (!loaded.ok() || !loaded.value().secret) return std::nullopt;
+                return std::move(*loaded.value().secret);
+            };
+            if (auto s = m_manager->getSession(sessionId); s.ok() && st::sessions::isUnencrypted(s.value().protocol)) {
+                const QString name = QString::fromStdString(s.value().name);
+                const QString connection = QStringLiteral("%1 to %2").arg(QString::fromLatin1(st::sessions::displayName(s.value().protocol)),
+                                                                           QString::fromStdString(st::sessions::endpointOf(s.value())));
+                sink.secretGate = [this, name, connection] { return confirmCleartextSecret(name, connection); };
+            }
+        }
+        auto runner = std::make_unique<MacroRunner>(macro, std::move(sink));
+        MacroRunner* raw = runner.get();
+        connect(t->transport(), &st::terminal::TerminalTransport::dataReceived, raw, &MacroRunner::feed);
+        connect(raw, &MacroRunner::changed, this, [this, pane] { emit macroStateChanged(pane); });
+        connect(raw, &MacroRunner::finished, this, [this, pane](MacroRunner::State state, const QString& message) {
+            if (ActiveTerminal* term = terminal(pane); term != nullptr && state != MacroRunner::State::Done) {
+                term->note(QStringLiteral("[%1]").arg(message), 33);
+            }
+        });
+        if (auto it = m_macros.find(pane); it != m_macros.end()) {
+            it->second.release()->deleteLater();
+            m_macros.erase(it);
+        }
+        m_macros[pane] = std::move(runner);
+        ++started;
+        emit macroStateChanged(pane);
+        raw->start();
+    }
+    return started;
+}
+
+int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, const std::vector<PaneId>& targets, QStringList* refused) {
+    QByteArray bytes = text.toUtf8();
+    if (appendEnter) bytes.append('\r');
+    int sent = 0;
+    for (PaneId pane : targets) {
+        const Pane* p = m_ws.pane(pane);
+        ActiveTerminal* t = terminal(pane);
+        if (p == nullptr || t == nullptr || !isLive(p->status)) {
+            if (refused != nullptr) refused->push_back(tr("%1: not connected").arg(p != nullptr ? tabTitle(p->tab) : tr("pane")));
+            continue;
+        }
+        if (t->session()->inputBlocked()) {
+            if (refused != nullptr) refused->push_back(tr("%1: a file transfer is running").arg(tabTitle(p->tab)));
+            continue;
+        }
+        t->session()->sendBytes(bytes);
+        ++sent;
+    }
+    return sent;
+}
+
+bool WorkspaceController::startRecording(PaneId pane) {
+    const Pane* p = m_ws.pane(pane);
+    if (m_recorder || p == nullptr || terminal(pane) == nullptr || !isLive(p->status)) return false;
+    m_recorder = std::make_unique<MacroRecorder>();
+    m_recordingPane = pane;
+    ST_INFO("macro", "recording typed input of pane {}", pane);
+    emit recordingChanged(true, pane);
+    return true;
+}
+
+std::optional<RecordedMacro> WorkspaceController::stopRecording() {
+    if (!m_recorder) return std::nullopt;
+    RecordedMacro r;
+    r.steps = m_recorder->steps();
+    r.skippedSecretInputs = m_recorder->skippedSecretInputs();
+    r.unknownKeys = m_recorder->unknownKeys();
+    r.full = m_recorder->full();
+    const PaneId pane = m_recordingPane.value_or(PaneId{});
+    if (m_recordingPane) {
+        if (const Pane* p = m_ws.pane(*m_recordingPane); p != nullptr && p->kind == PaneKind::Saved) r.sessionId = p->savedSessionId;
+    }
+    m_recorder.reset();
+    m_recordingPane.reset();
+    ST_INFO("macro", "recording stopped: {} step(s), {} input(s) at secret prompts left out", r.steps.size(), r.skippedSecretInputs);
+    emit recordingChanged(false, pane);
+    return r;
 }
 
 ReconnectScheduler* WorkspaceController::reconnectScheduler(PaneId pane) const {
@@ -799,6 +960,10 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
     ActiveTerminal* sourceTerminal = terminal(source);
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
+    if (m_recorder && m_recordingPane == source && !sourceTerminal->session()->inputBlocked()) {
+        // Checked per input: what is typed at a password or code prompt never reaches the recorder's steps.
+        m_recorder->typed(bytes, isSensitivePrompt(*sourceTerminal->session()));
+    }
     std::vector<PaneId> targets;
     switch (m_broadcastMode) {
         case BroadcastMode::Disabled: targets.push_back(source); break;
@@ -839,6 +1004,9 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     ActiveTerminal* sourceTerminal = terminal(source);
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
+    if (m_recorder && m_recordingPane == source && !sourceTerminal->session()->inputBlocked()) {
+        m_recorder->pasted(text, isSensitivePrompt(*sourceTerminal->session()));
+    }
     std::vector<PaneId> targets;
     switch (m_broadcastMode) {
         case BroadcastMode::Disabled: targets.push_back(source); break;
@@ -1263,6 +1431,9 @@ void WorkspaceController::shutdown() {
     m_restoreQueue.clear();
     m_reconnect.clear();
     m_logon.clear();
+    m_macros.clear();
+    m_recorder.reset();
+    m_recordingPane.reset();
     for (auto& [id, t] : m_terminals) {
         t->requestShutdown();
     }

@@ -17,12 +17,14 @@ class SessionManager;
 /// Windows Credential Manager of the exporting machine. An import is untrusted input: it is parsed strictly, previewed,
 /// never overwrites anything, and turns imported forwarding rules and agent forwarding off.
 inline constexpr const char* kExportFormat = "securet-sessions";
-/// 2 (Phase 10) adds Telnet, serial and raw TCP sessions; version 1 files are still read.
-inline constexpr int kExportVersion = 2;
+/// 2 (Phase 10) adds Telnet, serial and raw TCP sessions; 3 (Phase 10) adds macros and buttons (a credential step is
+/// a reference, never a secret) and a file-local key per session. Versions 1 and 2 are still read.
+inline constexpr int kExportVersion = 3;
 inline constexpr int kOldestImportVersion = 1;
 inline constexpr std::size_t kMaxImportBytes = 16 * 1024 * 1024;
 
-/// Exports everything (or only `sessionIds` when not empty, with the folders and profiles they use).
+/// Exports everything (or only `sessionIds` when not empty, with the folders and profiles they use, their buttons and
+/// the macros those buttons run; global buttons and other macros only in a full export).
 [[nodiscard]] QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessionIds = {});
 
 /// The parsed content of an export file, before it touches the database.
@@ -36,10 +38,18 @@ struct ImportBundle {
         SavedSession session;            // ids, timestamps and credential references cleared
         std::optional<std::string> folderKey;
         std::optional<std::string> profileName;
+        std::optional<std::string> key;  // file-local identity (buttons refer to it); version 3
+    };
+    struct ButtonEntry {
+        MacroButton button;              // ids, session and macro references cleared
+        std::optional<std::string> sessionKey;  // nullopt: global
+        std::optional<std::string> macroName;   // RunMacro: the macro, by name (in the file or already present)
     };
     std::vector<FolderEntry> folders;
     std::vector<TerminalProfile> profiles;
     std::vector<SessionEntry> sessions;
+    std::vector<Macro> macros;           // ids and timestamps cleared
+    std::vector<ButtonEntry> buttons;
     std::vector<std::string> notes;      // what the import changed on the way in (rules disabled, ...)
 };
 
@@ -53,7 +63,7 @@ struct ParseResult {
 /// What applying a bundle would do. Every item that would collide with existing data is a conflict whose action the
 /// user chooses; the default is to skip it. Nothing existing is ever replaced.
 struct ImportPlan {
-    enum class Kind { Folder, Profile, Session };
+    enum class Kind { Folder, Profile, Session, Macro, Button };
     enum class Status { New, Existing, Conflict, Invalid };
     enum class Action { Import, Skip, ImportAsCopy };
     struct Item {
@@ -73,6 +83,8 @@ struct ImportReport {
     int folders = 0;
     int profiles = 0;
     int sessions = 0;
+    int macros = 0;
+    int buttons = 0;
     int skipped = 0;
     std::vector<std::string> errors;
 };

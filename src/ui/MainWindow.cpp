@@ -1,6 +1,7 @@
 #include "ui/MainWindow.h"
 
 #include <QActionGroup>
+#include <set>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -43,7 +44,10 @@
 #include "terminal/core/Harness.h"
 #include "ui/ActiveTerminal.h"
 #include "conn/SerialTransport.h"
+#include "ui/ButtonBar.h"
 #include "ui/CommandPalette.h"
+#include "ui/MacroDialogs.h"
+#include "ui/MacroRunner.h"
 #include "ui/ProfilesDialog.h"
 #include "ui/SessionBrowser.h"
 #include "ui/SessionEditorDialog.h"
@@ -386,6 +390,16 @@ void MainWindow::buildActions() {
     addAction(ActionId::TransferReceiveXmodem, [this] { if (auto* t = currentTransfer()) t->receive(Kind::Xmodem); });
     addAction(ActionId::TransferSendXmodem, [this] { if (auto* t = currentTransfer()) t->send(Kind::Xmodem); });
     addAction(ActionId::TransferCancel, [this] { if (auto* t = currentTransfer()) t->cancel(); });
+    addAction(ActionId::MacroRecord, [this] { startMacroRecording(); });
+    addAction(ActionId::MacroStopRecording, [this] { stopMacroRecording(); });
+    addAction(ActionId::MacroCancel, [this] { m_controller->cancelMacro(m_controller->workspace().activePane()); });
+    addAction(ActionId::MacroManage, [this] { openMacroManager(); });
+    addAction(ActionId::ToggleButtonBar, [this] {
+        if (m_buttonBar == nullptr) return;
+        m_buttonBar->setVisible(!m_buttonBar->isVisible());
+        QSettings().setValue(QStringLiteral("buttonBar/visible"), m_buttonBar->isVisible());
+        updateActions();
+    });
     m_xferAutoDetect = new QAction(tr("Offer ZMODEM Transfers Automatically"), this);
     m_xferAutoDetect->setCheckable(true);
     m_xferAutoDetect->setChecked(m_controller->transferAutoDetect());
@@ -404,7 +418,78 @@ QList<QAction*> MainWindow::paletteActions() const {
     for (const auto& [id, a] : m_actions) {
         if (id != static_cast<int>(ActionId::CommandPalette) && a != nullptr) out.push_back(a);
     }
+    // Buttons and macros: the palette triggers the same actions as the bar (active pane, or an explicit choice).
+    if (m_buttonBar != nullptr) out.append(m_buttonBar->paletteActions());
     return out;
+}
+
+std::optional<std::pair<std::string, QString>> MainWindow::activeSavedSession() const {
+    const Pane* p = m_controller->workspace().pane(m_controller->workspace().activePane());
+    if (p == nullptr || p->kind != st::workspace::PaneKind::Saved || m_manager == nullptr) return std::nullopt;
+    auto s = m_manager->getSession(p->savedSessionId);
+    if (!s.ok()) return std::nullopt;
+    return std::make_pair(p->savedSessionId, QString::fromStdString(s.value().name));
+}
+
+void MainWindow::startMacroRecording() {
+    if (!m_controller->startRecording(m_controller->workspace().activePane())) {
+        statusBar()->showMessage(tr("Recording needs a connected pane (and only one recording runs at a time)."), 8000);
+    } else {
+        statusBar()->showMessage(tr("Recording what you type in this pane. Answers to password prompts are never recorded."), 8000);
+    }
+    updateActions();
+}
+
+void MainWindow::stopMacroRecording() {
+    auto recorded = m_controller->stopRecording();
+    updateActions();
+    if (!recorded) return;
+    if (recorded->steps.empty()) {
+        statusBar()->showMessage(tr("Nothing was recorded."), 8000);
+        return;
+    }
+    if (m_manager == nullptr) return;
+    st::sessions::Macro draft;
+    std::set<std::string> taken;
+    if (auto macros = m_manager->listMacros(); macros.ok()) {
+        for (const auto& m : macros.value()) taken.insert(QString::fromStdString(m.name).toLower().toStdString());
+    }
+    for (int n = 1; n < 10000; ++n) {
+        draft.name = tr("Recorded macro %1").arg(n).toStdString();
+        if (!taken.count(QString::fromStdString(draft.name).toLower().toStdString())) break;
+    }
+    draft.steps = recorded->steps;
+    QString note = tr("Review what was recorded: every step is shown below. Nothing is saved until you choose Save.");
+    if (recorded->skippedSecretInputs > 0) {
+        note += QLatin1Char(' ') + tr("%n answer(s) typed at a password or verification-code prompt were not recorded; add a "
+                                      "\"Send saved password\" step where the macro needs one.",
+                                      nullptr, recorded->skippedSecretInputs);
+    }
+    if (recorded->unknownKeys > 0) {
+        note += QLatin1Char(' ') + tr("%n key(s) without a name (for example with Alt or Ctrl held) were left out.", nullptr, recorded->unknownKeys);
+    }
+    if (recorded->full) note += QLatin1Char(' ') + tr("The recording stopped at 256 steps.");
+    MacroEditorDialog dialog(*m_manager, draft, note, this);
+    dialog.setWindowTitle(tr("Review Recorded Macro"));
+    emit macroReviewShown(&dialog);
+    if (dialog.exec() == QDialog::Accepted) {
+        statusBar()->showMessage(tr("Saved macro \"%1\".").arg(QString::fromStdString(dialog.macro().name)), 8000);
+    }
+}
+
+void MainWindow::openMacroManager() {
+    if (m_manager == nullptr) return;
+    MacroManagerDialog dialog(*m_manager, activeSavedSession(), this);
+    bool record = false;
+    connect(&dialog, &MacroManagerDialog::recordRequested, this, [&record] { record = true; });
+    dialog.exec();
+    if (record) startMacroRecording();
+}
+
+void MainWindow::editButton(const st::sessions::MacroButton& button) {
+    if (m_manager == nullptr) return;
+    ButtonEditorDialog dialog(*m_manager, button, activeSavedSession(), this);
+    dialog.exec();
 }
 
 void MainWindow::openCommandPalette() {
@@ -498,6 +583,13 @@ void MainWindow::buildMenus() {
 #ifdef ST_HAVE_SSH
     transferMenu->addAction(m_xferDock->toggleViewAction());
 #endif
+    auto* macroMenu = terminalMenu->addMenu(tr("&Macros"));
+    macroMenu->addAction(action(ActionId::MacroRecord));
+    macroMenu->addAction(action(ActionId::MacroStopRecording));
+    macroMenu->addAction(action(ActionId::MacroCancel));
+    macroMenu->addSeparator();
+    macroMenu->addAction(action(ActionId::MacroManage));
+    macroMenu->addAction(action(ActionId::ToggleButtonBar));
     terminalMenu->addSeparator();
     terminalMenu->addAction(tr("&Reset"), this, [this] { runDemo(QStringLiteral("reset")); });
     terminalMenu->addAction(tr("Clear &Scrollback"), this, [this] {
@@ -561,6 +653,9 @@ void MainWindow::connectController() {
             [this](const QString& message) { statusBar()->showMessage(message, 10000); });
     connect(c, &WorkspaceController::broadcastModeChanged, this, [this](BroadcastMode) { updateStatus(); });
     connect(c, &WorkspaceController::transferActiveChanged, this, [this](PaneId, bool) { updateActions(); });
+    connect(c, &WorkspaceController::recordingChanged, this, [this](bool, PaneId) { updateActions(); });
+    connect(c, &WorkspaceController::macroStateChanged, this, [this](PaneId) { updateActions(); });
+    connect(m_view, &WorkspaceView::stopRecordingRequested, this, &MainWindow::stopMacroRecording);
     connect(c, &WorkspaceController::paneStatusChanged, this, [this](PaneId, PaneStatus) { updateActions(); });
     connect(m_view, &WorkspaceView::tabContextMenuRequested, this, &MainWindow::showTabMenu);
     connect(m_view, &WorkspaceView::tabRenameRequested, this, &MainWindow::promptRename);
@@ -611,6 +706,19 @@ void MainWindow::updateActions() {
             action(id)->setEnabled(canStart);
         }
         action(ActionId::TransferCancel)->setEnabled(t != nullptr && t->active());
+    }
+    {
+        // Macros: recording needs a connected pane; one recording at a time; Cancel needs a running macro here.
+        const Pane* pane = ws.pane(active);
+        const bool live = pane != nullptr && m_controller->terminal(active) != nullptr && st::workspace::isLive(pane->status);
+        action(ActionId::MacroRecord)->setEnabled(live && !m_controller->isRecording());
+        action(ActionId::MacroStopRecording)->setEnabled(m_controller->isRecording());
+        const MacroRunner* runner = m_controller->macroRunner(active);
+        action(ActionId::MacroCancel)->setEnabled(runner != nullptr && runner->running());
+        action(ActionId::MacroManage)->setEnabled(m_manager != nullptr);
+        action(ActionId::ToggleButtonBar)->setCheckable(true);
+        action(ActionId::ToggleButtonBar)->setEnabled(m_buttonBar != nullptr);
+        action(ActionId::ToggleButtonBar)->setChecked(m_buttonBar != nullptr && m_buttonBar->isVisible());
     }
     action(ActionId::StopLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||
                                               state == st::terminal::TerminalRecorder::State::Paused ||
@@ -981,6 +1089,8 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
         m_browserDock = nullptr;
         m_browser = nullptr;
     }
+    delete m_buttonBar;  // it observes the previous manager
+    m_buttonBar = nullptr;
     if (manager == nullptr) {
         return;
     }
@@ -998,6 +1108,13 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
 #endif
     connect(m_browser, &SessionBrowser::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
     m_browser->reload();
+    m_buttonBar = new ButtonBar(manager, *m_controller, this);
+    addToolBar(Qt::TopToolBarArea, m_buttonBar);
+    m_buttonBar->setVisible(QSettings().value(QStringLiteral("buttonBar/visible"), true).toBool());
+    connect(m_buttonBar, &ButtonBar::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
+    connect(m_buttonBar, &ButtonBar::editRequested, this, [this](const st::sessions::MacroButton& b) { editButton(b); });
+    connect(m_buttonBar, &ButtonBar::newButtonRequested, this, [this] { editButton(st::sessions::MacroButton{}); });
+    connect(m_buttonBar, &ButtonBar::manageRequested, this, &MainWindow::openMacroManager);
     restoreState(m_settings.windowState());
 
     auto* menu = menuBar()->addMenu(tr("&Sessions"));
@@ -1048,8 +1165,8 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
         SessionImportDialog dialog(*m_manager, *parsed.bundle, this);
         if (dialog.exec() == QDialog::Accepted) {
             const auto& r = dialog.report();
-            statusBar()->showMessage(tr("Imported %1 session(s), %2 folder(s), %3 profile(s); %4 skipped%5.")
-                                         .arg(r.sessions).arg(r.folders).arg(r.profiles).arg(r.skipped)
+            statusBar()->showMessage(tr("Imported %1 session(s), %2 folder(s), %3 profile(s), %4 macro(s), %5 button(s); %6 skipped%7.")
+                                         .arg(r.sessions).arg(r.folders).arg(r.profiles).arg(r.macros).arg(r.buttons).arg(r.skipped)
                                          .arg(r.errors.empty() ? QString() : tr(", %1 error(s)").arg(r.errors.size())), 10000);
             m_browser->reload();
         }

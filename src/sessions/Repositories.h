@@ -96,6 +96,38 @@ private:
     storage::Database& m_db;
 };
 
+/// Macros and their steps (Phase 10, schema v11). Two statements per load regardless of the number of macros.
+class MacroRepository {
+public:
+    explicit MacroRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::vector<Macro> loadAll();
+    [[nodiscard]] std::optional<Macro> get(const Id& id);
+    void insert(const Macro& macro);
+    void update(const Macro& macro);  // name, description, modified_at and all steps
+    bool remove(const Id& id);
+    [[nodiscard]] bool nameExists(const std::string& name, const std::optional<Id>& excluding);
+
+private:
+    void saveSteps(const Macro& macro);
+    storage::Database& m_db;
+};
+
+/// Buttons of the button bar (Phase 10, schema v11).
+class ButtonRepository {
+public:
+    explicit ButtonRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::vector<MacroButton> loadAll();  // ordered by sort_order
+    [[nodiscard]] std::optional<MacroButton> get(const Id& id);
+    void insert(const MacroButton& button);
+    void update(const MacroButton& button);
+    bool remove(const Id& id);
+    [[nodiscard]] std::int64_t nextSortOrder();
+    [[nodiscard]] std::int64_t count();
+
+private:
+    storage::Database& m_db;
+};
+
 struct CredentialRecord {
     std::string ref;
     CredentialKind kind = CredentialKind::Password;

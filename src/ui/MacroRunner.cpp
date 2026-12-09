@@ -1,0 +1,218 @@
+#include "ui/MacroRunner.h"
+
+#include "common/Logger.h"
+#include "terminal/core/Input.h"
+#include "ui/LogonRunner.h"
+
+namespace st::ui {
+
+using st::sessions::MacroStep;
+using st::sessions::MacroStepKind;
+
+namespace {
+constexpr qsizetype kWindowLimit = 64 * 1024;  // only the newest output is kept for matching
+
+QString shortened(const std::string& s) {
+    QString t = QString::fromStdString(s);
+    return t.size() > 40 ? t.left(37) + QStringLiteral("...") : t;
+}
+}  // namespace
+
+MacroRunner::MacroRunner(st::sessions::Macro macro, Sink sink, QObject* parent)
+    : QObject(parent), m_macro(std::move(macro)), m_sink(std::move(sink)) {
+    m_timer.setSingleShot(true);
+    connect(&m_timer, &QTimer::timeout, this, [this] {
+        if (m_state != State::Running || m_step >= steps()) return;
+        const MacroStep& s = m_macro.steps[static_cast<std::size_t>(m_step)];
+        if (s.kind == MacroStepKind::Pause) {
+            m_waiting = false;
+            ++m_step;
+            advance();
+            return;
+        }
+        complete(State::TimedOut, prefix() + tr("stopped at step %1 of %2: \"%3\" did not appear within %4 s.")
+                                                .arg(m_step + 1)
+                                                .arg(steps())
+                                                .arg(shortened(s.text))
+                                                .arg(s.timeoutMs / 1000.0));
+    });
+}
+
+QString MacroRunner::prefix() const { return tr("Macro \"%1\": ").arg(name()); }
+
+std::optional<char> MacroRunner::controlByte(const std::string& keyName) {
+    if (keyName.size() == 6 && keyName.rfind("Ctrl+", 0) == 0) {
+        const char c = keyName[5];
+        if (c >= 'A' && c <= 'Z') return static_cast<char>(c - 'A' + 1);
+        if (c == '[') return '\x1b';
+        if (c == '\\') return '\x1c';
+        if (c == ']') return '\x1d';
+    }
+    return std::nullopt;
+}
+
+std::optional<st::term::KeyEvent> MacroRunner::keyEvent(const std::string& n) {
+    using st::term::Key;
+    static const std::pair<const char*, Key> named[] = {
+        {"Enter", Key::Enter},   {"Tab", Key::Tab},         {"Escape", Key::Escape},     {"Backspace", Key::Backspace},
+        {"Up", Key::Up},         {"Down", Key::Down},       {"Left", Key::Left},         {"Right", Key::Right},
+        {"Home", Key::Home},     {"End", Key::End},         {"PageUp", Key::PageUp},     {"PageDown", Key::PageDown},
+        {"Insert", Key::Insert}, {"Delete", Key::Delete},   {"F1", Key::F1},             {"F2", Key::F2},
+        {"F3", Key::F3},         {"F4", Key::F4},           {"F5", Key::F5},             {"F6", Key::F6},
+        {"F7", Key::F7},         {"F8", Key::F8},           {"F9", Key::F9},             {"F10", Key::F10},
+        {"F11", Key::F11},       {"F12", Key::F12},
+    };
+    for (const auto& [text, key] : named) {
+        if (n == text) {
+            st::term::KeyEvent e;
+            e.key = key;
+            return e;
+        }
+    }
+    return std::nullopt;
+}
+
+void MacroRunner::start() {
+    if (m_state != State::Idle) return;
+    if (m_macro.steps.empty()) {
+        complete(State::Done, prefix() + tr("nothing to do."));
+        return;
+    }
+    m_state = State::Running;
+    m_step = 0;
+    ST_INFO("macro", "running macro with {} step(s)", m_macro.steps.size());
+    advance();
+}
+
+void MacroRunner::advance() {
+    if (m_advancing) return;  // a send that delivered output synchronously must not re-enter
+    m_advancing = true;
+    while (m_state == State::Running && !m_waiting) {
+        if (m_step >= steps()) {
+            complete(State::Done, prefix() + tr("finished (%1 steps).").arg(steps()));
+            break;
+        }
+        const MacroStep& s = m_macro.steps[static_cast<std::size_t>(m_step)];
+        const bool sends = s.kind == MacroStepKind::SendText || s.kind == MacroStepKind::SendKey || s.kind == MacroStepKind::SendCredential;
+        if (sends && m_sink.blocked && m_sink.blocked()) {
+            complete(State::Failed, prefix() + tr("stopped at step %1 of %2: a file transfer is running in this pane.").arg(m_step + 1).arg(steps()));
+            break;
+        }
+        switch (s.kind) {
+            case MacroStepKind::SendText: {
+                QByteArray bytes = QByteArray::fromStdString(s.text);
+                if (s.appendEnter) bytes.append('\r');
+                if (m_sink.send) m_sink.send(bytes);
+                ++m_step;
+                break;
+            }
+            case MacroStepKind::SendKey:
+                if (const auto c = controlByte(s.text)) {
+                    if (m_sink.send) m_sink.send(QByteArray(1, *c));
+                } else if (const auto e = keyEvent(s.text)) {
+                    if (m_sink.key) m_sink.key(*e);
+                } else {
+                    complete(State::Failed, prefix() + tr("step %1 names an unknown key.").arg(m_step + 1));
+                    break;
+                }
+                ++m_step;
+                break;
+            case MacroStepKind::SendCredential: {
+                if (m_sink.secretGate && !m_secretGatePassed) {
+                    if (!m_sink.secretGate()) {
+                        complete(State::Failed, prefix() + tr("stopped at step %1 of %2: the saved secret was not sent over the unencrypted connection.")
+                                                               .arg(m_step + 1)
+                                                               .arg(steps()));
+                        break;
+                    }
+                    m_secretGatePassed = true;
+                }
+                auto secret = m_sink.secret ? m_sink.secret() : std::nullopt;
+                if (!secret) {
+                    complete(State::Failed, prefix() + tr("stopped at step %1 of %2: this pane's session has no saved secret to send.")
+                                                           .arg(m_step + 1)
+                                                           .arg(steps()));
+                    break;
+                }
+                QByteArray bytes(secret->view().data(), static_cast<qsizetype>(secret->size()));
+                if (s.appendEnter) bytes.append('\r');
+                ST_INFO("macro", "macro step {} sends the saved secret", m_step + 1);
+                if (m_sink.send) m_sink.send(bytes);
+                bytes.fill('\0');
+                ++m_step;
+                break;
+            }
+            case MacroStepKind::WaitFor:
+                if (s.regex) {
+                    m_regex = QRegularExpression(QString::fromStdString(s.text));
+                    m_regex.optimize();
+                }
+                m_waiting = true;
+                m_status = prefix() + tr("step %1 of %2: waiting for \"%3\"").arg(m_step + 1).arg(steps()).arg(shortened(s.text));
+                m_timer.start(s.timeoutMs);
+                emit changed();
+                if (tryMatch()) {
+                    m_waiting = false;
+                    ++m_step;
+                }
+                break;
+            case MacroStepKind::Pause:
+                m_waiting = true;
+                m_status = prefix() + tr("step %1 of %2: pausing %3 s").arg(m_step + 1).arg(steps()).arg(s.timeoutMs / 1000.0);
+                m_timer.start(s.timeoutMs);
+                emit changed();
+                break;
+            case MacroStepKind::Stop:
+                complete(State::Done, prefix() + tr("stopped by step %1 of %2.").arg(m_step + 1).arg(steps()));
+                break;
+        }
+    }
+    m_advancing = false;
+}
+
+void MacroRunner::feed(const QByteArray& bytes) {
+    if (m_state != State::Running) return;
+    m_window += LogonRunner::plainText(bytes, m_escape);
+    if (m_window.size() > kWindowLimit) m_window.remove(0, m_window.size() - kWindowLimit);
+    if (!m_waiting || m_step >= steps() || m_macro.steps[static_cast<std::size_t>(m_step)].kind != MacroStepKind::WaitFor) return;
+    if (tryMatch()) {
+        m_waiting = false;
+        ++m_step;
+        advance();
+    }
+}
+
+bool MacroRunner::tryMatch() {
+    const MacroStep& s = m_macro.steps[static_cast<std::size_t>(m_step)];
+    qsizetype end = -1;
+    if (s.regex) {
+        const auto m = m_regex.match(m_window);
+        if (m.hasMatch()) end = m.capturedEnd();
+    } else {
+        const QString needle = QString::fromStdString(s.text);
+        const qsizetype at = m_window.indexOf(needle);
+        if (at >= 0) end = at + needle.size();
+    }
+    if (end < 0) return false;
+    m_timer.stop();
+    m_window.remove(0, end);  // later waits only see output after this match
+    return true;
+}
+
+void MacroRunner::cancel(const QString& why) {
+    if (m_state != State::Running) return;
+    complete(State::Cancelled, why.isEmpty() ? prefix() + tr("cancelled at step %1 of %2.").arg(m_step + 1).arg(steps()) : prefix() + why);
+}
+
+void MacroRunner::complete(State state, const QString& message) {
+    m_timer.stop();
+    m_state = state;
+    m_waiting = false;
+    m_status = message;
+    m_window.clear();
+    ST_INFO("macro", "macro ended: {}", message.toStdString());
+    emit changed();
+    emit finished(state, message);
+}
+
+}  // namespace st::ui

@@ -20,6 +20,7 @@ namespace {
 constexpr std::size_t kMaxFolders = 5000;
 constexpr std::size_t kMaxSessions = 20000;
 constexpr std::size_t kMaxProfiles = 500;
+constexpr std::size_t kMaxMacros = 1000;
 
 QString q(const std::string& s) { return QString::fromStdString(s); }
 std::string u8(const QString& s) { return s.toStdString(); }
@@ -151,6 +152,19 @@ QJsonObject sessionJson(const SavedSession& s) {
                                  {"environment", env}};
     }
     return o;
+}
+
+QJsonObject macroJson(const Macro& m) {
+    QJsonArray steps;
+    for (const MacroStep& step : m.steps) {
+        QJsonObject o{{"kind", toDb(step.kind)}};
+        if (!step.text.empty()) o["text"] = q(step.text);
+        if (step.kind == MacroStepKind::WaitFor) o["regex"] = step.regex;
+        if (step.kind == MacroStepKind::WaitFor || step.kind == MacroStepKind::Pause) o["timeoutMs"] = step.timeoutMs;
+        if (step.kind == MacroStepKind::SendText || step.kind == MacroStepKind::SendCredential) o["appendEnter"] = step.appendEnter;
+        steps.append(o);
+    }
+    return QJsonObject{{"name", q(m.name)}, {"description", q(m.description)}, {"steps", steps}};
 }
 
 // ------------------------------------------------------------------------------------------------- parsing
@@ -425,6 +439,27 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
 
 // ----------------------------------------------------------------------------------------------- export
 
+Macro parseMacro(const QJsonObject& o) {
+    Macro m;
+    m.name = str(o, "name", 255, true);
+    m.description = str(o, "description", 1024);
+    for (const QJsonValue& v : array(o, "steps", kMaxMacroSteps)) {
+        QJsonObject storage;
+        const QJsonObject& so = object(v, "a macro step", storage);
+        MacroStep step;
+        step.kind = enumValue<MacroStepKind>(so, "kind", macroStepFromDb, MacroStepKind::SendText);
+        if (so.contains(QLatin1String("kind")) == false) throw Bad("a macro step has no kind");
+        step.text = str(so, "text", kMaxMacroText);
+        step.regex = flag(so, "regex", false);
+        step.timeoutMs = static_cast<int>(integer(so, "timeoutMs", 0, 600000, step.kind == MacroStepKind::Pause ? 1000 : 10000));
+        step.appendEnter = flag(so, "appendEnter", false);
+        // A credential step is a reference to the importing machine's saved secret: text in it is refused, not kept.
+        if (step.kind == MacroStepKind::SendCredential && !step.text.empty()) throw Bad("macro \"" + m.name + "\": a credential step carries text");
+        m.steps.push_back(std::move(step));
+    }
+    return m;
+}
+
 QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessionIds) {
     const auto sessions = manager.listSessions();
     const auto folders = manager.listFolders();
@@ -442,6 +477,7 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
     for (const auto& s : sessions.value()) {
         if (!wanted.empty() && !wanted.count(s.id)) continue;
         QJsonObject o = sessionJson(s);
+        o["key"] = q(s.id);  // file-local identity for the session's buttons (an id, nothing secret)
         if (s.folderId) {
             o["folder"] = q(*s.folderId);
             for (auto f = folderById.find(*s.folderId); f != folderById.end() && !usedFolders.count(f->first);
@@ -467,13 +503,52 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
         if (!wanted.empty() && !usedProfiles.count(p.id)) continue;
         profileArray.append(profileJson(p));
     }
+    // Buttons: global ones in a full export; per-session ones when their session is exported. Macros: all in a full
+    // export, else those the exported buttons run.
+    std::set<Id> exportedSessions;
+    for (const auto& s : sessions.value()) {
+        if (wanted.empty() || wanted.count(s.id)) exportedSessions.insert(s.id);
+    }
+    const auto macros = manager.listMacros();
+    const auto buttons = manager.listButtons();
+    std::map<Id, const Macro*> macroById;
+    if (macros.ok()) {
+        for (const auto& m : macros.value()) macroById[m.id] = &m;
+    }
+    std::set<Id> usedMacros;
+    QJsonArray buttonArray;
+    if (buttons.ok()) {
+        for (const auto& b : buttons.value()) {
+            if (b.sessionId ? !exportedSessions.count(*b.sessionId) : !wanted.empty()) continue;
+            QJsonObject o{{"label", q(b.label)}, {"action", toDb(b.action)}};
+            if (b.sessionId) o["session"] = q(*b.sessionId);
+            if (b.action == ButtonAction::RunMacro) {
+                if (!b.macroId || !macroById.count(*b.macroId)) continue;
+                o["macro"] = q(macroById[*b.macroId]->name);
+                usedMacros.insert(*b.macroId);
+            } else {
+                o["text"] = q(b.sendText);
+                o["appendEnter"] = b.appendEnter;
+            }
+            buttonArray.append(o);
+        }
+    }
+    QJsonArray macroArray;
+    if (macros.ok()) {
+        for (const auto& m : macros.value()) {
+            if (!wanted.empty() && !usedMacros.count(m.id)) continue;
+            macroArray.append(macroJson(m));
+        }
+    }
     const QJsonObject root{{"format", kExportFormat},
                            {"version", kExportVersion},
                            {"exported", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
                            {"note", "No passwords, passphrases or credential references are included."},
                            {"folders", folderArray},
                            {"profiles", profileArray},
-                           {"sessions", sessionArray}};
+                           {"sessions", sessionArray},
+                           {"macros", macroArray},
+                           {"buttons", buttonArray}};
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -522,6 +597,7 @@ ParseResult parseExport(const QByteArray& json) {
             }
         }
         std::set<std::string> profileNames;
+        std::set<std::string> sessionKeys;
         for (const QJsonValue& v : array(root, "profiles", kMaxProfiles)) {
             QJsonObject storage;
             TerminalProfile p = parseProfile(object(v, "a profile", storage));
@@ -538,7 +614,39 @@ ParseResult parseExport(const QByteArray& json) {
                 e.folderKey = f;
             }
             if (const auto p = str(o, "profile", 255); !p.empty()) e.profileName = p;
+            if (const auto k = str(o, "key", 64); !k.empty()) {
+                if (!sessionKeys.insert(k).second) throw Bad("duplicate session key");
+                e.key = k;
+            }
             b.sessions.push_back(std::move(e));
+        }
+        std::set<std::string> macroNames;
+        for (const QJsonValue& v : array(root, "macros", kMaxMacros)) {
+            QJsonObject storage;
+            Macro m = parseMacro(object(v, "a macro", storage));
+            if (!macroNames.insert(lowerAscii(m.name)).second) throw Bad("duplicate macro name: " + m.name);
+            b.macros.push_back(std::move(m));
+        }
+        for (const QJsonValue& v : array(root, "buttons", kMaxButtons)) {
+            QJsonObject storage;
+            const QJsonObject& o = object(v, "a button", storage);
+            ImportBundle::ButtonEntry e;
+            e.button.label = str(o, "label", 64, true);
+            e.button.action = enumValue<ButtonAction>(o, "action", buttonActionFromDb, ButtonAction::SendText);
+            if (const auto k = str(o, "session", 64); !k.empty()) {
+                if (!sessionKeys.count(k)) throw Bad("button \"" + e.button.label + "\" refers to a missing session");
+                e.sessionKey = k;
+            }
+            if (e.button.action == ButtonAction::RunMacro) {
+                e.macroName = str(o, "macro", 255, true);
+            } else {
+                e.button.sendText = str(o, "text", kMaxMacroText, true);
+                e.button.appendEnter = flag(o, "appendEnter", false);
+            }
+            b.buttons.push_back(std::move(e));
+        }
+        if (!b.macros.empty() || !b.buttons.empty()) {
+            b.notes.push_back("Macros and buttons send text to a terminal when you run them; review them before use.");
         }
         out.bundle = std::move(b);
     } catch (const Bad& e) {
@@ -666,6 +774,75 @@ ImportPlan planImport(SessionManager& manager, const ImportBundle& bundle) {
         }
         plan.items.push_back(std::move(item));
     }
+    // Macros: by name. The same steps already there: Existing; another macro of that name: Conflict (skipped by default;
+    // buttons then run the existing macro of that name).
+    std::map<std::string, const Macro*> macroByName;
+    const auto macros = manager.listMacros();
+    if (macros.ok()) {
+        for (const auto& m : macros.value()) macroByName[lowerAscii(m.name)] = &m;
+    }
+    for (std::size_t i = 0; i < bundle.macros.size(); ++i) {
+        const Macro& m = bundle.macros[i];
+        ImportPlan::Item item;
+        item.kind = ImportPlan::Kind::Macro;
+        item.index = i;
+        item.displayName = m.name;
+        const auto issues = validate(m);
+        const auto error = std::find_if(issues.begin(), issues.end(), [](const Issue& x) { return x.severity == Issue::Severity::Error; });
+        if (error != issues.end()) {
+            item.status = ImportPlan::Status::Invalid;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = error->message;
+        } else if (const auto it = macroByName.find(lowerAscii(m.name)); it != macroByName.end() && it->second->steps == m.steps) {
+            item.status = ImportPlan::Status::Existing;
+            item.action = ImportPlan::Action::Skip;
+        } else if (it != macroByName.end()) {
+            item.status = ImportPlan::Status::Conflict;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = "a macro with this name exists";
+        }
+        plan.items.push_back(std::move(item));
+    }
+    std::set<std::string> fileMacros;
+    for (const auto& m : bundle.macros) fileMacros.insert(lowerAscii(m.name));
+    // An identical global button is already there (importing the same file twice adds nothing).
+    std::map<Id, std::string> macroNameById;
+    if (macros.ok()) {
+        for (const auto& m : macros.value()) macroNameById[m.id] = lowerAscii(m.name);
+    }
+    const auto existingButtons = manager.listButtons();
+    auto sameGlobalButton = [&](const ImportBundle::ButtonEntry& e) {
+        if (e.sessionKey || !existingButtons.ok()) return false;
+        return std::any_of(existingButtons.value().begin(), existingButtons.value().end(), [&](const MacroButton& b) {
+            if (b.sessionId || b.label != e.button.label || b.action != e.button.action) return false;
+            if (b.action == ButtonAction::SendText) return b.sendText == e.button.sendText && b.appendEnter == e.button.appendEnter;
+            return b.macroId && e.macroName && macroNameById.count(*b.macroId) && macroNameById[*b.macroId] == lowerAscii(*e.macroName);
+        });
+    };
+    for (std::size_t i = 0; i < bundle.buttons.size(); ++i) {
+        const auto& e = bundle.buttons[i];
+        ImportPlan::Item item;
+        item.kind = ImportPlan::Kind::Button;
+        item.index = i;
+        item.displayName = e.button.label + (e.sessionKey ? " (session button)" : " (global button)");
+        MacroButton probe = e.button;
+        if (e.macroName) probe.macroId = newId();  // a placeholder: the reference is resolved by name when applied
+        const auto issues = validate(probe);
+        const auto error = std::find_if(issues.begin(), issues.end(), [](const Issue& x) { return x.severity == Issue::Severity::Error; });
+        if (error != issues.end()) {
+            item.status = ImportPlan::Status::Invalid;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = error->message;
+        } else if (e.macroName && !fileMacros.count(lowerAscii(*e.macroName)) && !macroByName.count(lowerAscii(*e.macroName))) {
+            item.status = ImportPlan::Status::Invalid;
+            item.action = ImportPlan::Action::Skip;
+            item.problem = "it runs a macro that is neither in the file nor here: " + *e.macroName;
+        } else if (sameGlobalButton(e)) {
+            item.status = ImportPlan::Status::Existing;
+            item.action = ImportPlan::Action::Skip;
+        }
+        plan.items.push_back(std::move(item));
+    }
     return plan;
 }
 
@@ -741,6 +918,7 @@ ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, co
         importedProfile[fileName] = created.value().id;
     }
     // Sessions.
+    std::map<std::string, Id> sessionIdByKey;  // file-local key -> created session (for the session's buttons)
     std::set<std::pair<std::optional<Id>, std::string>> names;
     if (auto sessions = manager.listSessions(); sessions.ok()) {
         for (const auto& s : sessions.value()) names.emplace(s.folderId, lowerAscii(s.name));
@@ -779,7 +957,71 @@ ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, co
             continue;
         }
         names.emplace(s.folderId, lowerAscii(s.name));
+        if (e.key) sessionIdByKey[*e.key] = created.value().id;
         ++report.sessions;
+    }
+    // Macros: by name; Skip keeps (and buttons use) the existing macro of that name, a copy gets a new name.
+    std::map<std::string, Id> macroIdByName;
+    if (auto macros = manager.listMacros(); macros.ok()) {
+        for (const auto& m : macros.value()) macroIdByName[lowerAscii(m.name)] = m.id;
+    }
+    std::map<std::string, Id> importedMacro;  // name in the file -> id used
+    for (std::size_t i = 0; i < bundle.macros.size(); ++i) {
+        const auto* item = actionFor(ImportPlan::Kind::Macro, i);
+        Macro m = bundle.macros[i];
+        const std::string fileName = lowerAscii(m.name);
+        if (item == nullptr || item->status == ImportPlan::Status::Invalid || item->action == ImportPlan::Action::Skip) {
+            if (macroIdByName.count(fileName)) importedMacro[fileName] = macroIdByName[fileName];
+            ++report.skipped;
+            continue;
+        }
+        if (item->action == ImportPlan::Action::ImportAsCopy || macroIdByName.count(fileName)) {
+            std::string name = m.name + " (imported)";
+            for (int n = 2; macroIdByName.count(lowerAscii(name)) && n < 1000; ++n) name = m.name + " (imported " + std::to_string(n) + ")";
+            m.name = name;
+        }
+        m.id.clear();
+        auto created = manager.createMacro(m);
+        if (!created.ok()) {
+            report.errors.push_back("macro \"" + m.name + "\": " + created.error().message);
+            continue;
+        }
+        ++report.macros;
+        macroIdByName[lowerAscii(m.name)] = created.value().id;
+        importedMacro[fileName] = created.value().id;
+    }
+    // Buttons: a session button only comes with its session (imported now); a macro button needs its macro.
+    for (std::size_t i = 0; i < bundle.buttons.size(); ++i) {
+        const auto* item = actionFor(ImportPlan::Kind::Button, i);
+        if (item == nullptr || item->status == ImportPlan::Status::Invalid || item->action == ImportPlan::Action::Skip) {
+            ++report.skipped;
+            continue;
+        }
+        const auto& e = bundle.buttons[i];
+        MacroButton b = e.button;
+        b.id.clear();
+        if (e.sessionKey) {
+            if (!sessionIdByKey.count(*e.sessionKey)) {
+                ++report.skipped;  // its session was skipped (or failed): the button stays with the file
+                continue;
+            }
+            b.sessionId = sessionIdByKey[*e.sessionKey];
+        }
+        if (e.macroName) {
+            const std::string key = lowerAscii(*e.macroName);
+            if (importedMacro.count(key)) b.macroId = importedMacro[key];
+            else if (macroIdByName.count(key)) b.macroId = macroIdByName[key];
+            else {
+                report.errors.push_back("button \"" + b.label + "\": its macro was not imported");
+                continue;
+            }
+        }
+        auto created = manager.createButton(b);
+        if (!created.ok()) {
+            report.errors.push_back("button \"" + b.label + "\": " + created.error().message);
+            continue;
+        }
+        ++report.buttons;
     }
     return report;
 }

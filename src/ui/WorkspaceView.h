@@ -19,6 +19,7 @@ class TerminalView;
 class ReconnectBar;
 class ReconnectScheduler;
 class LogonRunner;
+class MacroRunner;
 
 /// Hosts one terminal view inside a split and draws the active-pane highlight.
 class PaneFrame : public QFrame {
@@ -44,7 +45,18 @@ public:
     [[nodiscard]] QWidget* logonBar() const noexcept { return m_logonBar; }
     [[nodiscard]] QLabel* logonText() const noexcept { return m_logonText; }
     [[nodiscard]] QPushButton* logonCancel() const noexcept { return m_logonCancel; }
+    /// The pane's macro: progress with Cancel while it runs, the reason when it stopped early (hidden after success).
+    void setMacroRunner(MacroRunner* runner);
+    [[nodiscard]] QWidget* macroBar() const noexcept { return m_macroBar; }
+    [[nodiscard]] QLabel* macroText() const noexcept { return m_macroText; }
+    [[nodiscard]] QPushButton* macroCancel() const noexcept { return m_macroCancel; }
+    /// "Recording" indicator while typed input of this pane is captured into a macro.
+    void setRecording(bool recording);
+    [[nodiscard]] QWidget* recordBar() const noexcept { return m_recordBar; }
     void setActive(bool active, bool showBorder);
+
+signals:
+    void stopRecordingRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -62,6 +74,13 @@ private:
     QPointer<LogonRunner> m_logonRunner;
     QMetaObject::Connection m_logonConnection;
     void refreshLogon();
+    QWidget* m_macroBar = nullptr;
+    QLabel* m_macroText = nullptr;
+    QPushButton* m_macroCancel = nullptr;
+    QPointer<MacroRunner> m_macroRunner;
+    QMetaObject::Connection m_macroConnection;
+    void refreshMacro();
+    QWidget* m_recordBar = nullptr;
     bool m_active = false;
     bool m_border = false;
 };
@@ -86,6 +105,8 @@ public:
 signals:
     void tabContextMenuRequested(st::workspace::TabId tab, const QPoint& globalPos);
     void tabRenameRequested(st::workspace::TabId tab);
+    /// "Stop and Review" on a pane's recording bar.
+    void stopRecordingRequested();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

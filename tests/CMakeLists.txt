@@ -243,6 +243,17 @@ if(ST_HAVE_SSH)
     set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_xfer_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
+# Phase 10 part 6: macros and buttons as data (no UI), the runner and recorder (no connection), and the application
+# (raw TCP panes against loopback peers).
+st_add_test(test_macros st_sessions)
+st_add_test(test_macro_runner st_ui st_sessions)
+st_add_test(test_macro_ui st_ui st_sessions st_conn st_xfer st_app)
+set_property(TEST test_macro_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_tests_properties(test_macro_ui PROPERTIES TIMEOUT 300)
+if(ST_HAVE_SSH)
+    set_property(TEST test_macro_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_macro_runner APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+endif()
 
 # Terminal engine: pure C++, linked against st_termcore only.
 foreach(t IN ITEMS parser terminal unicode altscreen scrollback resize selection input corpus fuzz)

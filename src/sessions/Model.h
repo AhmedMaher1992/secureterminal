@@ -287,6 +287,63 @@ struct ReconnectPolicy {
 /// there is nothing secret in a SavedSession, and this function never prints key paths' contents or credentials.
 [[nodiscard]] std::string describe(const SavedSession& session);
 
+/// One step of a macro (Phase 10). A macro is data: an ordered list from this small vocabulary. There are no
+/// expressions, variables, file or process access, and nothing is ever passed to a shell; text is sent as typed.
+enum class MacroStepKind {
+    SendText,        // `text` as typed (UTF-8), then Enter when `appendEnter`
+    SendKey,         // `text` names one key: see macroKeyNames()
+    WaitFor,         // wait until `text` (literal or regex) appears in the pane's output, at most `timeoutMs`
+    Pause,           // wait `timeoutMs`
+    SendCredential,  // the saved secret of the pane's own saved session (by reference; nothing is stored), then Enter
+    Stop             // end the macro here (successfully)
+};
+struct MacroStep {
+    MacroStepKind kind = MacroStepKind::SendText;
+    std::string text;        // SendText: the text; SendKey: the key name; WaitFor: the pattern; otherwise empty
+    bool regex = false;      // WaitFor only
+    int timeoutMs = 10000;   // WaitFor: 100..600000; Pause: 10..600000
+    bool appendEnter = false;  // SendText and SendCredential
+    friend bool operator==(const MacroStep&, const MacroStep&) = default;
+};
+inline constexpr std::size_t kMaxMacroSteps = 256;
+inline constexpr std::size_t kMaxMacroText = 4096;
+
+/// A named, reusable macro (global; buttons attach it globally or to one session).
+struct Macro {
+    Id id;
+    std::string name;
+    std::string description;
+    std::vector<MacroStep> steps;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
+
+/// A button of the button bar. Global (no session) or shown only for panes of one saved session. It either runs a
+/// macro or sends a fixed string, always to the active pane; other panes only through an explicit target choice.
+enum class ButtonAction { RunMacro, SendText };
+struct MacroButton {
+    Id id;
+    std::string label;
+    std::optional<Id> sessionId;  // nullopt: global
+    ButtonAction action = ButtonAction::SendText;
+    std::optional<Id> macroId;    // RunMacro only
+    std::string sendText;         // SendText only
+    bool appendEnter = false;     // SendText only
+    std::int64_t sortOrder = 0;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
+inline constexpr std::size_t kMaxButtons = 200;
+
+/// Key names a SendKey step accepts ("Enter", "Tab", "Escape", "Backspace", "Up", "Down", "Left", "Right", "Home",
+/// "End", "PageUp", "PageDown", "Insert", "Delete", "F1".."F12", "Ctrl+A".."Ctrl+Z", "Ctrl+[", "Ctrl+\\", "Ctrl+]").
+[[nodiscard]] const std::vector<std::string>& macroKeyNames();
+[[nodiscard]] bool isMacroKeyName(const std::string& name);
+[[nodiscard]] const char* toDb(MacroStepKind v) noexcept;
+[[nodiscard]] std::optional<MacroStepKind> macroStepFromDb(const std::string& s) noexcept;
+[[nodiscard]] const char* toDb(ButtonAction v) noexcept;
+[[nodiscard]] std::optional<ButtonAction> buttonActionFromDb(const std::string& s) noexcept;
+
 /// Application-wide settings (kept apart from per-session settings).
 struct ApplicationSettings {
     Id defaultProfileId = kDefaultProfileId;

@@ -47,6 +47,8 @@ class QuickConnectDialog;
 class SessionBrowser;
 class SftpBrowser;
 class SftpController;
+class ButtonBar;
+class MacroEditorDialog;
 class ForwardingController;
 class ForwardingView;
 class TerminalView;
@@ -82,6 +84,12 @@ public:
 #endif
     [[nodiscard]] QAction* zmodemAutoDetectAction() const noexcept { return m_xferAutoDetect; }
     [[nodiscard]] QAction* action(ActionId id) const;
+    /// The button bar (exists once a session manager is set).
+    [[nodiscard]] ButtonBar* buttonBar() const noexcept { return m_buttonBar; }
+    // Macros (Phase 10): recording of the active pane's typed input, then a review before anything is saved.
+    void startMacroRecording();
+    void stopMacroRecording();
+    void openMacroManager();
     /// Every action the command palette may offer (it shows only the enabled ones).
     [[nodiscard]] QList<QAction*> paletteActions() const;
 
@@ -96,6 +104,12 @@ public:
     // Quick Connect dialog, optionally pre-filled from an ssh:// URI or user@host text.
     void quickConnect(const QString& prefill = {});
     void quickConnectOther(const QuickConnectDialog& dialog);
+
+signals:
+    /// The review of a recording is about to be shown (tests answer it).
+    void macroReviewShown(st::ui::MacroEditorDialog* dialog);
+
+public:
 
     void setDataDirectory(const QString& dir);
     // The manager is not owned and must outlive the window. nullptr leaves the application without persistence.
@@ -162,6 +176,9 @@ private:
     std::unordered_map<std::uint64_t, st::workspace::PaneId> m_xferPanes;  // transfer id -> pane
 #endif
     QAction* m_xferAutoDetect = nullptr;
+    ButtonBar* m_buttonBar = nullptr;
+    void editButton(const st::sessions::MacroButton& button);
+    [[nodiscard]] std::optional<std::pair<std::string, QString>> activeSavedSession() const;
     std::unordered_map<int, QAction*> m_actions;
     QActionGroup* m_broadcastGroup = nullptr;
     std::array<QAction*, 4> m_broadcastActions{};

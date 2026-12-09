@@ -1,5 +1,6 @@
 #include "sessions/Model.h"
 
+#include <algorithm>
 #include <random>
 
 namespace st::sessions {
@@ -408,6 +409,55 @@ std::optional<LogonSendKind> logonSendFromDb(const std::string& s) noexcept {
 std::optional<LogFormat> logFormatFromDb(const std::string& s) noexcept {
     if (s == "raw") return LogFormat::Raw;
     if (s == "plain") return LogFormat::PlainText;
+    return std::nullopt;
+}
+
+const std::vector<std::string>& macroKeyNames() {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> n = {"Enter", "Tab", "Escape", "Backspace", "Up", "Down", "Left", "Right", "Home", "End",
+                                      "PageUp", "PageDown", "Insert", "Delete"};
+        for (int i = 1; i <= 12; ++i) n.push_back("F" + std::to_string(i));
+        for (char c = 'A'; c <= 'Z'; ++c) n.push_back(std::string("Ctrl+") + c);
+        n.push_back("Ctrl+[");
+        n.push_back("Ctrl+\\");
+        n.push_back("Ctrl+]");
+        return n;
+    }();
+    return names;
+}
+
+bool isMacroKeyName(const std::string& name) {
+    const auto& n = macroKeyNames();
+    return std::find(n.begin(), n.end(), name) != n.end();
+}
+
+const char* toDb(MacroStepKind v) noexcept {
+    switch (v) {
+        case MacroStepKind::SendText: return "text";
+        case MacroStepKind::SendKey: return "key";
+        case MacroStepKind::WaitFor: return "wait";
+        case MacroStepKind::Pause: return "pause";
+        case MacroStepKind::SendCredential: return "credential";
+        case MacroStepKind::Stop: return "stop";
+    }
+    return "text";
+}
+
+std::optional<MacroStepKind> macroStepFromDb(const std::string& s) noexcept {
+    if (s == "text") return MacroStepKind::SendText;
+    if (s == "key") return MacroStepKind::SendKey;
+    if (s == "wait") return MacroStepKind::WaitFor;
+    if (s == "pause") return MacroStepKind::Pause;
+    if (s == "credential") return MacroStepKind::SendCredential;
+    if (s == "stop") return MacroStepKind::Stop;
+    return std::nullopt;
+}
+
+const char* toDb(ButtonAction v) noexcept { return v == ButtonAction::RunMacro ? "macro" : "text"; }
+
+std::optional<ButtonAction> buttonActionFromDb(const std::string& s) noexcept {
+    if (s == "macro") return ButtonAction::RunMacro;
+    if (s == "text") return ButtonAction::SendText;
     return std::nullopt;
 }
 

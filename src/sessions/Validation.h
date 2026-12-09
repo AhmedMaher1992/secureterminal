@@ -20,6 +20,10 @@ struct ValidationContext {
 [[nodiscard]] std::vector<Issue> validate(const SavedSession& session, const ValidationContext& context = {});
 [[nodiscard]] std::vector<Issue> validate(const TerminalProfile& profile);
 [[nodiscard]] std::vector<Issue> validateFolderName(const std::string& name);
+/// Macros (Phase 10): name, 1..256 steps, every step from the vocabulary with its limits; wait patterns are compiled and
+/// timed like highlight patterns. Buttons: label, and exactly one of macro or text.
+[[nodiscard]] std::vector<Issue> validate(const Macro& macro);
+[[nodiscard]] std::vector<Issue> validate(const MacroButton& button);
 [[nodiscard]] std::vector<Issue> validateSessionName(const std::string& name);
 
 [[nodiscard]] bool hasErrors(const std::vector<Issue>& issues) noexcept;

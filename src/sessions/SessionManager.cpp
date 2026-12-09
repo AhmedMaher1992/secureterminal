@@ -99,6 +99,8 @@ Result<std::unique_ptr<SessionManager>> SessionManager::open(const std::filesyst
     m->m_sessions = std::make_unique<SessionRepository>(*m->m_db);
     m->m_folders = std::make_unique<FolderRepository>(*m->m_db);
     m->m_profiles = std::make_unique<ProfileRepository>(*m->m_db);
+    m->m_macros = std::make_unique<MacroRepository>(*m->m_db);
+    m->m_buttons = std::make_unique<ButtonRepository>(*m->m_db);
     m->m_settings = std::make_unique<SettingsRepository>(*m->m_db);
     m->m_workspaceState = std::make_unique<WorkspaceStateRepository>(*m->m_db);
     m->m_credentialRecords = std::make_unique<CredentialRepository>(*m->m_db);
@@ -628,6 +630,134 @@ Status SessionManager::deleteProfile(const Id& id) {
         notify(Change::Kind::Profiles);
         notify(Change::Kind::Sessions);
     }
+    return status;
+}
+
+// ------------------------------------------------------------------------------------------- macros, buttons
+
+Result<std::vector<Macro>> SessionManager::listMacros() {
+    return guarded([&]() -> Result<std::vector<Macro>> { return m_macros->loadAll(); });
+}
+
+Result<Macro> SessionManager::getMacro(const Id& id) {
+    return guarded([&]() -> Result<Macro> {
+        if (auto m = m_macros->get(id)) return std::move(*m);
+        return makeError(ErrorCode::NotFound, "The macro no longer exists.");
+    });
+}
+
+Result<Macro> SessionManager::createMacro(Macro m) {
+    m.name = trimmed(m.name);
+    if (auto issues = validate(m); hasErrors(issues)) return validationError(std::move(issues));
+    auto result = guarded([&]() -> Result<Macro> {
+        Transaction tx(*m_db);
+        if (m_macros->nameExists(m.name, std::nullopt)) return makeError(ErrorCode::Duplicate, "A macro named '" + m.name + "' already exists.");
+        m.id = newId();
+        m.createdAt = m.modifiedAt = m_clock();
+        m_macros->insert(m);
+        tx.commit();
+        ST_INFO(kLog, "created macro {} ({} steps)", m.id, m.steps.size());
+        return m;
+    });
+    if (result.ok()) notify(Change::Kind::Macros);
+    return result;
+}
+
+Result<Macro> SessionManager::updateMacro(Macro m) {
+    m.name = trimmed(m.name);
+    if (auto issues = validate(m); hasErrors(issues)) return validationError(std::move(issues));
+    auto result = guarded([&]() -> Result<Macro> {
+        Transaction tx(*m_db);
+        const auto old = m_macros->get(m.id);
+        if (!old) return makeError(ErrorCode::NotFound, "The macro no longer exists.");
+        if (m_macros->nameExists(m.name, m.id)) return makeError(ErrorCode::Duplicate, "A macro named '" + m.name + "' already exists.");
+        m.createdAt = old->createdAt;
+        m.modifiedAt = m_clock();
+        m_macros->update(m);
+        tx.commit();
+        ST_INFO(kLog, "updated macro {} ({} steps)", m.id, m.steps.size());
+        return m;
+    });
+    if (result.ok()) notify(Change::Kind::Macros);
+    return result;
+}
+
+Status SessionManager::deleteMacro(const Id& id) {
+    bool hadButtons = false;
+    auto status = guarded([&]() -> Status {
+        Transaction tx(*m_db);
+        const auto buttons = m_buttons->loadAll();
+        hadButtons = std::any_of(buttons.begin(), buttons.end(), [&](const MacroButton& b) { return b.macroId == id; });
+        if (!m_macros->remove(id)) return makeError(ErrorCode::NotFound, "The macro no longer exists.");  // its buttons go with it (CASCADE)
+        tx.commit();
+        ST_INFO(kLog, "deleted macro {}", id);
+        return Status();
+    });
+    if (status.ok()) {
+        notify(Change::Kind::Macros);
+        if (hadButtons) notify(Change::Kind::Buttons);
+    }
+    return status;
+}
+
+Result<std::vector<MacroButton>> SessionManager::listButtons() {
+    return guarded([&]() -> Result<std::vector<MacroButton>> { return m_buttons->loadAll(); });
+}
+
+namespace {
+// The references of a button must exist (the foreign keys would refuse it too, with a less helpful message).
+std::optional<Error> missingButtonTarget(SessionRepository& sessions, MacroRepository& macros, const MacroButton& b) {
+    if (b.sessionId && !sessions.get(*b.sessionId)) return makeError(ErrorCode::NotFound, "The session of this button no longer exists.");
+    if (b.macroId && !macros.get(*b.macroId)) return makeError(ErrorCode::NotFound, "The macro of this button no longer exists.");
+    return std::nullopt;
+}
+}  // namespace
+
+Result<MacroButton> SessionManager::createButton(MacroButton b) {
+    b.label = trimmed(b.label);
+    if (auto issues = validate(b); hasErrors(issues)) return validationError(std::move(issues));
+    auto result = guarded([&]() -> Result<MacroButton> {
+        Transaction tx(*m_db);
+        if (auto missing = missingButtonTarget(*m_sessions, *m_macros, b)) return std::move(*missing);
+        if (m_buttons->count() >= static_cast<std::int64_t>(kMaxButtons)) return makeError(ErrorCode::Validation, "There can be at most 200 buttons.");
+        b.id = newId();
+        b.sortOrder = m_buttons->nextSortOrder();
+        b.createdAt = b.modifiedAt = m_clock();
+        m_buttons->insert(b);
+        tx.commit();
+        ST_INFO(kLog, "created button {}", b.id);
+        return b;
+    });
+    if (result.ok()) notify(Change::Kind::Buttons);
+    return result;
+}
+
+Result<MacroButton> SessionManager::updateButton(MacroButton b) {
+    b.label = trimmed(b.label);
+    if (auto issues = validate(b); hasErrors(issues)) return validationError(std::move(issues));
+    auto result = guarded([&]() -> Result<MacroButton> {
+        Transaction tx(*m_db);
+        const auto old = m_buttons->get(b.id);
+        if (!old) return makeError(ErrorCode::NotFound, "The button no longer exists.");
+        if (auto missing = missingButtonTarget(*m_sessions, *m_macros, b)) return std::move(*missing);
+        b.createdAt = old->createdAt;
+        b.modifiedAt = m_clock();
+        m_buttons->update(b);
+        tx.commit();
+        return b;
+    });
+    if (result.ok()) notify(Change::Kind::Buttons);
+    return result;
+}
+
+Status SessionManager::deleteButton(const Id& id) {
+    auto status = guarded([&]() -> Status {
+        Transaction tx(*m_db);
+        if (!m_buttons->remove(id)) return makeError(ErrorCode::NotFound, "The button no longer exists.");
+        tx.commit();
+        return Status();
+    });
+    if (status.ok()) notify(Change::Kind::Buttons);
     return status;
 }
 

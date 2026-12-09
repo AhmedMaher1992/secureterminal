@@ -231,7 +231,8 @@ SessionBrowser::SessionBrowser(SessionManager& manager, std::vector<st::shell::S
 
     // Changes made anywhere (editor, other windows of the application) refresh the tree once per event-loop turn.
     m_observer = m_manager.addObserver([this](const Change& c) {
-        if (c.kind == Change::Kind::Settings || c.kind == Change::Kind::Profiles || m_reloadPending) return;
+        if (c.kind == Change::Kind::Settings || c.kind == Change::Kind::Profiles || c.kind == Change::Kind::Macros ||
+            c.kind == Change::Kind::Buttons || m_reloadPending) return;
         m_reloadPending = true;
         QTimer::singleShot(0, this, [this] {
             m_reloadPending = false;

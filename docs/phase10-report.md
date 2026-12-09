@@ -275,3 +275,77 @@ cancelled and the pane usable. Both protocols.
   virtual package `.lrzsz-build` and removed again in the same image layer: the test image does not contain it. The
   resolved package list was not captured in a log at the time, and checking it now would need network access.
 * Nothing else; all later image builds used the layer cache (`ST_TEST_DOCKER_OFFLINE=1`).
+
+## Part 6: macros, recording and the button bar
+
+Design and security review: `docs/sessions/macros.md`. Summary:
+
+* **Model** (`sessions/Model.h`): `Macro` (name, description, up to 256 `MacroStep`s: send text, send key, wait for text
+  or regex with timeout, pause, send the pane's saved password by reference, stop) and `MacroButton` (global or one
+  session; runs a macro or sends text). Validation (`sessions/Validation.cpp`) keeps steps to the vocabulary and its
+  limits; wait patterns go through the same compile-and-time check as highlight patterns.
+* **Storage**: migration 11 (`macros`, `macro_steps`, `macro_buttons`; CHECKs: a credential step holds no text, a
+  button has exactly one action; CASCADE from sessions and macros). `MacroRepository`, `ButtonRepository`,
+  `SessionManager::{list,get,create,update,delete}Macro` and `...Button`, change notifications `Macros` / `Buttons`.
+* **Export/import**: format 3 (macros by kind, buttons by session key and macro name, a key per session); 1 and 2 still
+  read; never a secret or a credential reference; the preview treats macros like profiles (same name and steps:
+  already there; different: conflict, skipped by default) and identical global buttons as already there.
+* **Runner** (`ui/MacroRunner`): one per pane, owned by `WorkspaceController`, built like `LogonRunner` (it reuses its
+  escape-stripping and its match/consume/timeout model). Cancel and the status bar above the terminal (`PaneFrame`).
+  Writes only to its own pane. Refused while a transfer owns the pane, cancelled when one starts, checked before every
+  send. The unencrypted-connection question before a saved password (shared with logon actions:
+  `WorkspaceController::confirmCleartextSecret`).
+* **Recorder** (`ui/MacroRecorder`): typed and pasted input of the recording pane, tapped in
+  `WorkspaceController::routeKeyboardInput` / `routePasteInput`; every input is checked against the secret-prompt
+  guard and dropped (only counted) at a password prompt. Stopping opens the review (the macro editor with a note);
+  nothing is stored before Save.
+* **Button bar** (`ui/ButtonBar`): global buttons, then the active session's; right-click Run on Several Panes / Edit /
+  Delete; "+" for New Button and Manage. Palette: "Button: x", "Macro: Run "x"", "Macro: Run "x" on Several Panes...",
+  and the Macros actions (Start Recording, Stop Recording and Review, Cancel the Running Macro, Manage, View: Button
+  Bar). Several panes only through `TargetDialog`: active pane checked, broadcast warning from two panes on, default
+  Cancel.
+
+### Change to an existing rule
+
+The secret-prompt guard (`isSensitivePrompt`, used by broadcast input since Phase 5 and now by the recorder) only
+recognised lines ending in "password:", "passphrase:", "verification code:" or "one-time code:". sudo's
+"[sudo] password for alice:" and ssh's "Enter passphrase for key '...':" were not detected, so broadcast input was not
+suspended there either. It now also matches a line that contains "password for " or "passphrase for " and ends with
+":". Found by `test_macro_ui::recordingSkipsSecretPromptsAndIsReviewed` (failed before the change: no input was counted
+as skipped).
+
+### Tests
+
+| Suite | Result (Debug) |
+|---|---|
+| `test_macros` | 8 passed (6 tests), 0 failed, 0 skipped |
+| `test_macro_runner` | 12 passed (10 tests), 0 failed, 0 skipped |
+| `test_macro_ui` | 8 passed (6 tests), 0 failed, 0 skipped |
+| `test_portability` | updated for format 3 (version 4 is now the refused "newer" one) |
+
+Full Debug suite with Docker after Part 6 (`build/p10/part6-debug.txt`): **78 of 78 passed** in 1,026 s; QtTest totals
+over 71 suites: 1,274 passed, 0 failed, 2 skipped (`test_localshell`: vim.exe and pwsh.exe not installed), 2 XFAIL
+(lrzsz EOT, Part 5).
+
+### Rules of Part 6, each with a test that fails without it
+
+Checked by mutation (`build/p10/mutations-p6.txt`), source restored after each:
+
+| Rule | Mutation | Test | Result |
+|---|---|---|---|
+| The recorder never keeps input typed at a secret prompt | input at the prompt is counted but recorded | `test_macro_runner::inputAtASecretPromptIsNeverRecorded` | fails as required |
+| The recording pane asks the guard for every input | the controller passes "no prompt" | `test_macro_ui::recordingSkipsSecretPromptsAndIsReviewed` | fails as required |
+| A credential step over an unencrypted connection asks first | the question is not installed | `test_macro_ui::credentialStepsAskBeforeCleartext` | fails as required |
+| A macro never runs while a file transfer owns the pane | the start refusal, the cancel on transfer start and the runner's check removed | `test_macro_ui::fileTransfersAndMacrosNeverOverlap` | fails as required |
+| Other panes only through an explicit choice | a click acts on every connected pane | `test_macro_ui::severalPanesNeedAnExplicitChoiceWithTheWarning` | fails as required |
+| A credential step holds no text (validation) | the check removed | `test_macros::validationKeepsMacrosToTheVocabulary` | fails as required |
+| An imported credential step with text is refused | the importer check removed | `test_macros::hostileImportsAreRefused` | fails as required |
+
+### Environment events during Part 6
+
+* Microsoft Defender quarantined `build\tests\Debug\test_macro_ui.exe` three times as it was linked
+  (`Trojan:Win64/MeduzaStealer.BSA!MTB`, a machine-learning detection; 2026-12-07 22:36-22:37). The test records
+  keystrokes, reads a saved secret and opens sockets in one executable. No other binary was flagged. The user added a
+  Defender exclusion for the build directory; nothing on the machine was changed by the agent.
+* Docker Desktop had restarted (2026-12-09 12:04) and held no containers; `securet-keepalive` was recreated from the
+  local `alpine:3.20` image with `--pull never`. No network access.

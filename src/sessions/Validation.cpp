@@ -346,6 +346,72 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
     return out;
 }
 
+// Text a macro or button sends: what a user could type (tab allowed; other control keys are SendKey steps).
+static bool hasControlExceptTab(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return (c < 0x20 && c != 0x09) || c == 0x7f; });
+}
+
+std::vector<Issue> validate(const Macro& m) {
+    std::vector<Issue> out;
+    checkName(out, "name", m.name, "Macro");
+    if (m.description.size() > 1024) error(out, "description", "The description is too long (1024 bytes at most)");
+    if (m.steps.empty()) error(out, "steps", "A macro needs at least one step");
+    if (m.steps.size() > kMaxMacroSteps) error(out, "steps", "A macro can have at most 256 steps");
+    for (std::size_t i = 0; i < m.steps.size() && i < kMaxMacroSteps; ++i) {
+        const MacroStep& step = m.steps[i];
+        const std::string field = "steps[" + std::to_string(i) + "]";
+        const std::string n = "Step " + std::to_string(i + 1) + ": ";
+        const bool takesEnter = step.kind == MacroStepKind::SendText || step.kind == MacroStepKind::SendCredential;
+        if (step.appendEnter && !takesEnter) error(out, field, n + "only text and credential steps can add Enter");
+        if (step.regex && step.kind != MacroStepKind::WaitFor) error(out, field, n + "only a wait step can use a regular expression");
+        switch (step.kind) {
+            case MacroStepKind::SendText:
+                if (step.text.empty()) error(out, field, n + "the text to send is empty");
+                else if (step.text.size() > kMaxMacroText) error(out, field, n + "the text is too long (4096 bytes at most)");
+                else if (hasControlExceptTab(step.text)) error(out, field, n + "the text contains control characters (use a key step)");
+                break;
+            case MacroStepKind::SendKey:
+                if (!isMacroKeyName(step.text)) error(out, field, n + "unknown key \"" + step.text.substr(0, 32) + "\"");
+                break;
+            case MacroStepKind::WaitFor:
+                if (step.timeoutMs < 100 || step.timeoutMs > 600000) error(out, field, n + "the timeout must be between 0.1 and 600 seconds");
+                if (const auto check = checkPattern(step.text, step.regex, true); !check.ok) error(out, field, n + check.error);
+                break;
+            case MacroStepKind::Pause:
+                if (step.timeoutMs < 10 || step.timeoutMs > 600000) error(out, field, n + "a pause must be between 0.01 and 600 seconds");
+                if (!step.text.empty()) error(out, field, n + "a pause has no text");
+                break;
+            case MacroStepKind::SendCredential:
+                // A reference to the pane's saved secret: the step itself can never hold one.
+                if (!step.text.empty()) error(out, field, n + "a credential step has no text (it sends the session's saved secret)");
+                break;
+            case MacroStepKind::Stop:
+                if (!step.text.empty()) error(out, field, n + "a stop step has no text");
+                break;
+        }
+    }
+    return out;
+}
+
+std::vector<Issue> validate(const MacroButton& b) {
+    std::vector<Issue> out;
+    const std::string label = trimmed(b.label);
+    if (label.empty()) error(out, "label", "A button needs a label");
+    else if (label.size() > 64) error(out, "label", "The label is too long (64 bytes at most)");
+    else if (hasControl(label)) error(out, "label", "The label contains control characters");
+    if (b.sessionId && !isValidId(*b.sessionId)) error(out, "sessionId", "The button refers to an invalid session");
+    if (b.action == ButtonAction::RunMacro) {
+        if (!b.macroId || !isValidId(*b.macroId)) error(out, "macroId", "Choose the macro the button runs");
+        if (!b.sendText.empty() || b.appendEnter) error(out, "sendText", "A macro button sends no text of its own");
+    } else {
+        if (b.macroId) error(out, "macroId", "A text button runs no macro");
+        if (b.sendText.empty()) error(out, "sendText", "The text to send is empty");
+        else if (b.sendText.size() > kMaxMacroText) error(out, "sendText", "The text is too long (4096 bytes at most)");
+        else if (hasControlExceptTab(b.sendText)) error(out, "sendText", "The text contains control characters");
+    }
+    return out;
+}
+
 bool wouldCreateCycle(const std::vector<Folder>& folders, const Id& folder, const std::optional<Id>& newParent) {
     if (!newParent) {
         return false;
