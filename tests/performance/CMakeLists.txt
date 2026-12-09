@@ -44,3 +44,9 @@ if(ST_HAVE_SSH)
     target_link_libraries(bench_forwarding PRIVATE st_forwarding st_sftp st_ssh st_ui Qt6::Core Qt6::Test psapi ws2_32)
     st_apply_compiler_settings(bench_forwarding)
 endif()
+
+# Phase 11: macro wait steps during an output flood (raw TCP pane against a loopback flood peer).
+add_executable(bench_macros bench_macros.cpp)
+target_include_directories(bench_macros PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../unit)
+target_link_libraries(bench_macros PRIVATE st_ui st_sessions st_conn st_workspace Qt6::Widgets Qt6::Test ws2_32)
+st_apply_compiler_settings(bench_macros)

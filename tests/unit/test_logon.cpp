@@ -93,14 +93,34 @@ private slots:
             ++fetched;
             return st::security::SecureString("pw-ZX-41");
         });
-        QSignalSpy sent(&r, &LogonRunner::sendRequested);
+        // The bytes are valid during the signal only (the runner wipes its copy of a secret afterwards): copy them.
+        QByteArrayList sent;
+        connect(&r, &LogonRunner::sendRequested, &r, [&](const QByteArray& b) { sent << QByteArray(b.constData(), b.size()); });
         r.start();
         r.feed("user:");
         QCOMPARE(fetched, 0);
         r.feed("password:");
         QCOMPARE(fetched, 1);
-        QCOMPARE(sent.at(1).at(0).toByteArray(), QByteArray("pw-ZX-41\r"));
+        QCOMPARE(sent.at(1), QByteArray("pw-ZX-41\r"));
         QVERIFY(!r.statusText().contains("pw-ZX-41"));
+    }
+
+    // Phase 11 review fix 6: the runner's own copy of the secret is wiped once the send returned.
+    void theRunnersCopyOfTheSecretIsWiped() {
+        LogonRunner r({secretStep("password:"), step("$", "ls")},
+                      [] { return std::optional<st::security::SecureString>(st::security::SecureString("pw-ZX-41")); });
+        QByteArrayList deep, shallow;
+        connect(&r, &LogonRunner::sendRequested, &r, [&](const QByteArray& b) {
+            deep << QByteArray(b.constData(), b.size());
+            shallow << b;  // shares the runner's buffer
+        });
+        r.start();
+        r.feed("password:");
+        r.feed("$");
+        QCOMPARE(deep, QByteArrayList({"pw-ZX-41\r", "ls\r"}));
+        QCOMPARE(shallow.at(0).size(), qsizetype(9));
+        QVERIFY2(shallow.at(0).count('\0') == shallow.at(0).size(), shallow.at(0).toHex().constData());
+        QCOMPARE(shallow.at(1), QByteArray("ls\r"));  // ordinary text is left alone
     }
 
     void missingSecretStopsTheScript() {

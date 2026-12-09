@@ -154,9 +154,18 @@ bool isSafeLocalFileName(std::string_view name) {
     if (name.back() == '.' || name.back() == ' ') {
         return false;
     }
+    // Device names (Phase 11, measured on Windows 11 10.0.26300 and taken together with what older Windows versions
+    // do): the part before the first dot, without trailing spaces ("CON .txt"), compared case-insensitively. Refused
+    // everywhere, also where this Windows build would create a plain file, so a name is never a device on any system.
     std::string stem(name.substr(0, name.find('.')));
-    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    static const char* const reserved[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return static_cast<char>(c < 0x80 ? std::toupper(c) : c); });
+    static const char* const reserved[] = {
+        "CON",  "PRN",  "AUX",  "NUL",  "CONIN$", "CONOUT$",
+        "COM0", "COM1", "COM2", "COM3", "COM4",   "COM5",   "COM6", "COM7", "COM8", "COM9",
+        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4",   "LPT5",   "LPT6", "LPT7", "LPT8", "LPT9",
+        // COM and LPT with a superscript digit (U+00B9, U+00B2, U+00B3 in UTF-8)
+        "COM\xc2\xb9", "COM\xc2\xb2", "COM\xc2\xb3", "LPT\xc2\xb9", "LPT\xc2\xb2", "LPT\xc2\xb3"};
     return std::none_of(std::begin(reserved), std::end(reserved), [&](const char* r) { return stem == r; });
 }
 

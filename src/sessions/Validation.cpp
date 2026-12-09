@@ -384,6 +384,10 @@ std::vector<Issue> validate(const Macro& m) {
             case MacroStepKind::SendCredential:
                 // A reference to the pane's saved secret: the step itself can never hold one.
                 if (!step.text.empty()) error(out, field, n + "a credential step has no text (it sends the session's saved secret)");
+                // It answers a prompt: the secret is only sent right after the macro saw the prompt it waited for.
+                if (i == 0 || m.steps[i - 1].kind != MacroStepKind::WaitFor) {
+                    error(out, field, n + "a \"Send saved password\" step must directly follow a wait step (the prompt it answers)");
+                }
                 break;
             case MacroStepKind::Stop:
                 if (!step.text.empty()) error(out, field, n + "a stop step has no text");

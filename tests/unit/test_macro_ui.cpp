@@ -316,6 +316,66 @@ private slots:
         close(c);
     }
 
+    // Phase 11 review fix 4: the editor says while editing that a "Send saved password" step must directly follow a
+    // wait step, and refuses to save such a macro with the same reason.
+    void theEditorExplainsWhereASavedPasswordStepMayGo() {
+        MacroEditorDialog editor(*m_manager, macro("blind", {text("su -"), credential()}), QString());
+        editor.setQuiet(true);
+        QVERIFY(!editor.hintLabel()->isHidden());
+        QVERIFY2(editor.hintLabel()->text().contains("Step 2") && editor.hintLabel()->text().contains("Wait for"),
+                 qPrintable(editor.hintLabel()->text()));
+        QVERIFY(!editor.save());
+        QVERIFY2(editor.lastError().contains("directly follow a wait step"), qPrintable(editor.lastError()));
+        editor.setSteps({text("su -"), wait("Password:"), credential()});
+        QVERIFY(editor.hintLabel()->isHidden());
+        QVERIFY2(editor.save(), qPrintable(editor.lastError()));
+        QVERIFY(m_manager->deleteMacro(editor.macro().id).ok());
+    }
+
+    // Phase 11 review fix 2: a prompt that echoes an asterisk per key ("[sudo] password for me: ***") stays secret until
+    // Enter, Ctrl+C or Ctrl+D; none of the answer reaches the recording.
+    void recordingStaysSecretWhileThePromptEchoes() {
+        Remote r("$ ", {{"sudo -v\r", "[sudo] password for me: "}});
+        st::app::Settings settings(m_dir.filePath("rec-echo.ini"));
+        MainWindow w(settings);
+        w.setSessionManager(m_manager.get());
+        WorkspaceController& c = w.controller();
+        const auto pane = openRaw(c, r.port());
+        QVERIFY(pane);
+        auto* session = c.terminal(*pane)->session();
+        w.updateActions();
+        w.action(ActionId::MacroRecord)->trigger();
+        QVERIFY(c.isRecording());
+        c.routeKeyboardInput(*pane, "sudo -v\r");
+        QTRY_VERIFY_WITH_TIMEOUT(screenText(c.terminal(*pane)).contains("password for me:"), 5000);
+        for (const char key : QByteArray("hunter2")) {
+            c.routeKeyboardInput(*pane, QByteArray(1, key));
+            session->feedNow("*");  // the server's echo
+        }
+        c.routeKeyboardInput(*pane, "\r");
+        session->feedNow("\r\n$ ");
+        c.routeKeyboardInput(*pane, "su -\r");
+        session->feedNow("\r\nPassword: ");
+        for (const char key : QByteArray("toor")) {
+            c.routeKeyboardInput(*pane, QByteArray(1, key));
+            session->feedNow("#");
+        }
+        c.routeKeyboardInput(*pane, "\x03");  // Ctrl+C ends the answer as well
+        session->feedNow("\r\n$ ");
+        c.routeKeyboardInput(*pane, "uptime\r");
+        QStringList rows;
+        connect(&w, &MainWindow::macroReviewShown, this, [&](MacroEditorDialog* dialog) {
+            QTimer::singleShot(0, dialog, [&, dialog] {
+                for (int i = 0; i < dialog->stepTable()->rowCount(); ++i) rows << dialog->stepTable()->item(i, 1)->text();
+                dialog->reject();
+            });
+        });
+        w.action(ActionId::MacroStopRecording)->trigger();
+        QVERIFY2(rows.join('|').indexOf("unter2") < 0 && rows.join('|').indexOf("oor") < 0, qPrintable(rows.join('|')));
+        QCOMPARE(rows, QStringList({"sudo -v", "su -", "uptime"}));
+        close(c);
+    }
+
     // Global buttons always, a session's buttons only while one of its panes is active; buttons and macros are palette
     // commands; a click acts on the active pane only.
     void theBarFollowsTheActiveSessionAndIsInThePalette() {

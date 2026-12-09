@@ -1,5 +1,13 @@
 // Pure tests: remote path handling, value types, the SFTP state machine and the transfer scheduling policy.
+#include <QDir>
+#include <QTemporaryDir>
 #include <QtTest>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "sftp/SftpPath.h"
 #include "sftp/SftpTransferManager.h"
@@ -124,6 +132,55 @@ private slots:
         for (const char* ok : {"report.pdf", "\xc3\xa9\xe4\xb8\xad.txt", "with space.txt", ".hidden", "a.b.c", "CONSOLE.txt", "nul_not"}) QVERIFY2(isSafeLocalFileName(ok), ok);
         for (const char* bad : {"..\\escape.txt", "a\\b", "C:", "stream:ads", "CON", "con.txt", "NUL", "LPT1.log", "trailingdot.", "trailingspace ", "q?.txt", "a*b", "x|y", "..", ".", ""}) QVERIFY2(!isSafeLocalFileName(bad), bad);
         QVERIFY(!isSafeLocalFileName(std::string("a\x01" "b")));
+    }
+
+    // Phase 11 review fix 6: names Windows treats as a device, measured on this machine. For each candidate, Windows is
+    // asked whether the bare name is a device (GetFullPathNameW gives \\.\NAME), and the name is created in a temporary
+    // folder (the entry that appears must have exactly that name and be a plain file). A name the check accepts must be
+    // neither a device nor renamed. Names of older Windows versions (CON.txt, "CON .txt", COM0, LPT0), which this build
+    // creates as plain files, stay refused: the check is the union, so a download is refused everywhere.
+    void windowsDeviceNamesAreRefused() {
+        const char* const conservative[] = {"CON", "con.txt", "CON .txt", "NUL .log", "nul.tar.gz", "PRN  .x", "aux",
+                                            "CONIN$", "conin$.txt", "CONOUT$", "CONOUT$.log", "COM0", "COM0.txt", "com0 .txt", "LPT0",
+                                            "LPT0.txt", "COM1", "LPT9.log", "COM\xc2\xb9", "COM\xc2\xb2.txt", "COM\xc2\xb3", "LPT\xc2\xb9",
+                                            "LPT\xc2\xb2.log", "LPT\xc2\xb3", "CON  ", "AUX.", "CONIN$ "};
+        for (const char* bad : conservative) QVERIFY2(!isSafeLocalFileName(bad), bad);
+        for (const char* ok : {"COM10", "LPT10", "CONERR$", "CLOCK$", "KEYBD$", "CONIN", "CONX", "ACON", "CON1", "COM1A", "NUL-x",
+                               "console.log", "com\xc2\xb9x"}) {
+            QVERIFY2(isSafeLocalFileName(ok), ok);
+        }
+#ifdef _WIN32
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const std::wstring folder = QDir::toNativeSeparators(dir.path()).toStdWString();
+        int devices = 0;
+        for (const char* name : conservative) {
+            const std::wstring wide = QString::fromUtf8(name).toStdWString();
+            wchar_t full[1024];
+            const DWORD len = GetFullPathNameW(wide.c_str(), 1024, full, nullptr);
+            if (std::wstring(full, len).rfind(L"\\\\.\\", 0) == 0) ++devices;  // refused above
+        }
+        for (const char* name : {"COM10", "LPT10", "CONERR$", "CLOCK$", "KEYBD$", "CONIN", "CONX", "ACON", "CON1", "COM1A", "NUL-x",
+                                 "console.log", "com\xc2\xb9x", "report.pdf", "with space.txt"}) {
+            QVERIFY(isSafeLocalFileName(name));
+            const std::wstring wide = QString::fromUtf8(name).toStdWString();
+            wchar_t full[1024];
+            const DWORD len = GetFullPathNameW(wide.c_str(), 1024, full, nullptr);
+            QVERIFY2(std::wstring(full, len).rfind(L"\\\\.\\", 0) != 0, name);  // not a device, also without a folder
+            const std::wstring path = folder + L"\\" + wide;
+            HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            QVERIFY2(h != INVALID_HANDLE_VALUE, name);
+            const DWORD type = GetFileType(h);
+            CloseHandle(h);
+            QCOMPARE(type, DWORD(FILE_TYPE_DISK));
+            const QStringList entries = QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::System);
+            QCOMPARE(entries, QStringList({QString::fromUtf8(name)}));  // exactly this name: nothing stripped or renamed
+            QVERIFY(DeleteFileW((L"\\\\?\\" + path).c_str()));
+        }
+        qInfo("%d of %d refused names are devices as bare names on this Windows build", devices,
+              static_cast<int>(std::size(conservative)));
+        QVERIFY(devices > 0);  // the probe itself works (CON is a device as a bare name everywhere)
+#endif
     }
 
     void numberedNames() {

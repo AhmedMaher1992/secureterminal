@@ -28,7 +28,7 @@ std::optional<std::string> safeLocalName(const std::string& remoteName) {
     return name;
 }
 
-FolderSink::FolderSink(fs::path folder, Ask ask) : m_folder(std::move(folder)), m_ask(std::move(ask)) {}
+FolderSink::FolderSink(fs::path folder, Ask ask, Resume resume) : m_folder(std::move(folder)), m_ask(std::move(ask)), m_resume(resume) {}
 
 FolderSink::~FolderSink() { close(false); }
 
@@ -37,6 +37,7 @@ std::optional<Decision> FolderSink::offer(const FileInfo& info) {
     if (m_xmodemTarget) {  // XMODEM: the user picked the target before the transfer started
         m_target = *m_xmodemTarget;
         m_partial = partialOf(m_target);
+        m_replace = true;  // the user picked this file as the target in the save dialog
         if (!open(false)) return Decision{Decision::Action::Cancel, 0};
         return Decision{};
     }
@@ -60,22 +61,31 @@ Decision FolderSink::resolve(Disposition d) {
         case Disposition::Skip: return Decision{Decision::Action::Skip, 0};
         case Disposition::KeepBoth: {
             const std::string base = toUtf8(m_target.filename());
-            std::error_code ec;
-            for (int n = 1; n < 1000; ++n) {
+            bool found = false;
+            for (int n = 1; n < 1000 && !found; ++n) {
                 const fs::path candidate = m_folder / fromUtf8(st::sftp::numberedName(base, n));
-                if (!fs::exists(candidate, ec)) {
+                std::error_code ec;
+                const bool taken = fs::exists(candidate, ec) || ec;  // a name that cannot be checked counts as taken
+                if (!taken && !fs::exists(partialOf(candidate), ec)) {
                     m_target = candidate;
                     m_partial = partialOf(candidate);
-                    break;
+                    found = true;
                 }
+            }
+            if (!found) {
+                // Never falls back to the original name: that would replace the file the user chose to keep.
+                m_noFreeName.push_back(base);
+                return Decision{Decision::Action::Skip, 0};
             }
             break;
         }
         case Disposition::Write:
         case Disposition::Overwrite: break;
     }
-    // A partial of this name from an interrupted transfer is kept for crash recovery (the engine verifies it first).
-    if (!open(true)) return Decision{Decision::Action::Cancel, 0};
+    m_replace = d == Disposition::Overwrite;
+    // A partial of this name from an interrupted transfer is kept only for a ZMODEM crash recovery, which the engine
+    // verifies against the sender's CRC first (and discards on a mismatch). Every other receive starts empty.
+    if (!open(m_resume == Resume::VerifiedOnly)) return Decision{Decision::Action::Cancel, 0};
     return Decision{};
 }
 
@@ -135,7 +145,13 @@ void FolderSink::close(bool complete) {
     m_out.close();
     std::error_code ec;
     if (complete) {
-        fs::rename(m_partial, m_target, ec);  // replaces only after the user chose to overwrite (or nothing existed)
+        // Replaces only after the user chose Overwrite. A file of this name that appeared meanwhile (Write, Keep both)
+        // is kept, and the received data stays in the partial.
+        if (!m_replace && (fs::exists(m_target, ec) || ec)) {
+            m_results.push_back({m_partial, false});
+            return;
+        }
+        fs::rename(m_partial, m_target, ec);
         m_results.push_back({m_target, !ec});
     } else {
         m_results.push_back({m_partial, false});  // kept for a later crash recovery

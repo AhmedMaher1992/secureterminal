@@ -36,7 +36,11 @@ public:
     /// defers it: the owner calls Engine::decide() later with the result of resolve().
     using Ask = std::function<std::optional<Disposition>(const std::string& name, std::optional<std::uint64_t> size, bool exists)>;
 
-    FolderSink(std::filesystem::path folder, Ask ask);
+    /// Whether a partial left by an interrupted transfer of the same name may be continued. Only a ZMODEM receive can
+    /// verify one (the sender's CRC of the kept range); every other receive starts from an empty file.
+    enum class Resume { Never, VerifiedOnly };
+
+    FolderSink(std::filesystem::path folder, Ask ask, Resume resume = Resume::Never);
     ~FolderSink() override;
 
     std::optional<Decision> offer(const FileInfo& info) override;
@@ -57,6 +61,8 @@ public:
     };
     [[nodiscard]] const std::vector<Done>& results() const noexcept { return m_results; }
     [[nodiscard]] const std::vector<std::string>& refused() const noexcept { return m_refused; }  // unsafe remote names
+    /// Files skipped because "Keep both" found no free numbered name (the existing file was kept).
+    [[nodiscard]] const std::vector<std::string>& noFreeName() const noexcept { return m_noFreeName; }
     [[nodiscard]] const std::filesystem::path& folder() const noexcept { return m_folder; }
 
 private:
@@ -65,6 +71,7 @@ private:
 
     std::filesystem::path m_folder;
     Ask m_ask;
+    Resume m_resume = Resume::Never;
     std::optional<std::filesystem::path> m_xmodemTarget;
     std::filesystem::path m_target;  // final name of the current file
     std::filesystem::path m_partial; // its .stpart
@@ -74,6 +81,8 @@ private:
     bool m_open = false;
     std::vector<Done> m_results;
     std::vector<std::string> m_refused;
+    std::vector<std::string> m_noFreeName;
+    bool m_replace = false;  // the current file may replace an existing one (Overwrite, or the XMODEM target)
 };
 
 /// Sends exactly the files the user picked, in order; nothing else is ever read.

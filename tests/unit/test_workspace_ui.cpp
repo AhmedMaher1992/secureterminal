@@ -855,6 +855,48 @@ private slots:
         QCOMPARE(sourceOut.first().at(0).toByteArray(), QByteArray("safe command"));
     }
 
+    // Phase 11 review fix 2: once a pane shows a password prompt, everything typed into it stays secret until Enter,
+    // Ctrl+C or Ctrl+D reaches it, whatever the server echoes (here: an asterisk per key, as sudo's pwfeedback does).
+    // Broadcast stays suspended for that whole answer, not only for its first key.
+    void broadcastStaysSuspendedUntilTheSecretAnswerEnds() {
+        WorkspaceController c;
+        const PaneId source = openLoop(c);
+        const PaneId other = openLoop(c);
+        QVERIFY(source && other);
+        auto* sourceSession = c.terminal(source)->session();
+        QSignalSpy sourceOut(sourceSession, &st::terminal::TerminalSession::outputReady);
+        QSignalSpy otherOut(c.terminal(other)->session(), &st::terminal::TerminalSession::outputReady);
+        c.setBroadcastMode(BroadcastMode::EntireWorkspace);
+        for (const QByteArray& end : {QByteArray("\r"), QByteArray("\x03"), QByteArray("\x04")}) {
+            sourceSession->feedNow("\r\n[sudo] password for me: ");
+            sourceOut.clear();
+            otherOut.clear();
+            for (const char key : QByteArray("hunter2")) {
+                c.routeKeyboardInput(source, QByteArray(1, key));
+                QCoreApplication::processEvents();
+                sourceSession->feedNow("*");  // the server's echo
+            }
+            c.routeKeyboardInput(source, end);
+            QCOMPARE(sourceOut.count(), 8);
+            QVERIFY2(otherOut.isEmpty(), qPrintable(QStringLiteral("%1 secret inputs were broadcast (end %2)")
+                                                        .arg(otherOut.count()).arg(QString::fromLatin1(end.toHex()))));
+            // After the end of the answer, input is broadcast again.
+            sourceSession->feedNow("\r\n$ ");
+            c.routeKeyboardInput(source, "ls");
+            QCOMPARE(otherOut.count(), 1);
+            QCOMPARE(otherOut.first().at(0).toByteArray(), QByteArray("ls"));
+            c.routeKeyboardInput(source, "\x03");
+        }
+        // A paste at the prompt is secret too, and so is input after it until the answer ends.
+        sourceSession->feedNow("\r\nPassword: ");
+        otherOut.clear();
+        c.routePasteInput(source, QStringLiteral("pasted-secret"));
+        sourceSession->feedNow("*************");
+        c.routeKeyboardInput(source, "x");
+        c.routeKeyboardInput(source, "\r");
+        QVERIFY(otherOut.isEmpty());
+    }
+
     void broadcastDisabledAndActivePaneModes() {
         WorkspaceController c;
         const PaneId first = openLoop(c);

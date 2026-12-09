@@ -1,4 +1,5 @@
 #include "ui/MacroRunner.h"
+#include "ui/SecretBytes.h"
 
 #include "common/Logger.h"
 #include "terminal/core/Input.h"
@@ -10,8 +11,6 @@ using st::sessions::MacroStep;
 using st::sessions::MacroStepKind;
 
 namespace {
-constexpr qsizetype kWindowLimit = 64 * 1024;  // only the newest output is kept for matching
-
 QString shortened(const std::string& s) {
     QString t = QString::fromStdString(s);
     return t.size() > 40 ? t.left(37) + QStringLiteral("...") : t;
@@ -118,6 +117,14 @@ void MacroRunner::advance() {
                 ++m_step;
                 break;
             case MacroStepKind::SendCredential: {
+                // Validation guarantees it, checked again here: a secret only answers a prompt the macro waited for.
+                if (m_step == 0 || m_macro.steps[static_cast<std::size_t>(m_step - 1)].kind != MacroStepKind::WaitFor) {
+                    complete(State::Failed, prefix() + tr("stopped at step %1 of %2: a \"Send saved password\" step must directly follow a wait "
+                                                          "step (the prompt it answers); nothing was sent.")
+                                                           .arg(m_step + 1)
+                                                           .arg(steps()));
+                    break;
+                }
                 if (m_sink.secretGate && !m_secretGatePassed) {
                     if (!m_sink.secretGate()) {
                         complete(State::Failed, prefix() + tr("stopped at step %1 of %2: the saved secret was not sent over the unencrypted connection.")
@@ -134,24 +141,21 @@ void MacroRunner::advance() {
                                                            .arg(steps()));
                     break;
                 }
-                QByteArray bytes(secret->view().data(), static_cast<qsizetype>(secret->size()));
-                if (s.appendEnter) bytes.append('\r');
+                QByteArray bytes = secretBytes(*secret, s.appendEnter);
+                secret.reset();  // wiped (SecureString): only `bytes` holds it now
                 ST_INFO("macro", "macro step {} sends the saved secret", m_step + 1);
                 if (m_sink.send) m_sink.send(bytes);
-                bytes.fill('\0');
+                wipeSent(bytes);  // in place, also if a receiver kept a shared reference
                 ++m_step;
                 break;
             }
             case MacroStepKind::WaitFor:
-                if (s.regex) {
-                    m_regex = QRegularExpression(QString::fromStdString(s.text));
-                    m_regex.optimize();
-                }
                 m_waiting = true;
                 m_status = prefix() + tr("step %1 of %2: waiting for \"%3\"").arg(m_step + 1).arg(steps()).arg(shortened(s.text));
                 m_timer.start(s.timeoutMs);
                 emit changed();
-                if (tryMatch()) {
+                m_matcher.setPattern(QString::fromStdString(s.text), s.regex);
+                if (handle(m_matcher.search())) {
                     m_waiting = false;
                     ++m_step;
                 }
@@ -172,31 +176,33 @@ void MacroRunner::advance() {
 
 void MacroRunner::feed(const QByteArray& bytes) {
     if (m_state != State::Running) return;
-    m_window += LogonRunner::plainText(bytes, m_escape);
-    if (m_window.size() > kWindowLimit) m_window.remove(0, m_window.size() - kWindowLimit);
-    if (!m_waiting || m_step >= steps() || m_macro.steps[static_cast<std::size_t>(m_step)].kind != MacroStepKind::WaitFor) return;
-    if (tryMatch()) {
+    const bool waitStep = m_waiting && m_step < steps() && m_macro.steps[static_cast<std::size_t>(m_step)].kind == MacroStepKind::WaitFor;
+    const auto result = m_matcher.feed(bytes);
+    if (!waitStep) return;
+    if (handle(result)) {
         m_waiting = false;
         ++m_step;
         advance();
     }
 }
 
-bool MacroRunner::tryMatch() {
-    const MacroStep& s = m_macro.steps[static_cast<std::size_t>(m_step)];
-    qsizetype end = -1;
-    if (s.regex) {
-        const auto m = m_regex.match(m_window);
-        if (m.hasMatch()) end = m.capturedEnd();
-    } else {
-        const QString needle = QString::fromStdString(s.text);
-        const qsizetype at = m_window.indexOf(needle);
-        if (at >= 0) end = at + needle.size();
+bool MacroRunner::handle(OutputMatcher::Result result) {
+    switch (result) {
+        case OutputMatcher::Result::Matched: m_timer.stop(); return true;
+        case OutputMatcher::Result::NoMatch: return false;
+        case OutputMatcher::Result::OverBudget: {
+            const MacroStep& s = m_macro.steps[static_cast<std::size_t>(m_step)];
+            complete(State::Failed, prefix() + tr("stopped at step %1 of %2: matching \"%3\" took more than %4 ms of every %5 ms of "
+                                                  "output, too slow for this much output (a literal text or a simpler pattern keeps up).")
+                                                   .arg(m_step + 1)
+                                                   .arg(steps())
+                                                   .arg(shortened(s.text))
+                                                   .arg(OutputMatcher::kBudgetMs, 0, 'f', 0)
+                                                   .arg(OutputMatcher::kBudgetWindowMs));
+            return false;
+        }
     }
-    if (end < 0) return false;
-    m_timer.stop();
-    m_window.remove(0, end);  // later waits only see output after this match
-    return true;
+    return false;
 }
 
 void MacroRunner::cancel(const QString& why) {
@@ -209,7 +215,7 @@ void MacroRunner::complete(State state, const QString& message) {
     m_state = state;
     m_waiting = false;
     m_status = message;
-    m_window.clear();
+    m_matcher.clear();
     ST_INFO("macro", "macro ended: {}", message.toStdString());
     emit changed();
     emit finished(state, message);

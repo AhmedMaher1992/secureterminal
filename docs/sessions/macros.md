@@ -13,11 +13,24 @@ a shell other than as text typed into the pane, exactly as the user could type i
 | Send key | Sends one named key: Enter, Tab, Escape, Backspace, arrows, Home/End, PageUp/PageDown, Insert, Delete, F1-F12, Ctrl+A-Ctrl+Z, Ctrl+[ \ ] | Names only from that list; named keys are encoded by the terminal (application cursor mode is honoured) |
 | Wait for | Waits until the text (literal, or a PCRE2 regular expression) appears in the pane's output | 0.1-600 s timeout; patterns are compiled and timed like highlight patterns (1 ms per 200-column row on adversarial rows); the first timeout stops the macro |
 | Pause | Waits | 0.01-600 s |
-| Send saved password | Sends the saved secret of **the pane's own saved session**, then Enter when chosen | A reference only: the step can carry no text (validation, import and a database CHECK) |
+| Send saved password | Sends the saved secret of **the pane's own saved session**, then Enter when chosen | A reference only: the step can carry no text (validation, import and a database CHECK). It must directly follow a "Wait for" step, the prompt it answers (Phase 11: validation, the editor's live hint, the import preview, and the runner itself) |
 | Stop | Ends the macro successfully | - |
 
 At most 256 steps. Output is matched after escape sequences and carriage returns are removed; a wait only sees output
 that arrived after the macro started, and a match consumes the output up to it (two identical prompts need two).
+
+**How waits match (Phase 11, `ui/OutputMatcher`, shared with logon actions).** The newest 64 KiB of plain output are kept
+(UTF-8). Each piece of output is searched once: a literal is compared byte for byte and found anywhere in the stream,
+also across lines, chunks and characters split between chunks; a regular expression is tried on new output in pieces of
+whole lines (at most 4 KiB each), the line still being written is tried again as more of it arrives, and `^` matches at
+the start of a piece. A regular expression therefore never matches across two pieces; patterns that match within one
+line (prompts) always work. Before Phase 11 every chunk re-searched the whole 64 KiB window, which cost a literal wait
+40 % and a slow regular expression 89 % of the terminal's throughput during a flood (`bench_macros`, Phase 11 report).
+
+**Runtime budget.** When matching takes more than 50 ms within 500 ms of output, the macro stops at that step with
+"matching ... took more than 50 ms of every 500 ms of output, too slow for this much output (a literal text or a simpler
+pattern keeps up)", like the highlighting guard switches off a slow rule. One feed can therefore spend at most the
+budget plus one 4 KiB piece on matching. Logon actions stop the same way.
 
 ## Running
 
@@ -40,7 +53,12 @@ that arrived after the macro started, and a match consumes the output up to it (
 * **Saved password over an unencrypted connection.** Before the first "Send saved password" step of a run over Telnet or
   raw TCP, the same question as for logon actions is asked (default "Don't send"); declining stops the macro and nothing
   is sent. The secret is read from the Windows Credential Manager when the step runs and is not kept. A pane without a
-  saved session or without a saved secret stops at that step.
+  saved session or without a saved secret stops at that step. The runner's own copies are wiped (Phase 11): the
+  secret is read into a `SecureString`, copied once into a buffer of the final size (no reallocation leaves a copy),
+  and that buffer is overwritten in place right after the send returns, also when a receiver still shares it (the
+  pane's transport has copied the bytes by then). Logon actions do the same. Telnet, raw TCP and serial transports wipe
+  their input buffer and the sent part of their output buffer; SSH did already. Not wiped: short-lived temporaries
+  inside the Telnet and line-mapping codecs, and the operating system's socket buffers.
 
 ## Recording
 
@@ -49,10 +67,12 @@ paste, until Stop Recording (menu, palette, or "Stop and Review..." on the red b
 `ui/MacroRecorder` turns it into steps: printable input becomes a text step (Enter ends it, Backspace edits it), and
 recognised keys become key steps; keys without a name (Alt+key, Ctrl+arrows) are left out and counted.
 
-* **Never at a password prompt.** Every input is checked against the broadcast guard's secret-prompt detection (the
-  cursor line ends with "password:", "passphrase:", "verification code:", "one-time code:", or contains "password for"
-  / "passphrase for" and ends with ":"). Input typed or pasted there is dropped before it is stored anywhere; only the
-  number of such answers is kept. The input still reaches the pane: recording does not change what the user sends.
+* **Never at a password prompt.** Every input is checked against the broadcast guard's secret-prompt state
+  (`terminal/SecretPrompt`; the recognised prompts are listed in [productivity/broadcast.md](../productivity/broadcast.md)).
+  Once a prompt was seen, the whole answer is secret until Enter, Ctrl+C or Ctrl+D, whatever the server echoes
+  (Phase 11: before, a prompt that echoed asterisks was recognised only for the first key). Input typed or pasted
+  there, including the key that ends it, is dropped before it is stored anywhere; only the number of such inputs is
+  kept. The input still reaches the pane: recording does not change what the user sends.
 * **Review before saving.** Stopping opens the macro editor with every recorded step, a note saying how many answers at
   password prompts and how many unnamed keys were left out (and that a "Send saved password" step can be added), and
   nothing is stored until **Save**.
@@ -83,11 +103,11 @@ session, and the preview notes that macros and buttons send text when run.
 |---|---|---|
 | A macro or import smuggles in code or shell expansion | Steps are data from a fixed vocabulary; text is sent as typed; no variables, expressions, file or process access; unknown step kinds are refused by the importer | `test_macros::validationKeepsMacrosToTheVocabulary`, `hostileImportsAreRefused` |
 | Secrets stored in the database or an export | A credential step is a reference to the pane's own saved secret; text in it is refused by validation, by the importer and by a database CHECK; exports never contain secrets or credential references | `test_macros::validationKeepsMacrosToTheVocabulary`, `schemaElevenEnforcesItsRules`, `exportAndImportCarryMacrosAndButtonsWithoutSecrets`, `hostileImportsAreRefused` |
-| A recording captures a password | Input at a detected password or code prompt is dropped before it is stored; the review shows every step before anything is saved | `test_macro_runner::inputAtASecretPromptIsNeverRecorded`, `test_macro_ui::recordingSkipsSecretPromptsAndIsReviewed` |
+| A recording captures a password | Input at a detected password or code prompt is dropped before it is stored; the review shows every step before anything is saved | `test_macro_runner::inputAtASecretPromptIsNeverRecorded`, `test_macro_ui::recordingSkipsSecretPromptsAndIsReviewed`, `recordingStaysSecretWhileThePromptEchoes` |
 | A saved password sent in clear text unasked | Telnet / raw TCP ask before the first credential step of a run; declining sends nothing and stops the macro | `test_macro_runner::credentialStepsUseTheSavedSecretAfterTheGate`, `test_macro_ui::credentialStepsAskBeforeCleartext` |
 | A macro or button reaches panes the user did not mean | Active pane only; several panes only through the explicit choice with the broadcast warning (default Cancel); the runner writes only to its own pane | `test_macro_ui::aMacroRunsInItsOwnPaneOnly`, `severalPanesNeedAnExplicitChoiceWithTheWarning` |
 | Typed macro input corrupts a file transfer | Not started during a transfer, cancelled when one starts, checked before every send; the session refuses input while a transfer owns it | `test_macro_ui::fileTransfersAndMacrosNeverOverlap`, `test_macro_runner::aBlockedPaneStopsTheMacro` |
-| A macro that never ends, or a slow pattern | Every wait has a timeout; Cancel in the bar and the menu; patterns are timed when saved | `test_macro_runner::aWaitThatTimesOutStopsVisibly`, `stopAndCancelEndTheMacro` |
+| A macro that never ends, or a slow pattern | Every wait has a timeout; Cancel in the bar and the menu; patterns are timed when saved; a runtime budget stops a wait whose matching cannot keep up with the output | `test_macro_runner::aWaitThatTimesOutStopsVisibly`, `stopAndCancelEndTheMacro`, `aSlowPatternOverItsBudgetStopsTheMacro`, `bench_macros` |
 | Secrets in logs or the UI | The runner logs "sends the saved secret", never the text; status texts never contain sent text | `test_macro_runner::credentialStepsUseTheSavedSecretAfterTheGate`, `test_macro_ui::credentialStepsAskBeforeCleartext` |
 
 Each rule was checked by mutation (report, Part 6): removing it from the product makes its test fail.

@@ -15,6 +15,7 @@
 #include <iterator>
 #include <map>
 
+#include "sftp/SftpTypes.h"
 #include "xfer/Crc.h"
 #include "xfer/Engine.h"
 #include "xfer/FileHeader.h"
@@ -805,21 +806,37 @@ private slots:
         QVERIFY(receiveOne("never.bin", "x")->action == Decision::Action::Cancel);
         QVERIFY(!std::filesystem::exists(folder / "never.bin"));
         QVERIFY(!std::filesystem::exists(folder / ".never.bin.stpart"));
-        // Interrupted: the partial stays (hidden name) and is offered for crash recovery next time.
+        // Interrupted: the partial stays (hidden name). A sink that cannot verify it (X/YMODEM) starts empty next time;
+        // a ZMODEM sink offers it for crash recovery (the engine checks the sender's CRC first).
         answer = Disposition::Write;
+        {
+            FolderSink plain(folder, [](const std::string&, std::optional<std::uint64_t>, bool) -> std::optional<Disposition> { return Disposition::Write; });
+            FileInfo i2;
+            i2.name = "plain.bin";
+            QVERIFY(plain.offer(i2)->action == Decision::Action::Accept);
+            QVERIFY(plain.write("part"));
+            plain.fileDone(false);
+            QVERIFY(plain.offer(i2)->action == Decision::Action::Accept);
+            QCOMPARE(plain.partialSize(), std::uint64_t(0));
+            plain.fileDone(false);
+        }
+        FolderSink zsink(folder, [&](const std::string& name, std::optional<std::uint64_t>, bool exists) -> std::optional<Disposition> {
+            asked.emplace_back(name, exists);
+            return answer;
+        }, FolderSink::Resume::VerifiedOnly);
         FileInfo info;
         info.name = "big.iso";
         info.size = 100;
-        QVERIFY(sink.offer(info)->action == Decision::Action::Accept);
-        QVERIFY(sink.write(std::string(40, 'z')));
-        sink.fileDone(false);
+        QVERIFY(zsink.offer(info)->action == Decision::Action::Accept);
+        QVERIFY(zsink.write(std::string(40, 'z')));
+        zsink.fileDone(false);
         QVERIFY(!std::filesystem::exists(folder / "big.iso"));
         QCOMPARE(std::filesystem::file_size(folder / ".big.iso.stpart"), std::uintmax_t(40));
-        QVERIFY(sink.offer(info)->action == Decision::Action::Accept);
-        QCOMPARE(sink.partialSize(), std::uint64_t(40));
-        QCOMPARE(sink.partialCrc32(40), crc32(std::string(40, 'z')));
-        QVERIFY(sink.write(std::string(60, 'y')));
-        sink.fileDone(true);
+        QVERIFY(zsink.offer(info)->action == Decision::Action::Accept);
+        QCOMPARE(zsink.partialSize(), std::uint64_t(40));
+        QCOMPARE(zsink.partialCrc32(40), crc32(std::string(40, 'z')));
+        QVERIFY(zsink.write(std::string(60, 'y')));
+        zsink.fileDone(true);
         QCOMPARE(std::filesystem::file_size(folder / "big.iso"), std::uintmax_t(100));
         // The source reads exactly the picked files and sends their names only (never a local path).
         writeFile(folder / "pick.txt", "picked");
@@ -833,6 +850,142 @@ private slots:
         QCOMPARE(source.read(buffer, sizeof buffer, error), std::size_t(6));
         source.fileDone(true);
         QVERIFY(!source.nextFile().has_value());  // the vanished file is skipped
+    }
+
+    // Phase 11 review fix 1: a .stpart left by an interrupted transfer of the same name is never continued by X/YMODEM
+    // (they have no way to verify it) nor by a ZMODEM receive that does not resume after a matching CRC. Every such
+    // receive starts from an empty file.
+    void leftoverPartialsAreOnlyKeptByAVerifiedZmodemResume() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const std::filesystem::path folder = std::filesystem::path(dir.path().toStdWString());
+        auto readFile = [](const std::filesystem::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        auto leaveGarbage = [&](const std::string& name, const std::string& data) {
+            std::ofstream(folder / ("." + name + ".stpart"), std::ios::binary) << data;
+        };
+        QRandomGenerator rng(21);
+        const std::string data = randomBytes(rng, 5000);
+        auto ask = [](const std::string&, std::optional<std::uint64_t>, bool) -> std::optional<Disposition> { return Disposition::Write; };
+
+        // YMODEM: the leftover is not a prefix of the file and must not end up in it.
+        leaveGarbage("y.bin", "LEFTOVER FROM AN INTERRUPTED TRANSFER");
+        {
+            MemSource src;
+            src.batch = {{"y.bin", data}};
+            FolderSink sink(folder, ask);
+            auto tx = makeYmodemSender(src);
+            auto rx = makeYmodemReceiver(sink);
+            Link link{*tx, *rx};
+            QVERIFY(link.run());
+            QVERIFY2(rx->state() == Engine::State::Done, rx->error().c_str());
+        }
+        QCOMPARE(QByteArray::fromStdString(readFile(folder / "y.bin")), QByteArray::fromStdString(data));
+
+        // YMODEM again, with a leftover that IS a correct prefix: still not trusted (nothing verified it).
+        leaveGarbage("p.bin", data.substr(0, 1000));
+        {
+            MemSource src;
+            src.batch = {{"p.bin", data}};
+            FolderSink sink(folder, ask);
+            auto tx = makeYmodemSender(src);
+            auto rx = makeYmodemReceiver(sink);
+            Link link{*tx, *rx};
+            QVERIFY(link.run());
+            QVERIFY2(rx->state() == Engine::State::Done, rx->error().c_str());
+        }
+        QCOMPARE(QByteArray::fromStdString(readFile(folder / "p.bin")), QByteArray::fromStdString(data));
+
+        // XMODEM into a picked target with a leftover partial.
+        leaveGarbage("x.bin", "OLD");
+        {
+            MemSource src;
+            src.batch = {{"x.bin", data}};
+            FolderSink sink(folder, ask);
+            sink.setXmodemTarget(folder / "x.bin");
+            auto tx = makeXmodemSender(src);
+            auto rx = makeXmodemReceiver(sink);
+            Link link{*tx, *rx};
+            QVERIFY(link.run());
+            QVERIFY2(rx->state() == Engine::State::Done, rx->error().c_str());
+        }
+        QVERIFY(readFile(folder / "x.bin").substr(0, data.size()) == data);  // XMODEM pads the last block
+
+        // ZMODEM with a leftover longer than the offered file: no CRC check is possible, so no resume and no append.
+        leaveGarbage("z.bin", std::string(data.size() + 100, 'G'));
+        {
+            MemSource src;
+            src.batch = {{"z.bin", data}};
+            FolderSink sink(folder, ask, FolderSink::Resume::VerifiedOnly);
+            auto tx = makeZmodemSender(src);
+            auto rx = makeZmodemReceiver(sink);
+            Link link{*tx, *rx};
+            QVERIFY(link.run());
+            QVERIFY2(rx->state() == Engine::State::Done, rx->error().c_str());
+            QCOMPARE(rx->progress().resumedFrom, std::uint64_t(0));
+        }
+        QCOMPARE(QByteArray::fromStdString(readFile(folder / "z.bin")), QByteArray::fromStdString(data));
+
+        // ZMODEM with a correct prefix: resumed after the CRC matched (the one case that keeps a partial).
+        leaveGarbage("r.bin", data.substr(0, 3000));
+        {
+            MemSource src;
+            src.batch = {{"r.bin", data}};
+            FolderSink sink(folder, ask, FolderSink::Resume::VerifiedOnly);
+            auto tx = makeZmodemSender(src);
+            auto rx = makeZmodemReceiver(sink);
+            Link link{*tx, *rx};
+            QVERIFY(link.run());
+            QVERIFY2(rx->state() == Engine::State::Done, rx->error().c_str());
+            QCOMPARE(rx->progress().resumedFrom, std::uint64_t(3000));
+        }
+        QCOMPARE(QByteArray::fromStdString(readFile(folder / "r.bin")), QByteArray::fromStdString(data));
+    }
+
+    // Phase 11 review fix 5: "Keep both" with every numbered name taken skips the file; it never falls back to the
+    // original name (which would replace the existing file). A numbered name that appears while the file is being
+    // received is not replaced either.
+    void keepBothNeverReplacesAFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const std::filesystem::path folder = std::filesystem::path(dir.path().toStdWString());
+        auto readFile = [](const std::filesystem::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        std::ofstream(folder / "full.txt", std::ios::binary) << "original";
+        for (int n = 1; n < 1000; ++n) {
+            std::ofstream(folder / st::sftp::numberedName("full.txt", n), std::ios::binary) << "numbered " << n;
+        }
+        FolderSink sink(folder, [](const std::string&, std::optional<std::uint64_t>, bool) -> std::optional<Disposition> {
+            return Disposition::KeepBoth;
+        });
+        FileInfo info;
+        info.name = "full.txt";
+        info.size = 3;
+        const auto d = sink.offer(info);
+        QVERIFY(d.has_value());
+        if (d->action == Decision::Action::Accept) {
+            QVERIFY(sink.write("new"));
+            sink.fileDone(true);
+        }
+        QCOMPARE(QString::fromStdString(readFile(folder / "full.txt")), QString("original"));
+        QCOMPARE(QString::fromStdString(readFile(folder / "full (999).txt")), QString("numbered 999"));
+        QVERIFY(d->action == Decision::Action::Skip);
+        QVERIFY(!std::filesystem::exists(folder / ".full.txt.stpart"));
+
+        // A free number exists, but a file of that name appears before the transfer completes: it is kept, and the
+        // received data stays in the partial.
+        std::filesystem::remove(folder / "full (500).txt");
+        FileInfo again = info;
+        QVERIFY(sink.offer(again)->action == Decision::Action::Accept);
+        QVERIFY(sink.write("new"));
+        std::ofstream(folder / "full (500).txt", std::ios::binary) << "appeared meanwhile";
+        sink.fileDone(true);
+        QCOMPARE(QString::fromStdString(readFile(folder / "full (500).txt")), QString("appeared meanwhile"));
+        QVERIFY(!sink.results().back().complete);
     }
 
     // One transfer per worker thread: a ZMODEM sender worker and a receiver worker connected through the event loop,

@@ -7,6 +7,7 @@
 
 #include "common/Logger.h"
 #include "conn/LineMapping.h"
+#include "security/SecureString.h"
 
 namespace st::conn {
 
@@ -124,6 +125,8 @@ void StreamTransport::open() {
                 }
                 if (!input.empty()) {
                     codec->fromTerminal(input, toPeer);
+                    // Typed input can be a password (typed, or sent by a macro or logon step): wiped, not just cleared.
+                    st::security::secureZero(input.data(), input.size());
                     input.clear();
                 }
                 if (!binary.empty()) {
@@ -189,6 +192,7 @@ void StreamTransport::open() {
                         break;
                     }
                     m_sent += n;
+                    st::security::secureZero(toPeer.data(), n);  // the sent part may hold a password
                     toPeer.erase(0, n);
                 }
             }

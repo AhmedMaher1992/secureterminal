@@ -30,10 +30,14 @@ LF as CR LF" mapping while a transfer runs).
   less than 1 MiB unsent; when the disk side is 8 MiB behind, the transport stops reading until it caught up.
 * **Receiving** always needs the user: a destination folder (or, for XMODEM, which carries no name, a file) and a
   confirmation per file that shows the file's name, size and the destination folder. An existing file is never
-  replaced unless the user chooses Overwrite (default: Skip; Keep both numbers the new one). "Receive all new files"
+  replaced unless the user chooses Overwrite (default: Skip; Keep both numbers the new one, "name (1).ext" up to
+  "name (999).ext"; when all of them are taken the file is skipped, never written under the original name). A file
+  that appears under the target name while the data arrives is not replaced either: the received data stays in the
+  partial (Phase 11). "Receive all new files"
   covers later files that do not exist yet. Remote names go through the SFTP download rules
   (`st::sftp::isSafeLocalFileName`): only the last path component is used, and names Windows could read as anything
-  other than one plain file name (devices such as CON or COM1, `..`, drive letters, alternate streams, wildcards,
+  other than one plain file name (devices such as CON, CONIN$ or COM1, also "CON .txt"; the measured list is in
+  [sftp/security.md](../sftp/security.md); `..`, drive letters, alternate streams, wildcards,
   control characters, trailing dots or spaces) are refused without asking, never altered. Data goes to
   `.<name>.stpart` and is renamed into place when complete.
 * **Sending** reads exactly the files the user picked, and sends only their names (never a local path). A remote `rz`

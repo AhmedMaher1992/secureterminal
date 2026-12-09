@@ -462,7 +462,8 @@ void MainWindow::stopMacroRecording() {
     QString note = tr("Review what was recorded: every step is shown below. Nothing is saved until you choose Save.");
     if (recorded->skippedSecretInputs > 0) {
         note += QLatin1Char(' ') + tr("%n answer(s) typed at a password or verification-code prompt were not recorded; add a "
-                                      "\"Send saved password\" step where the macro needs one.",
+                                      "\"Wait for\" step for the prompt and a \"Send saved password\" step right after it where the "
+                                      "macro needs one.",
                                       nullptr, recorded->skippedSecretInputs);
     }
     if (recorded->unknownKeys > 0) {

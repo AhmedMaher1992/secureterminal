@@ -3,8 +3,10 @@
 // the saved secret only when a credential step runs and only after the unencrypted-connection gate, and stops when a
 // file transfer owns the pane. The recorder turns typed input into steps and never keeps input typed at a password or
 // verification-code prompt.
+#include <QElapsedTimer>
 #include <QtTest>
 
+#include "sessions/Pattern.h"
 #include "sessions/Validation.h"
 #include "terminal/core/Input.h"
 #include "ui/MacroRecorder.h"
@@ -49,6 +51,7 @@ MacroStep of(MacroStepKind k, int ms = 10000) {
 /// What a runner sent: bytes and key events, in order ("<Up>" for a key).
 struct Pane {
     QByteArrayList sent;
+    QByteArrayList shallow;
     int secretReads = 0;
     int gateQuestions = 0;
     bool gateAnswer = true;
@@ -56,7 +59,12 @@ struct Pane {
     bool blocked = false;
     MacroRunner::Sink sink(bool cleartext = false) {
         MacroRunner::Sink s;
-        s.send = [this](const QByteArray& b) { sent << b; };
+        // A deep copy of what was sent, and the buffer itself as the runner passed it (shared): a runner wipes its
+        // copy of a secret once the send returned, so `shallow` shows whether that happened.
+        s.send = [this](const QByteArray& b) {
+            sent << QByteArray(b.constData(), b.size());
+            shallow << b;
+        };
         s.key = [this](const st::term::KeyEvent& e) { sent << QByteArray("<key ") + QByteArray::number(static_cast<int>(e.key)) + ">"; };
         s.secret = [this]() -> std::optional<st::security::SecureString> {
             ++secretReads;
@@ -116,6 +124,97 @@ private slots:
         r.feed("\x1b[32mO\x1b[0mK");  // escape sequences inside the text do not hide it
         QCOMPARE(p.joined(), QByteArray("a\rb\rc\r"));
         QCOMPARE(r.state(), MacroRunner::State::Done);
+    }
+
+    // Phase 11 review fix 3: a valid but slow regular expression (accepted by the save-time check at about 700 us per
+    // adversarial row) during an output flood stops the macro with a message once matching exceeds its runtime budget,
+    // instead of slowing the terminal down.
+    void aSlowPatternOverItsBudgetStopsTheMacro() {
+        const std::string slow = ".*.*.*=.*[#~]";
+        // Accepted by checkPattern in Release (bench_macros prints its time); the Debug build's PCRE2 is slower, so only
+        // the time is shown here. The runner does not depend on it: patterns are checked when they are saved.
+        qInfo("checkPattern: %.0f us per adversarial row", st::sessions::checkPattern(slow, true, true).worstMicros);
+        Pane p;
+        MacroRunner r(macro({wait(slow, true, 600000), text("never")}), p.sink());
+        r.start();
+        QByteArray chunk;
+        for (int i = 0; chunk.size() < 64 * 1024; ++i) {
+            chunk += "\x1b[32m2026-12-09 12:00:00\x1b[0m INFO worker-" + QByteArray::number(i % 64) + " handled id=" +
+                     QByteArray::number(i * 7919) + " status=200 bytes=4512 in 3 ms\r\n";
+        }
+        QElapsedTimer total;
+        total.start();
+        for (int i = 0; i < 32 && r.running(); ++i) r.feed(chunk);
+        QCOMPARE(r.state(), MacroRunner::State::Failed);
+        QVERIFY2(r.statusText().contains("too slow"), qPrintable(r.statusText()));
+        QVERIFY2(r.statusText().contains("step 1 of 2"), qPrintable(r.statusText()));
+        QVERIFY(p.sent.isEmpty());
+        qInfo("stopped after %lld ms of feeding", static_cast<long long>(total.elapsed()));
+    }
+
+    // Phase 11: output is searched incrementally. A literal is found across chunk boundaries, also inside a UTF-8
+    // character split between two chunks; a regular expression finds a line delivered in pieces; a match at the start
+    // of a burst larger than the window is not lost.
+    void waitsSeeTextAcrossChunksAndInLargeBursts() {
+        {
+            Pane p;
+            MacroRunner r(macro({wait("gr\xc3\xbc\xc3\x9f READY>"), text("a"), wait("^\\w+@\\w+:~\\$ $", true), text("b")}), p.sink());
+            r.start();
+            r.feed("noise gr\xc3");
+            r.feed("\xbc\xc3\x9f REA");
+            QVERIFY(p.sent.isEmpty());
+            r.feed("DY> ");
+            QCOMPARE(p.joined(), QByteArray("a\r"));
+            r.feed("\r\nalice@");
+            r.feed("host:~");
+            QCOMPARE(p.joined(), QByteArray("a\r"));
+            r.feed("$ ");
+            QCOMPARE(p.joined(), QByteArray("a\rb\r"));
+            QCOMPARE(r.state(), MacroRunner::State::Done);
+        }
+        {
+            Pane p;
+            MacroRunner r(macro({wait("FIRST-MARK"), text("one"), wait("SECOND-MARK"), text("two")}), p.sink());
+            r.start();
+            QByteArray burst = "FIRST-MARK\r\n";
+            while (burst.size() < 300 * 1024) burst += "filler line of output that matches nothing at all\r\n";
+            burst += "SECOND-MARK\r\n";
+            r.feed(burst);
+            QCOMPARE(p.joined(), QByteArray("one\rtwo\r"));
+        }
+    }
+
+    // Phase 11 review fix 4, in depth: the runner itself refuses a credential step that does not directly follow a
+    // wait step (a macro that bypassed validation), before reading the secret.
+    void aCredentialStepWithoutAWaitBeforeItIsRefused() {
+        for (const auto& steps : std::vector<std::vector<MacroStep>>{{of(MacroStepKind::SendCredential)},
+                                                                     {text("su -"), of(MacroStepKind::SendCredential)},
+                                                                     {wait("Password:"), of(MacroStepKind::Pause, 10), of(MacroStepKind::SendCredential)}}) {
+            Pane p;
+            MacroRunner r(macro(steps), p.sink());
+            r.start();
+            r.feed("Password:");
+            QTRY_VERIFY_WITH_TIMEOUT(!r.running(), 2000);
+            QCOMPARE(r.state(), MacroRunner::State::Failed);
+            QVERIFY2(r.statusText().contains("directly follow a wait step"), qPrintable(r.statusText()));
+            QCOMPARE(p.secretReads, 0);
+            QVERIFY(!p.joined().contains("S3cret"));
+        }
+    }
+
+    // Phase 11 review fix 6: the runner's own copy of the saved secret (the bytes it hands to the pane) is wiped as soon
+    // as the send returned; the pane's transport has copied what it needs by then.
+    void theRunnersCopyOfTheSecretIsWiped() {
+        Pane p;
+        MacroRunner r(macro({wait("Password:"), of(MacroStepKind::SendCredential), text("after")}), p.sink());
+        r.start();
+        r.feed("Password:");
+        QCOMPARE(r.state(), MacroRunner::State::Done);
+        QCOMPARE(p.sent, QByteArrayList({"S3cret-Pane-41\r", "after\r"}));
+        QCOMPARE(p.shallow.size(), 2);
+        QCOMPARE(p.shallow.at(0).size(), qsizetype(15));
+        QVERIFY2(p.shallow.at(0).count('\0') == p.shallow.at(0).size(), p.shallow.at(0).toHex().constData());
+        QCOMPARE(p.shallow.at(1), QByteArray("after\r"));  // ordinary text is left alone
     }
 
     void aWaitThatTimesOutStopsVisibly() {
@@ -179,8 +278,9 @@ private slots:
         {
             Pane p;
             p.hasSecret = false;
-            MacroRunner r(macro({of(MacroStepKind::SendCredential), text("x")}), p.sink());
+            MacroRunner r(macro({wait("Password:"), of(MacroStepKind::SendCredential), text("x")}), p.sink());
             r.start();
+            r.feed("Password:");
             QCOMPARE(r.state(), MacroRunner::State::Failed);
             QVERIFY(r.statusText().contains("no saved secret"));
             QVERIFY(p.sent.isEmpty());

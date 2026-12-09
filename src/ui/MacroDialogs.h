@@ -41,6 +41,8 @@ public:
     [[nodiscard]] QLineEdit* nameEdit() const noexcept { return m_name; }
     [[nodiscard]] QTableWidget* stepTable() const noexcept { return m_table; }
     [[nodiscard]] QLabel* noteLabel() const noexcept { return m_note; }
+    /// Live problems of the steps as shown (for example a "Send saved password" step that follows no wait step).
+    [[nodiscard]] QLabel* hintLabel() const noexcept { return m_hint; }
     /// Last refusal (tests read it instead of a message box).
     [[nodiscard]] const QString& lastError() const noexcept { return m_error; }
     void setQuiet(bool quiet) noexcept { m_quiet = quiet; }
@@ -49,6 +51,7 @@ private:
     void addRow(const st::sessions::MacroStep& step, int at = -1);
     void moveRow(int delta);
     void updateRow(int row);
+    void updateHint();
 
     st::sessions::SessionManager& m_manager;
     st::sessions::Macro m_macro;
@@ -56,6 +59,7 @@ private:
     QLineEdit* m_description = nullptr;
     QTableWidget* m_table = nullptr;
     QLabel* m_note = nullptr;
+    QLabel* m_hint = nullptr;
     QString m_error;
     bool m_quiet = false;
 };

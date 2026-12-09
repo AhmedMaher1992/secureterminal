@@ -318,6 +318,42 @@ private slots:
 
     // The importer is strict: a credential step with text, an unknown step kind, a button for a missing session, too
     // many steps are refused outright; a step outside the vocabulary limits is shown as invalid and never imported.
+    // Phase 11 review fix 4: a "Send saved password" step sends a secret, so it must answer a prompt the macro waited
+    // for: it has to come directly after a wait step. Validation, the manager and the import plan all refuse anything
+    // else (a recorded macro, an edited one or a file from elsewhere).
+    void credentialStepsMustDirectlyFollowAWait() {
+        const MacroStep cred = of(MacroStepKind::SendCredential);
+        Macro m;
+        m.name = "m";
+        for (const auto& steps : std::vector<std::vector<MacroStep>>{
+                 {cred},
+                 {text("sudo -v"), cred},
+                 {wait("Password:"), of(MacroStepKind::Pause, 500), cred},
+                 {wait("Password:"), key("Enter"), cred},
+                 {wait("Password:"), cred, cred},
+             }) {
+            m.steps = steps;
+            QVERIFY2(hasError(validate(m), "directly follow a wait step"), std::to_string(steps.size()).c_str());
+        }
+        m.steps = {text("sudo -v"), wait("password for"), cred, wait("password for"), cred};
+        QVERIFY(!hasErrors(validate(m)));
+        Db d;
+        m.steps = {text("sudo -v"), cred};
+        QCOMPARE(d.m->createMacro(m).error().code, ErrorCode::Validation);
+        // An imported macro with a credential step that answers no prompt is listed as invalid and not imported.
+        const QJsonObject imported{{"format", "securet-sessions"},
+                                   {"version", 3},
+                                   {"macros", QJsonArray{QJsonObject{{"name", "blind"},
+                                                                     {"steps", QJsonArray{QJsonObject{{"kind", "text"}, {"text", "su -"}},
+                                                                                          QJsonObject{{"kind", "credential"}}}}}}}};
+        const auto parsed = parseExport(QJsonDocument(imported).toJson());
+        QVERIFY2(parsed.bundle, parsed.error.c_str());
+        const auto plan = planImport(*d.m, *parsed.bundle);
+        QCOMPARE(plan.count(ImportPlan::Status::Invalid), 1);
+        QVERIFY2(QString::fromStdString(plan.items.at(0).problem).contains("directly follow a wait step"), plan.items.at(0).problem.c_str());
+        QCOMPARE(applyImport(*d.m, *parsed.bundle, plan).macros, 0);
+    }
+
     void hostileImportsAreRefused() {
         auto reject = [](const char* json, const char* needle) {
             const auto r = parseExport(QByteArray(json));

@@ -47,6 +47,8 @@ add_library(st_terminal STATIC
     terminal/LogFileName.h
     terminal/LoopbackTransport.cpp
     terminal/LoopbackTransport.h
+    terminal/SecretPrompt.cpp
+    terminal/SecretPrompt.h
     terminal/TerminalRecorder.cpp
     terminal/TerminalRecorder.h
     terminal/TerminalSession.cpp
@@ -340,6 +342,9 @@ add_library(st_ui STATIC
     ui/LogonRunner.cpp
     ui/LogonRunner.h
     ui/MacroRunner.cpp
+    ui/OutputMatcher.cpp
+    ui/OutputMatcher.h
+    ui/SecretBytes.h
     ui/MacroRunner.h
     ui/MacroRecorder.cpp
     ui/MacroRecorder.h

@@ -103,7 +103,7 @@ void TransferWorker::run() {
                 emit offerPending(n, s, exists);
             }, Qt::QueuedConnection);
             return std::nullopt;
-        });
+        }, m_request.kind == Kind::Zmodem ? FolderSink::Resume::VerifiedOnly : FolderSink::Resume::Never);
         if (m_request.xmodemTarget) sink->setXmodemTarget(*m_request.xmodemTarget);
     } else {
         source = std::make_unique<PickedFilesSource>(m_request.files);

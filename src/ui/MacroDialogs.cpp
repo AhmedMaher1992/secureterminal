@@ -75,6 +75,12 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
                             .arg(QStringLiteral("Enter, Tab, Escape, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown, "
                                                 "Insert, Delete, F1-F12, Ctrl+A-Ctrl+Z")));
     layout->addWidget(m_table, 1);
+    m_hint = new QLabel(this);
+    m_hint->setObjectName(QStringLiteral("stepHint"));
+    m_hint->setWordWrap(true);
+    m_hint->setStyleSheet(QStringLiteral("color: #b00020;"));
+    m_hint->setVisible(false);
+    layout->addWidget(m_hint);
     auto* rowButtons = new QHBoxLayout;
     auto* add = new QPushButton(tr("&Add Step"), this);
     auto* remove = new QPushButton(tr("&Remove"), this);
@@ -93,6 +99,7 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
     });
     connect(remove, &QPushButton::clicked, this, [this] {
         if (m_table->currentRow() >= 0) m_table->removeRow(m_table->currentRow());
+        updateHint();
     });
     connect(up, &QPushButton::clicked, this, [this] { moveRow(-1); });
     connect(down, &QPushButton::clicked, this, [this] { moveRow(1); });
@@ -108,6 +115,27 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
 void MacroEditorDialog::setSteps(const std::vector<MacroStep>& steps) {
     m_table->setRowCount(0);
     for (const auto& s : steps) addRow(s);
+    updateHint();
+}
+
+void MacroEditorDialog::updateHint() {
+    // The same rule validation applies when saving, shown while editing: a saved password only answers a prompt the
+    // macro waited for.
+    QStringList problems;
+    MacroStepKind previous = MacroStepKind::Stop;
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        const auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(r, KindCol));
+        if (box == nullptr) continue;
+        const auto kind = static_cast<MacroStepKind>(box->currentData().toInt());
+        if (kind == MacroStepKind::SendCredential && (r == 0 || previous != MacroStepKind::WaitFor)) {
+            problems << tr("Step %1: a \"Send saved password\" step must directly follow a \"Wait for\" step (the prompt it "
+                           "answers).")
+                            .arg(r + 1);
+        }
+        previous = kind;
+    }
+    m_hint->setText(problems.join(QLatin1Char('\n')));
+    m_hint->setVisible(!problems.isEmpty());
 }
 
 void MacroEditorDialog::addRow(const MacroStep& step, int at) {
@@ -135,8 +163,10 @@ void MacroEditorDialog::addRow(const MacroStep& step, int at) {
         for (int r = 0; r < m_table->rowCount(); ++r) {
             if (m_table->cellWidget(r, KindCol) == kind) updateRow(r);
         }
+        updateHint();
     });
     updateRow(row);
+    if (m_hint != nullptr) updateHint();
 }
 
 void MacroEditorDialog::updateRow(int row) {

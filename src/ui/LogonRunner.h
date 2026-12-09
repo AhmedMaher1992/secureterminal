@@ -11,6 +11,7 @@
 
 #include "security/SecureString.h"
 #include "sessions/Model.h"
+#include "ui/OutputMatcher.h"
 
 namespace st::ui {
 
@@ -52,7 +53,7 @@ signals:
 
 private:
     void beginStep();
-    void tryMatch();
+    void tryMatch(OutputMatcher::Result result);
     void complete(State state, const QString& message);
 
     std::vector<st::sessions::LogonAction> m_actions;
@@ -61,9 +62,7 @@ private:
     bool m_secretGatePassed = false;
     State m_state = State::Idle;
     int m_step = 0;
-    QString m_window;          // output since the current step began (bounded)
-    int m_escape = 0;          // escape-sequence parser state across feeds
-    QRegularExpression m_regex;
+    OutputMatcher m_matcher;   // output not consumed by earlier steps (bounded), searched incrementally
     QTimer m_timer;
     QString m_status;
 };

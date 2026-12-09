@@ -1,12 +1,11 @@
 #include "ui/LogonRunner.h"
+#include "ui/SecretBytes.h"
 
 #include "common/Logger.h"
 
 namespace st::ui {
 
 namespace {
-constexpr qsizetype kWindowLimit = 64 * 1024;  // only the newest output is kept for matching
-
 QString shortened(const std::string& s) {
     QString t = QString::fromStdString(s);
     return t.size() > 40 ? t.left(37) + QStringLiteral("...") : t;
@@ -27,34 +26,7 @@ LogonRunner::LogonRunner(std::vector<st::sessions::LogonAction> actions, SecretP
 }
 
 QString LogonRunner::plainText(const QByteArray& bytes, int& state) {
-    // States: 0 text, 1 after ESC, 2 CSI, 3 OSC/DCS string, 4 ESC inside a string (possible ST).
-    QByteArray out;
-    out.reserve(bytes.size());
-    for (const char ch : bytes) {
-        const auto c = static_cast<unsigned char>(ch);
-        switch (state) {
-            case 0:
-                if (c == 0x1b) state = 1;
-                else if (c == '\r' || c == 0x07 || c == 0) {
-                } else out.append(ch);
-                break;
-            case 1:
-                state = c == '[' ? 2 : (c == ']' || c == 'P' || c == '_' || c == '^') ? 3 : 0;
-                break;
-            case 2:
-                if (c >= 0x40 && c <= 0x7e) state = 0;
-                break;
-            case 3:
-                if (c == 0x07) state = 0;
-                else if (c == 0x1b) state = 4;
-                break;
-            case 4:
-                state = c == '\\' ? 0 : 3;
-                break;
-            default: state = 0;
-        }
-    }
-    return QString::fromUtf8(out);
+    return QString::fromUtf8(OutputMatcher::plainBytes(bytes, state));
 }
 
 void LogonRunner::start() {
@@ -76,41 +48,34 @@ void LogonRunner::beginStep() {
         return;
     }
     const auto& a = m_actions[static_cast<std::size_t>(m_step)];
-    if (a.regex && !a.expect.empty()) {
-        m_regex = QRegularExpression(QString::fromStdString(a.expect));
-        m_regex.optimize();
-    }
+    if (!a.expect.empty()) m_matcher.setPattern(QString::fromStdString(a.expect), a.regex);
     m_status = a.expect.empty() ? tr("Logon action %1 of %2: sending").arg(m_step + 1).arg(steps())
                                 : tr("Logon action %1 of %2: waiting for \"%3\"").arg(m_step + 1).arg(steps()).arg(shortened(a.expect));
     emit changed();
     m_timer.start(a.timeoutMs);
-    tryMatch();
+    tryMatch(a.expect.empty() ? OutputMatcher::Result::Matched : m_matcher.search());
 }
 
 void LogonRunner::feed(const QByteArray& bytes) {
     if (m_state != State::Running) return;
-    m_window += plainText(bytes, m_escape);
-    if (m_window.size() > kWindowLimit) m_window.remove(0, m_window.size() - kWindowLimit);
-    tryMatch();
+    tryMatch(m_matcher.feed(bytes));
 }
 
-void LogonRunner::tryMatch() {
-    while (m_state == State::Running && m_step < steps()) {
+void LogonRunner::tryMatch(OutputMatcher::Result result) {
+    if (m_state == State::Running && m_step < steps()) {
         const auto& a = m_actions[static_cast<std::size_t>(m_step)];
-        qsizetype end = -1;
-        if (a.expect.empty()) {
-            end = 0;
-        } else if (a.regex) {
-            const auto m = m_regex.match(m_window);
-            if (m.hasMatch()) end = m.capturedEnd();
-        } else {
-            const QString needle = QString::fromStdString(a.expect);
-            const qsizetype at = m_window.indexOf(needle);
-            if (at >= 0) end = at + needle.size();
+        if (result == OutputMatcher::Result::OverBudget) {
+            complete(State::Failed, tr("Logon action %1 of %2 stopped: matching \"%3\" took more than %4 ms of every %5 ms of output, "
+                                       "too slow for this much output.")
+                                        .arg(m_step + 1)
+                                        .arg(steps())
+                                        .arg(shortened(a.expect))
+                                        .arg(OutputMatcher::kBudgetMs, 0, 'f', 0)
+                                        .arg(OutputMatcher::kBudgetWindowMs));
+            return;
         }
-        if (end < 0) return;
-        m_timer.stop();
-        m_window.remove(0, end);  // the next step only sees output after this match
+        if (result != OutputMatcher::Result::Matched) return;
+        m_timer.stop();  // the matcher consumed the output up to the match: the next step only sees what followed
         QByteArray bytes;
         if (a.sendKind == st::sessions::LogonSendKind::SavedSecret) {
             if (m_secretGate && !m_secretGatePassed) {
@@ -127,15 +92,16 @@ void LogonRunner::tryMatch() {
                 complete(State::Failed, tr("Logon action %1 of %2 stopped: this session has no saved secret to send.").arg(m_step + 1).arg(steps()));
                 return;
             }
-            bytes = QByteArray(secret->view().data(), static_cast<qsizetype>(secret->size()));
+            bytes = secretBytes(*secret, a.appendEnter);  // one allocation of the final size
+            secret.reset();                               // wiped (SecureString): only `bytes` holds it now
         } else {
             bytes = QByteArray::fromStdString(a.sendText);
+            if (a.appendEnter) bytes.append('\r');
         }
-        if (a.appendEnter) bytes.append('\r');
-        ST_INFO("logon", "logon action {} of {} matched; sending {}", m_step + 1, steps(),
-                a.sendKind == st::sessions::LogonSendKind::SavedSecret ? "the saved secret" : "text");
-        emit sendRequested(bytes);
-        bytes.fill('\0');
+        const bool sendsSecret = a.sendKind == st::sessions::LogonSendKind::SavedSecret;
+        ST_INFO("logon", "logon action {} of {} matched; sending {}", m_step + 1, steps(), sendsSecret ? "the saved secret" : "text");
+        emit sendRequested(bytes);  // receivers copy during the call (the session hands it to the transport)
+        if (sendsSecret) wipeSent(bytes);  // in place, also if a receiver kept a shared reference
         ++m_step;
         beginStep();
         return;  // beginStep() matched the next step against what is left, if anything
@@ -151,7 +117,7 @@ void LogonRunner::complete(State state, const QString& message) {
     m_timer.stop();
     m_state = state;
     m_status = message;
-    m_window.clear();
+    m_matcher.clear();
     ST_INFO("logon", "logon actions ended: {}", message.toStdString());
     emit changed();
     emit finished(state, message);

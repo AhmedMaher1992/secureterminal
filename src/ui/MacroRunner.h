@@ -10,6 +10,7 @@
 
 #include "security/SecureString.h"
 #include "sessions/Model.h"
+#include "ui/OutputMatcher.h"
 
 namespace st::term {
 struct KeyEvent;
@@ -18,9 +19,9 @@ struct KeyEvent;
 namespace st::ui {
 
 /// Runs one macro in one pane (GUI thread). Built like LogonRunner: the pane's output (escape sequences removed) is
-/// matched for wait steps, a match consumes the output up to it, every wait has its own timeout, and cancel() stops it
-/// at any time. Everything it sends goes through the Sink to this pane only; a macro never reaches another pane on its
-/// own. Steps come from a fixed vocabulary (sessions::MacroStepKind): nothing is evaluated, expanded or executed, and
+/// matched for wait steps by an OutputMatcher (incremental, with a runtime budget), a match consumes the output up to
+/// it, every wait has its own timeout, and cancel() stops it at any time. Everything it sends goes through the Sink to
+/// this pane only; a macro never reaches another pane on its own. Steps come from a fixed vocabulary (sessions::MacroStepKind): nothing is evaluated, expanded or executed, and
 /// nothing reaches a shell except as typed text.
 class MacroRunner : public QObject {
     Q_OBJECT
@@ -67,7 +68,8 @@ signals:
 
 private:
     void advance();       // runs steps until one has to wait (or the macro ends)
-    bool tryMatch();      // the current wait step's pattern against the output window
+    /// The current wait step's search result: true when it matched; a search over the runtime budget stops the macro.
+    bool handle(OutputMatcher::Result result);
     void complete(State state, const QString& message);
     [[nodiscard]] QString prefix() const;
 
@@ -77,9 +79,7 @@ private:
     State m_state = State::Idle;
     int m_step = 0;
     bool m_waiting = false;   // the current step is a wait or a pause
-    QString m_window;         // output since the macro started, minus what earlier waits consumed (bounded)
-    int m_escape = 0;
-    QRegularExpression m_regex;
+    OutputMatcher m_matcher;  // output since the macro started, minus what earlier waits consumed (bounded)
     QTimer m_timer;
     QString m_status;
     bool m_advancing = false;

@@ -18,6 +18,7 @@
 #include "security/HostKeyStore.h"
 #include "sessions/SessionLauncher.h"
 #include "sessions/SessionManager.h"
+#include "terminal/SecretPrompt.h"
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/LogonRunner.h"
@@ -49,15 +50,12 @@ bool isSensitivePrompt(const st::terminal::TerminalSession& session) {
     for (const auto& cell : cells) {
         if (!cell.isContinuation()) st::term::appendCellText(text, cell, terminal.clusters());
     }
-    const QString lower = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())).trimmed().toLower();
-    if (lower.endsWith(QStringLiteral("password:")) || lower.endsWith(QStringLiteral("passphrase:")) ||
-        lower.endsWith(QStringLiteral("verification code:")) || lower.endsWith(QStringLiteral("one-time code:"))) {
-        return true;
-    }
-    // "[sudo] password for alice:", "Enter passphrase for key '/home/a/.ssh/id_ed25519':", "Password for 'https://x':"
-    return lower.endsWith(QLatin1Char(':')) &&
-           (lower.contains(QStringLiteral("password for ")) || lower.contains(QStringLiteral("passphrase for ")));
+    return st::terminal::looksLikeSecretPrompt(text);
 }
+
+/// Whether input about to go to this pane is part of a secret answer. Once a prompt was seen, the pane stays secret
+/// until Enter, Ctrl+C or Ctrl+D reached it (SecretInput::sent), whatever the server echoes meanwhile.
+bool secretInputNow(ActiveTerminal& t) { return t.secretInput().check(isSensitivePrompt(*t.session())); }
 }  // namespace
 
 WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent) {
@@ -960,9 +958,11 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
     ActiveTerminal* sourceTerminal = terminal(source);
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
+    const bool sourceSecret = secretInputNow(*sourceTerminal);
     if (m_recorder && m_recordingPane == source && !sourceTerminal->session()->inputBlocked()) {
-        // Checked per input: what is typed at a password or code prompt never reaches the recorder's steps.
-        m_recorder->typed(bytes, isSensitivePrompt(*sourceTerminal->session()));
+        // Checked per input: what is typed while a password or code prompt is being answered never reaches the
+        // recorder's steps.
+        m_recorder->typed(bytes, sourceSecret);
     }
     std::vector<PaneId> targets;
     switch (m_broadcastMode) {
@@ -983,11 +983,12 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
     targets.erase(std::remove_if(targets.begin(), targets.end(), [&unique](PaneId id) { return !unique.insert(id).second; }), targets.end());
     if (m_broadcastMode != BroadcastMode::Disabled) {
         for (PaneId id : targets) {
-            const ActiveTerminal* target = terminal(id);
+            ActiveTerminal* target = terminal(id);
             const Pane* pane = m_ws.pane(id);
-            if (target != nullptr && pane != nullptr && isLive(pane->status) && isSensitivePrompt(*target->session())) {
+            if (target != nullptr && pane != nullptr && isLive(pane->status) && (sourceSecret || secretInputNow(*target))) {
                 emit broadcastInputSuppressed(tr("Broadcast suspended: a pane appears to be asking for a password or verification code."));
                 sourceTerminal->session()->sendBytes(bytes);
+                sourceTerminal->secretInput().sent(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
                 return;
             }
         }
@@ -995,7 +996,10 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
     for (PaneId id : targets) {
         ActiveTerminal* target = terminal(id);
         const Pane* pane = m_ws.pane(id);
-        if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) target->session()->sendBytes(bytes);
+        if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) {
+            target->session()->sendBytes(bytes);
+            target->secretInput().sent(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+        }
     }
 }
 
@@ -1004,8 +1008,10 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     ActiveTerminal* sourceTerminal = terminal(source);
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
+    const bool sourceSecret = secretInputNow(*sourceTerminal);
+    const QByteArray utf8 = text.toUtf8();
     if (m_recorder && m_recordingPane == source && !sourceTerminal->session()->inputBlocked()) {
-        m_recorder->pasted(text, isSensitivePrompt(*sourceTerminal->session()));
+        m_recorder->pasted(text, sourceSecret);
     }
     std::vector<PaneId> targets;
     switch (m_broadcastMode) {
@@ -1026,11 +1032,12 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     targets.erase(std::remove_if(targets.begin(), targets.end(), [&unique](PaneId id) { return !unique.insert(id).second; }), targets.end());
     if (m_broadcastMode != BroadcastMode::Disabled) {
         for (PaneId id : targets) {
-            const ActiveTerminal* target = terminal(id);
+            ActiveTerminal* target = terminal(id);
             const Pane* pane = m_ws.pane(id);
-            if (target != nullptr && pane != nullptr && isLive(pane->status) && isSensitivePrompt(*target->session())) {
+            if (target != nullptr && pane != nullptr && isLive(pane->status) && (sourceSecret || secretInputNow(*target))) {
                 emit broadcastInputSuppressed(tr("Broadcast suspended: a pane appears to be asking for a password or verification code."));
                 sourceTerminal->session()->paste(text);
+                sourceTerminal->secretInput().sent(utf8.toStdString());
                 return;
             }
         }
@@ -1038,7 +1045,10 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     for (PaneId id : targets) {
         ActiveTerminal* target = terminal(id);
         const Pane* pane = m_ws.pane(id);
-        if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) target->session()->paste(text);
+        if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) {
+            target->session()->paste(text);
+            target->secretInput().sent(utf8.toStdString());
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "terminal/SecretPrompt.h"
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -67,6 +68,8 @@ public:
     [[nodiscard]] bool agentForwardingActive() const noexcept { return m_agentForwarding; }
     /// The current connection crosses the network in clear text (Telnet, raw TCP).
     [[nodiscard]] bool unencrypted() const noexcept { return m_unencrypted; }
+    /// The secret-prompt guard of this pane (broadcast input and the macro recorder; see terminal/SecretPrompt.h).
+    [[nodiscard]] st::terminal::SecretInput& secretInput() noexcept { return m_secretInput; }
     [[nodiscard]] st::conn::StreamTransport* streamTransport() const noexcept;
     [[nodiscard]] quint64 agentRequests() const noexcept { return m_agentRequests; }
 
@@ -131,6 +134,7 @@ private:
 #endif
     QPointer<st::conn::StreamTransport> m_stream;
     bool m_unencrypted = false;
+    st::terminal::SecretInput m_secretInput;
     QString m_securityNote;
     void setSecurity(bool unencrypted, const QString& description);
 

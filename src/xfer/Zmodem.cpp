@@ -686,6 +686,7 @@ private:
             sendHeader(Header::make(ZCRC, static_cast<std::uint32_t>(partial)), now);
             return;
         }
+        if (partial > 0) m_sink.discardPartial();  // not verifiable (longer than the file): never continued
         m_phase = Phase::WaitData;
         sendHeader(Header::make(ZRPOS, 0), now);
     }
