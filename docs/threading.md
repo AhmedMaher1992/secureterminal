@@ -91,3 +91,14 @@ on the network on the GUI thread, and a cancelled attempt is stopped with the sa
   and serial line requests are queued under the same mutex and picked up between I/O operations. close() requests a stop
   and interrupts the device; connect honours the stop token, so ending a connection attempt took 61 ms in the test.
 
+* **File transfers (X/Y/ZMODEM).** One `TransferWorker` thread per running transfer owns the protocol engine and all disk
+  I/O (`xfer/TransferFiles`); the engines themselves are single-threaded state machines without clocks or I/O. The GUI
+  thread (`ui/TerminalTransfer`) feeds received bytes in, writes the worker's output to the transport when the transport
+  holds less than 1 MiB unsent, and answers the worker's questions (offer, existing file) through queued calls; every
+  wait on either side is bounded (100 ms). The transport stops reading when the worker is 8 MiB behind. Destroying a pane
+  with a running transfer stops the worker within its bounded wait. See [protocols/xfer.md](protocols/xfer.md).
+* **Macros, recording, button bar.** GUI thread only. A `MacroRunner` per pane is driven by the pane's
+  `dataReceived` signal and `QTimer`s (wait timeouts, pauses); it writes through `TerminalSession::sendBytes`, so it never
+  blocks. The saved secret of a credential step is read from the Credential Manager on the GUI thread when that step
+  runs (one call, as for logon actions). The recorder is a plain object called from the keyboard and paste routing.
+  See [sessions/macros.md](sessions/macros.md).

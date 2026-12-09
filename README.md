@@ -17,6 +17,7 @@ SecureCRT. Linux and macOS are future targets; everything outside `src/platform`
 | 7 | Port forwarding (local/remote/SOCKS5), ProxyJump chains, OpenSSH config import | done |
 | 8 | Productivity: search, palette, shortcuts, profiles, logging, broadcast input | done (8b: Docker SSH validation, measured) |
 | 9 | Connection features: flood latency, reconnect, Windows agent and forwarding, logon actions, highlighting, links, SFTP drag-and-drop and resume, export/import, hashed known_hosts | done ([report](docs/phase9-report.md)) |
+| 10 | Telnet, raw TCP and serial sessions; X/Y/ZMODEM file transfers in the terminal; macros, recording and the button bar; test logs on disk | done ([report](docs/phase10-report.md)) |
 
 Validated on Windows 11 with MSVC 14.44 and Qt 6.8.3. Measured numbers live in [docs/performance.md](docs/performance.md)
 and the per-area testing pages; nothing in this README is a performance claim.
@@ -57,6 +58,16 @@ environment variables, startup command and logon actions (expect/send, saved-sec
 keyword highlighting per profile; http/https and OSC 8 links opened only on Ctrl+click after confirmation. Details:
 [ssh/reconnect.md](docs/ssh/reconnect.md), [ssh/agent.md](docs/ssh/agent.md), [sessions/logon.md](docs/sessions/logon.md),
 [productivity/highlighting-links.md](docs/productivity/highlighting-links.md).
+
+**Phase 10**: Telnet (RFC 854 negotiation, TTYPE, NAWS, a permanent "not encrypted" indicator and a question before a
+saved password is sent in clear text), raw TCP and serial (COM) sessions with line control
+([protocols/telnet.md](docs/protocols/telnet.md), [rawtcp.md](docs/protocols/rawtcp.md),
+[serial.md](docs/protocols/serial.md)); XMODEM, YMODEM and ZMODEM transfers over any connection pane, started from the
+menu or offered when `sz`/`rz` start, with confirmation of every received file, the SFTP name rules, crash recovery and
+ZCOMMAND always refused ([protocols/xfer.md](docs/protocols/xfer.md)); macros as data (send text/key, wait for text or
+regex, pause, saved password by reference, stop) with a per-pane runner, a recorder that never captures input at a
+password prompt, and a button bar with global and per-session buttons reachable from the command palette
+([sessions/macros.md](docs/sessions/macros.md)).
 
 **Productivity (Phase 8)**: find in terminal (Ctrl+F), command palette (Ctrl+Shift+P), customisable keyboard
 shortcuts (Edit → Keyboard Shortcuts; terminal keys cannot be taken), terminal profiles (font, Dark/Light/Solarized/High
@@ -123,6 +134,11 @@ crash or timeout reason) is written to `build/Testing/qtest/<test>.console.txt` 
 later runs do not clear. `python tools/stress_test.py --exe <test.exe> --runs 200 --jobs 8 --cpu-load 6 --disk-load 2
 --out <dir>` repeats one suite in parallel under load with a log per run.
 
+File-transfer interoperability runs against lrzsz 0.12.20 (built from source in the Docker test image, pinned by
+SHA-256) over SSH and Telnet, including 1 GiB in both directions (`test_xfer_docker`). Telnet runs against busybox
+telnetd in the same image and a scripted double; serial runs against an in-process double of the Win32 port (no COM
+hardware is needed or used).
+
 Benchmarks (Release): `bench_terminal`, `bench_localshell`, `bench_sessions`, `bench_workspace`, `bench_forwarding`
 under `build\tests\performance\Release\`.
 
@@ -141,7 +157,9 @@ can capture anything shown on screen.
 [Terminal engine](docs/terminal-engine.md) · [Performance](docs/performance.md) · [ConPTY](docs/windows/conpty.md) ·
 [SSH](docs/ssh/architecture.md) · [Storage](docs/storage/architecture.md) · [Sessions](docs/sessions/sessions.md) ·
 [Workspace](docs/workspace/architecture.md) · [SFTP](docs/sftp/architecture.md) ·
-[Forwarding](docs/forwarding/architecture.md) · [Productivity](docs/productivity/)
+[Forwarding](docs/forwarding/architecture.md) · [Productivity](docs/productivity/) ·
+[Telnet](docs/protocols/telnet.md) · [Raw TCP](docs/protocols/rawtcp.md) · [Serial](docs/protocols/serial.md) ·
+[X/Y/ZMODEM](docs/protocols/xfer.md) · [Macros](docs/sessions/macros.md)
 
 ## Layout
 
@@ -149,7 +167,8 @@ can capture anything shown on screen.
 cmake/        compiler/sanitizer settings
 docs/         design, decisions, testing and performance notes
 src/          common, app, terminal/core (engine, no Qt), terminal (session), ui, security, platform, storage,
-              sessions, workspace, shell, ssh, sftp, forwarding, sshimport
+              sessions, workspace, shell, ssh, sftp, forwarding, sshimport, conn (Telnet / raw TCP / serial), xfer
+              (X/Y/ZMODEM)
 tests/        unit/ (QtTest + CTest), ssh/ (test servers, Docker image), performance/, fuzz/
 third_party/  vendored SQLite amalgamation
 tools/        dependency build scripts

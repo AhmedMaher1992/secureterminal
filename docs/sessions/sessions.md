@@ -92,3 +92,13 @@ A remote close is classified by the stream transport: within 2 s of the user's o
 normal end; at any other moment it is unexpected and follows the reconnect policy. Network errors are retried, "port in
 use" and invalid serial settings are not.
 
+
+## Phase 10: macros and buttons
+
+Schema v11 adds `macros`, `macro_steps` and `macro_buttons`; export/import is format version 3 (1 and 2 still read).
+Macros are global; a button is global or belongs to one saved session and is deleted with it. A "send saved password"
+step sends the saved secret of the pane's own saved session, so a macro carries no secret and no credential reference.
+See [macros.md](macros.md).
+
+File transfers (X/Y/ZMODEM) store nothing in the session database; the "offer ZMODEM transfers automatically" switch is a
+`settings.ini` value (`transfers/zmodemAutoDetect`). See [protocols/xfer.md](../protocols/xfer.md).

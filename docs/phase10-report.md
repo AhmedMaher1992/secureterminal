@@ -1,7 +1,11 @@
 # Phase 10 report: protocols, file-transfer protocols and automation
 
-(In progress. The targets below were written down before the first measurement of each part and are not edited
-afterwards; results are recorded against them in the sections that follow.)
+Phase 10 in seven parts: test evidence and carry-overs (Part 1), Telnet, raw TCP and serial sessions (Parts 2-4),
+X/Y/ZMODEM transfers in the terminal (Part 5), macros, recording and the button bar (Part 6), verification (Part 7).
+The targets below were written down before the first measurement of each part and are not edited afterwards; results
+are recorded against them in the sections that follow, and the final numbers are in Part 7. One target is missed: T8
+over Telnet (open item 1). Commits: 565ef70, 1409a47, 129c4fe, 335b463 (Parts 1-4), c081cc0 (Part 5), 1f7bc6c (Part 6)
+and the Part 7 commit.
 
 ## Targets written before measuring
 
@@ -349,3 +353,107 @@ Checked by mutation (`build/p10/mutations-p6.txt`), source restored after each:
   Defender exclusion for the build directory; nothing on the machine was changed by the agent.
 * Docker Desktop had restarted (2026-12-09 12:04) and held no containers; `securet-keepalive` was recreated from the
   local `alpine:3.20` image with `--pull never`. No network access.
+
+## Part 7: verification
+
+All logs are in `build/p10/` (not checked in).
+
+### Builds and suites
+
+| Run | Command | Result |
+|---|---|---|
+| werror Debug | `cmake --build --preset werror` | 372/372 targets, no warnings (`werror-debug.txt`) |
+| werror Release | `cmake --build --preset werror-release` | 372/372 targets, no warnings (`werror-release.txt`) |
+| Debug, full suite, Docker running | `ctest --preset debug` | **78/78 passed** in 978 s; QtTest over 71 suites: 1,274 passed, 0 failed, 2 skipped, 2 XFAIL (`part7-debug.txt`) |
+| Release, full suite, Docker running (first run) | `ctest --preset release` | 77/78: `test_xfer_docker` failed after Docker Desktop's engine stopped answering in the middle of the run ("Internal Server Error" for every API call; the 1 GiB Telnet upload stopped, every later test could not start its container, cleanup could not remove it). Transfer rates were low from its first transfer (64 MiB over SSH 8.6 MiB/s against 16.5 in Debug). QtTest 1,268 passed, 6 failed, 2 skipped (`part7-release.txt`). Not counted; the user restarted Docker Desktop |
+| Release, full suite, Docker running (second run) | `ctest --preset release` | **78/78 passed** in 801 s; QtTest over 71 suites: 1,274 passed, 0 failed, 2 skipped, 2 XFAIL (`part7-release2.txt`). ZMODEM engine rates in Release: SSH 64 MiB down 44.14 / up 33.68, 1 GiB down 48.46 / up 28.19; Telnet 64 MiB down 30.16 / up 16.94, 1 GiB down 28.20 / up 10.63 MiB/s |
+| ASan, every suite touched in Phase 10 | `ctest --preset asan -R ...` (25 entries: `test_conn`, `test_conn_ui`, `test_highlight`, `test_logon`, `test_macro_runner`, `test_macro_ui`, `test_macros`, `test_migrations`, `test_portability`, `test_recorder`, `test_scrollback`, `test_serial`, `test_session`, `test_sessions`, `test_sftp_resume_docker`, `test_sftp_ui`, `test_telnet`, `test_telnet_docker`, `test_virtual_drag`, `test_xfer`, `test_xfer_docker`, `test_xfer_ui`, `fuzz_telnet_replay`, `fuzz_xmodem_replay`, `fuzz_zmodem_replay`) | first run 24/25: `test_portability` stopped with a stack-use-after-scope (below); after the fix 7/7 passed. QtTest: 345 passed in the 24 suites plus 7 in `test_portability`, 0 failed, 0 skipped (`part7-asan.txt`, `part7-asan-portability.txt`) |
+
+Skips in every run: `test_localshell::realVimWhenAvailable` (vim.exe not installed) and
+`test_localshell::pwshWhenInstalled` (PowerShell 7 not installed). XFAIL: the two lrzsz EOT checks (Part 5).
+
+### Defect found by ASan
+
+`st::sessions::Result<T>::value() &&` returned `T&&`. `for (const auto& s : manager.listSessions().value())` therefore
+iterated a reference into the temporary `Result`, which is destroyed before the loop body runs (only the reference was
+bound, so no lifetime extension). Two loops in `test_portability` did this (stack-use-after-scope in
+`phase10SessionsRoundTripAndHostilePortsAreRefused`, a test from Part 2); no product code used the pattern. Fixed in the
+type: `value() &&` now returns `T` by value (moved out), which makes such loops and `const auto& x = f().value();`
+safe. The Debug and Release runs above include the fix.
+
+### Fuzzing (libFuzzer via MSVC `/fsanitize=fuzzer` on an ASan Release build, preset `fuzz`)
+
+| Target | Time | Runs | Runs/s | Coverage features | Corpus | Crashes, leaks, timeouts |
+|---|---|---|---|---|---|---|
+| `fuzz_telnet` | 621 s | 4,979,523 | 8,018 | 377 | 100 inputs, 30 KB | none (no artifacts) |
+| `fuzz_xmodem` | 621 s | 874,621 | 1,408 | 935 | 181 inputs, 53 KB | none |
+| `fuzz_zmodem` | 621 s | 794,564 | 1,279 | 790 | 189 inputs, 120 KB | none |
+
+Run in parallel with `-max_total_time=620 -rss_limit_mb=2048`, peak RSS 505-594 MB; corpora and logs in
+`build/p10/fuzz-<name>/`. The invariants checked on every input are listed in Part 3 (Telnet) and Part 5 (engines:
+receiver chunk invariance, bounded output, written bytes never more than the input, nothing written for a refused file,
+detector offsets).
+
+### Measured numbers against the targets
+
+| Target | Measured (final Debug run unless noted) | Result |
+|---|---|---|
+| T1-T6 | Part 1 table | met (T5: no drop onto a real Explorer window) |
+| T7 ZMODEM engine rate | SSH 64 MiB down 16.48 / up 28.00, 1 GiB down 16.14 / up 27.09; Telnet 64 MiB down 12.86 / up 13.86, 1 GiB down 13.56 / up 14.35 MiB/s (targets 10 and 8); range over all runs with the event-loop wait in Part 5 | met in every run on a quiet machine |
+| T8 fixed cost | SSH 1 MiB 0.10 s, fixed cost 40 ms (101 ms minus 61 ms of data at 16.48 MiB/s); Telnet 0.26 s, fixed cost 182 ms (with this run's 12.86 MiB/s). Release run: Telnet 0.17 s, fixed cost 137 ms | SSH met; **Telnet missed in Debug** (148-182 ms over five Debug runs; target 150; T8 names no build and is reported here, like T7, for Debug), 137 ms in Release |
+| T9 back to terminal mode | 309-740 ms in this run (301-780 ms over all three runs with the probe); cancel sequence sent in every non-Done end and never after Done; shell answered 26-75 ms | met |
+| T10 X/YMODEM | sha256 equal in all four directions; this run 0.41-0.73 MiB/s (0.39-0.74 over all runs) | met (uploads end with the lrzsz EOT XFAIL) |
+
+### What could not be exercised on this machine
+
+* **Serial hardware.** No serial adapter and no virtual COM driver (installing com0com needs administrator rights and was
+  not done). Serial behaviour is verified against the in-process double only; the Win32 calls follow the manual
+  checklist in `docs/protocols/serial.md`.
+* **TTYPE against a real telnetd.** busybox telnetd (the only telnetd Alpine packages) never asks for the terminal type;
+  TTYPE is verified against the scripted double.
+* **A drop onto a real Explorer window.** The virtual-file drag is tested through the COM data object and a drop target
+  in the test; a drop onto Explorer needs an interactive desktop session.
+* X/YMODEM uploads to lrzsz complete their data but not the end handshake (lrb/lrx never answer EOT, shown without
+  SecureTerminal too); a receiver that answers EOT was only exercised in-process (`test_xfer`, `test_xfer_ui`).
+
+### Everything downloaded in Phase 10
+
+* Part 3: Alpine 3.20 packages `busybox-extras 1.36.1-r31` (telnetd) and `socat 1.8.0.0-r0` into the test image.
+* Part 5: `https://ohse.de/uwe/releases/lrzsz-0.12.20.tar.gz` (280,938 bytes, SHA-256 `c28b36b1...92728ff1`, checked in the
+  Dockerfile) and Alpine 3.20 `build-base` (installed and removed in the same layer; the resolved package list was not
+  logged).
+* Nothing else. Every later image build used the layer cache (`ST_TEST_DOCKER_OFFLINE=1`); `securet-keepalive` was
+  recreated from the local `alpine:3.20` image with `--pull never`.
+
+### Open items
+
+1. **T8 over Telnet** (fixed cost 148-182 ms in Debug against 150 ms; 137 ms in Release). The extra time is three waits of 42-44 ms for small packets
+   from busybox telnetd (Nagle against the Docker proxy's 40 ms delayed ACK; our socket already sets TCP_NODELAY). Not
+   fixable in the client; to be measured against a telnetd that sets TCP_NODELAY.
+2. **Transfer throughput varies 1.5x between runs** on this machine (Defender real-time scanning of received files,
+   Docker Desktop on the same cores). A dedicated benchmark host would give stable numbers.
+3. **lrzsz X/YMODEM end handshake** (XFAIL); a second X/YMODEM implementation for interoperability tests would close it.
+4. **Serial hardware, TTYPE with a real server, Explorer drop**: the manual checks above.
+5. **Defender ML false positive** on `test_macro_ui.exe` (`Trojan:Win64/MeduzaStealer.BSA!MTB`). Signed builds (Phase 11)
+   and a false-positive submission are the lasting fix; the build directory is currently excluded by the user.
+6. **Docker Desktop stability**: the engine stopped answering twice during long runs (2026-12-07 and 2026-12-09); the
+   fixture now removes orphaned containers, but a hung engine still fails the Docker suites until it is restarted.
+7. Recording does not capture pauses or the output it saw; a recorded macro has no wait steps until the user adds them
+   in the review.
+
+### Proposed Phase 11
+
+1. **Application identity**: application icon (window, task bar, installer, file associations), a Windows version
+   resource (product name, version, copyright) generated from one version number in CMake.
+2. **Global options dialog**: one place for the settings that are now spread over menus and settings.ini (startup
+   behaviour, default shell and profile, ZMODEM auto-detection, button bar, logging defaults, Docker-free diagnostics),
+   validated and applied without a restart where possible.
+3. **About dialog**: version, build, Qt / libssh / SQLite versions and their licences, data and log locations.
+4. **Installer**: MSI (WiX) or MSIX with per-user install, Start menu entry, uninstall that leaves user data unless asked,
+   windeployqt output and the libssh DLL, upgrade in place.
+5. **CI**: a pipeline that builds Debug, Release, werror and ASan, runs the suite (Docker jobs on a Linux runner or a
+   Windows runner with Docker), the fuzz replays and a time-boxed fuzz campaign, and keeps test logs as artifacts.
+6. **Signed release build**: Authenticode signing of the executable, DLLs and installer, a reproducible Release
+   configuration, SBOM and dependency hashes; also the lasting answer to open item 5.
+7. **User documentation**: a user guide (sessions, SSH, SFTP, forwarding, Telnet/serial, transfers, macros, shortcuts),
+   a security notes page for administrators, and release notes.

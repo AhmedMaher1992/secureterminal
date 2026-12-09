@@ -44,7 +44,9 @@ public:
     explicit operator bool() const noexcept { return ok(); }
     [[nodiscard]] T& value() & { return std::get<T>(m_state); }
     [[nodiscard]] const T& value() const& { return std::get<T>(m_state); }
-    [[nodiscard]] T&& value() && { return std::get<T>(std::move(m_state)); }
+    /// By value from a temporary: `for (auto& s : manager.listSessions().value())` then iterates a temporary whose
+    /// lifetime the loop extends (a T&& into the dying Result dangled; found by ASan, Phase 10 part 7).
+    [[nodiscard]] T value() && { return std::get<T>(std::move(m_state)); }
     [[nodiscard]] const Error& error() const { return std::get<Error>(m_state); }
 
 private:

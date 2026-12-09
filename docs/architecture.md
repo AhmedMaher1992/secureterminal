@@ -81,7 +81,10 @@ the renderer to Windows and bypass Qt's widget compositing for no proven gain.
 * Logging redacts secrets and PEM key blocks before queuing ([Redaction.cpp](../src/common/Redaction.cpp)),
   forbids newline injection, and never records terminal input by default.
 * `hardenProcess()` restricts DLL search paths at startup. Future: secure temp files (exclusive create,
-  user-only ACL), canonical-path checks for file/log/macro paths, macros treated as data (no shell interpolation).
+  user-only ACL), canonical-path checks for file and log paths.
+* Macros are data (Phase 10): a fixed step vocabulary, no shell interpolation, credential steps by reference only
+  ([sessions/macros.md](sessions/macros.md)). Files received over X/Y/ZMODEM go through the SFTP download name rules and
+  need the user's confirmation; nothing a remote side sends is executed ([protocols/xfer.md](protocols/xfer.md)).
 
 ## Persistence
 
@@ -133,3 +136,26 @@ TerminalSession <-> StreamTransport (GUI thread)  --queued-->  worker: StreamCod
 Nothing protocol-specific reaches the engine or the workspace model: panes still store a saved session id, and
 `WorkspaceController` starts any of them through `ActiveTerminal::startConnection()`.
 
+
+## File transfers over the terminal (Phase 10)
+
+`src/xfer`: `st_xfer_core` (standard C++ only, fuzzed: CRCs, the YMODEM/ZMODEM file header, XMODEM/YMODEM and ZMODEM
+engines as pure state machines, the disk side `FolderSink` / `PickedFilesSource`) and `st_xfer` (`TransferWorker`, one
+thread per transfer). `ui/TerminalTransfer`, owned by `ActiveTerminal`, sits between the transport and the terminal
+through `TerminalSession::setReceiveFilter`; while a transfer runs, received bytes go to it and never to the parser, and
+the session refuses input (`setInputBlocked`). Transports gained `writeBinary`, `pendingWrite`, `setBinaryMode` and
+`discardPendingWrite`. Details and the security review: [protocols/xfer.md](protocols/xfer.md).
+
+```
+Transport --dataReceived--> TerminalSession --receive filter--> TerminalTransfer --feed--> TransferWorker (thread)
+    ^                                                                 |                       engine + FolderSink /
+    +------------------- writeBinary (credit-limited) <---------------+<---- output ----------  PickedFilesSource
+```
+
+## Macros and the button bar (Phase 10)
+
+Model and storage in `src/sessions` (`Macro`, `MacroButton`, schema v11, `MacroRepository`, `ButtonRepository`,
+export format 3); `ui/MacroRunner` (one per pane, owned by `WorkspaceController`), `ui/MacroRecorder` (fed by the
+controller's keyboard and paste routing), `ui/ButtonBar` (a tool bar of `MainWindow`, also the source of the palette's
+button and macro commands) and `ui/MacroDialogs`. A runner writes only to its own pane; other panes are reached only
+through `TargetDialog`. Details and the security review: [sessions/macros.md](sessions/macros.md).
