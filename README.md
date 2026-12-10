@@ -18,6 +18,7 @@ SecureCRT. Linux and macOS are future targets; everything outside `src/platform`
 | 8 | Productivity: search, palette, shortcuts, profiles, logging, broadcast input | done (8b: Docker SSH validation, measured) |
 | 9 | Connection features: flood latency, reconnect, Windows agent and forwarding, logon actions, highlighting, links, SFTP drag-and-drop and resume, export/import, hashed known_hosts | done ([report](docs/phase9-report.md)) |
 | 10 | Telnet, raw TCP and serial sessions; X/Y/ZMODEM file transfers in the terminal; macros, recording and the button bar; test logs on disk | done ([report](docs/phase10-report.md)) |
+| 11 | Review fixes, application identity and hardening, Options/About/notices, install tree, portable ZIP, per-user MSI, release script with SBOM, CI, user documentation | 1.0.0-rc1 ([report](docs/phase11-report.md)) |
 
 Validated on Windows 11 with MSVC 14.44 and Qt 6.8.3. Measured numbers live in [docs/performance.md](docs/performance.md)
 and the per-area testing pages; nothing in this README is a performance claim.

@@ -180,3 +180,17 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | Export/import (part 5) | Versioned JSON, no secrets or references, strict parser, preview, no overwrite, rules and agent forwarding off on import | An export is shareable; an import is untrusted input |
 | Hashed known_hosts (part 5) | Own SHA-1/HMAC (std-only `st_security`) to match `|1|` entries | The trust store must stay free of Qt and TLS libraries; HMAC-SHA1 here is a lookup, not a security boundary |
 | libssh window (part 1) | Not patched | `WINDOW_DEFAULT` (2 MB) is compile-time in libssh 0.11; patching the vendored build for a smaller or dynamic window is not justified now that 2 MB drains in about 1 s even in Debug |
+
+# Phase 11 decisions (review fixes and release)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Wait-step matching | Incremental `OutputMatcher` with byte-wise literals and per-piece regular expressions, plus a runtime budget | Re-searching a 64 KiB window per chunk cost 40-89 % of flood throughput (measured); a regex that cannot keep up must stop visibly rather than slow the terminal, like the highlighting guard |
+| Secret prompts | Sticky per-pane state ended only by Enter, Ctrl+C or Ctrl+D | A prompt echoing asterisks stopped being recognised after one key, so the rest of a password was broadcast and recorded |
+| Device names | Refuse the union of what this Windows build and older ones treat as devices | Measured on 10.0.26300: folder paths never open devices any more, bare names still do; Windows 10 could not be checked |
+| Preferences | settings.ini only | Default-constructed `QSettings` wrote the registry, ignored `SECURETERMINAL_HOME` and let tests touch the user's registry |
+| Install tree | Explicit list of files instead of windeployqt's output | windeployqt adds modules and plugins the program never loads (Network, Svg, TLS, D3D compiler, vc_redist) |
+| MSI scope | Dual-purpose package defaulting to per user | A `perUser` package kept `C:\Program Files` and failed without elevation (measured); Windows Installer redirects Program Files only for dual-purpose packages |
+| WiX version | 5.0.2 (MS-RL), installed as a local .NET tool | No licence acceptance step; local tool path keeps the host clean |
+| Reproducibility | `/Brepro` for Release | Two builds of one commit give identical binaries; archive differences are metadata only |
+| Signing | Optional step with a certificate thumbprint | No certificate exists; keys never belong in the repository |

@@ -159,3 +159,20 @@ export format 3); `ui/MacroRunner` (one per pane, owned by `WorkspaceController`
 controller's keyboard and paste routing), `ui/ButtonBar` (a tool bar of `MainWindow`, also the source of the palette's
 button and macro commands) and `ui/MacroDialogs`. A runner writes only to its own pane; other panes are reached only
 through `TargetDialog`. Details and the security review: [sessions/macros.md](sessions/macros.md).
+
+## Release engineering and review fixes (Phase 11)
+
+* **Matching terminal output** (`ui/OutputMatcher`, shared by `MacroRunner` and `LogonRunner`): plain UTF-8 window,
+  incremental search (literals byte-wise across chunks; regular expressions per piece of whole lines), runtime budget
+  (50 ms of matching per 500 ms of output) that stops the runner with a message. Details: [sessions/macros.md](sessions/macros.md).
+* **Secret-prompt guard** (`terminal/SecretPrompt`, standard C++): prompt recognition plus a per-pane `SecretInput` state
+  owned by `ActiveTerminal`, consulted by `WorkspaceController`'s keyboard and paste routing for broadcast input and the
+  macro recorder. Details: [productivity/broadcast.md](productivity/broadcast.md).
+* **Preferences**: `app::Settings` (settings.ini, `UiOptions`) and `sessions::ApplicationSettings` (database) are edited
+  by `ui/OptionsDialog`; `ui/Preferences` carries the two values deep widgets read (paste confirmation, download folder).
+  Nothing is written to the Windows registry.
+* **Identity**: one version in the top-level CMakeLists.txt; `cmake/StVersion.cmake` generates `app/Version.h`,
+  the version resource and the manifest (`src/app/resources`) and `securet-version.json` for packaging.
+* **Packaging**: `cmake/StInstall.cmake` (install tree, CPack ZIP), `packaging/wix` (per-user MSI), `tools/release.ps1`
+  (one-command release with SBOM and hashes), `tools/ci.ps1` and `.github/workflows/ci.yml`.
+  Details: [release/packaging.md](release/packaging.md), [release/release.md](release/release.md).
