@@ -116,8 +116,10 @@ build\src\Release\securet.exe --session "prod web"
 build\src\Release\securet.exe --smoke-test
 ```
 
-Diagnostics: `--loopback` (echo tab for engine testing), `--demo hello,colors,...`, `--grab shot.png`,
-`--large-output N`, `--ssh-record <file>` (raw SSH output for debugging; may contain anything the server sends).
+`securet --version` prints the version, commit, Qt version and compiler. Diagnostics: `--diagnostics` shows the Demo
+menu and File > New Demo Terminal (hidden otherwise, Phase 11); `--loopback` (echo tab for engine testing),
+`--demo hello,colors,...`, `--grab shot.png`, `--large-output N`, `--ssh-record <file>` (raw SSH output for debugging;
+may contain anything the server sends).
 
 The post-build step runs `windeployqt`, so the executable runs from the build tree.
 

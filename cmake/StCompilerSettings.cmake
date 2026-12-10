@@ -36,14 +36,29 @@ if(ST_ENABLE_UBSAN)
     endif()
 endif()
 
+# Release binary hardening (Phase 11): Control Flow Guard (compile and link), CET shadow-stack compatibility, and the
+# ASLR/DEP flags spelled out (/DYNAMICBASE, /HIGHENTROPYVA, /NXCOMPAT are the x64 defaults; stated so a toolchain change
+# cannot drop them silently). Not combined with the sanitizers (ASan and the libFuzzer builds instrument differently).
+set(_ST_HARDEN_COMPILE "")
+set(_ST_HARDEN_LINK "")
+if(MSVC AND NOT ST_ENABLE_ASAN AND NOT ST_ENABLE_MSVC_FUZZER)
+    set(_ST_HARDEN_COMPILE "$<$<CONFIG:Release>:/guard:cf>")
+    foreach(_flag /guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+        list(APPEND _ST_HARDEN_LINK "$<$<CONFIG:Release>:${_flag}>")
+    endforeach()
+endif()
+
 function(st_apply_compiler_settings target)
     get_target_property(_type ${target} TYPE)
     if(_type STREQUAL "INTERFACE_LIBRARY")
         return()
     endif()
-    target_compile_options(${target} PRIVATE ${_ST_WARNINGS} ${_ST_COMPILE_OPTIONS} ${_ST_SANITIZE_COMPILE})
+    target_compile_options(${target} PRIVATE ${_ST_WARNINGS} ${_ST_COMPILE_OPTIONS} ${_ST_SANITIZE_COMPILE} ${_ST_HARDEN_COMPILE})
     if(_ST_SANITIZE_LINK)
         target_link_options(${target} PRIVATE ${_ST_SANITIZE_LINK})
+    endif()
+    if(_ST_HARDEN_LINK AND (_type STREQUAL "EXECUTABLE" OR _type STREQUAL "SHARED_LIBRARY" OR _type STREQUAL "MODULE_LIBRARY"))
+        target_link_options(${target} PRIVATE ${_ST_HARDEN_LINK})
     endif()
     if(WIN32)
         target_compile_definitions(${target} PRIVATE

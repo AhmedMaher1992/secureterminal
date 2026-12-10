@@ -5,12 +5,19 @@
 #include <QMessageLogContext>
 #include <QTimer>
 #include <filesystem>
+#include <cstdio>
+#include <cstring>
 #include <memory>
+#include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "platform/windows/WindowsCredentialStore.h"
 #include "sessions/SessionManager.h"
 
 #include "app/AppPaths.h"
+#include "app/Version.h"
 #include "app/Settings.h"
 #include "common/Logger.h"
 #include "platform/ProcessHardening.h"
@@ -20,6 +27,24 @@
 #include "ui/MainWindow.h"
 
 namespace {
+
+#ifdef _WIN32
+// securet is a GUI-subsystem program without a console of its own: --version writes to redirected standard output, or
+// to the console of the shell that started it.
+void printToConsole(const std::string& text) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (out == nullptr || out == INVALID_HANDLE_VALUE) {
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+    }
+    if (out == nullptr || out == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(out, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+#else
+void printToConsole(const std::string& text) { std::fputs(text.c_str(), stdout); }
+#endif
 
 void qtMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
     using st::log::Level;
@@ -43,10 +68,18 @@ void qtMessageHandler(QtMsgType type, const QMessageLogContext& context, const Q
 int main(int argc, char* argv[]) {
     st::platform::hardenProcess();
 
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            printToConsole(std::string("SecureTerminal ") + ST_VERSION_FULL + " (commit " + ST_BUILD_COMMIT + ", Qt " + qVersion() +
+                           ", " + ST_COMPILER + ")\n");
+            return 0;
+        }
+    }
+
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("SecureTerminal"));
     QApplication::setApplicationName(QStringLiteral("SecureTerminal"));
-    QApplication::setApplicationVersion(QStringLiteral(ST_VERSION));
+    QApplication::setApplicationVersion(QStringLiteral(ST_VERSION_FULL));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Native terminal and SSH client"));
@@ -55,6 +88,9 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption smokeTest(QStringLiteral("smoke-test"),
                                        QStringLiteral("Show the main window, then exit."));
     parser.addOption(smokeTest);
+    const QCommandLineOption diagnosticsOption(QStringLiteral("diagnostics"),
+                                               QStringLiteral("Show the Demo menu and the demo terminal (test data, diagnostics)."));
+    parser.addOption(diagnosticsOption);
     const QCommandLineOption demoOption(QStringLiteral("demo"),
                                         QStringLiteral("Feed a named demo into the terminal at startup."),
                                         QStringLiteral("name"));
@@ -132,7 +168,7 @@ int main(int argc, char* argv[]) {
     }
     qInstallMessageHandler(qtMessageHandler);
 
-    ST_INFO("app", "SecureTerminal {} starting (Qt {})", ST_VERSION, qVersion());
+    ST_INFO("app", "SecureTerminal {} (commit {}) starting (Qt {})", ST_VERSION_FULL, ST_BUILD_COMMIT, qVersion());
     if (!pathsOk) {
         ST_WARN("app", "Could not create all application directories under {}",
                 paths.configDir.toStdString());
@@ -165,6 +201,7 @@ int main(int argc, char* argv[]) {
 
     auto window = std::make_unique<st::ui::MainWindow>(settings);
     window->setSessionManager(sessionManager.get());
+    window->setDiagnosticsVisible(parser.isSet(diagnosticsOption));
     window->show();
 
     // The first tab: a local shell unless a demo-style run (or --loopback) asks otherwise.

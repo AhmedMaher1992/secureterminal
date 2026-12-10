@@ -322,3 +322,7 @@ foreach(_dir IN ITEMS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}
         set_property(TEST ${_t} DIRECTORY "${_dir}" APPEND PROPERTY ENVIRONMENT_MODIFICATION "ST_TEST_TIMEOUT=set:${_to}")
     endforeach()
 endforeach()
+
+# Phase 11: the one version number reaches the executable (--version prints it to redirected standard output).
+st_add_wrapped_test(securet_version securet ARGS --version)
+set_tests_properties(securet_version PROPERTIES PASS_REGULAR_EXPRESSION "SecureTerminal ${ST_VERSION_FULL} .commit [0-9a-f]+")

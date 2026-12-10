@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SecureTerminal application icon. Drawn for this repository (Phase 11); no external artwork.
+     Only rect (with rx), circle and polygon are used, so tools/icon/make_icon.py can render it without libraries.
+     A terminal window (title bar with three lights), a prompt chevron, a cursor and a shield. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- window -->
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="#16202C"/>
+  <!-- title bar: rounded top, square bottom -->
+  <rect x="8" y="8" width="240" height="56" rx="44" fill="#26384B"/>
+  <rect x="8" y="40" width="240" height="24" fill="#26384B"/>
+  <circle cx="48" cy="36" r="9" fill="#FF6B6B"/>
+  <circle cx="76" cy="36" r="9" fill="#FFD166"/>
+  <circle cx="104" cy="36" r="9" fill="#06D6A0"/>
+  <!-- prompt chevron -->
+  <polygon points="44,96 116,146 44,196 44,168 76,146 44,124" fill="#4FD1C5"/>
+  <!-- cursor -->
+  <rect x="124" y="176" width="60" height="20" rx="4" fill="#E6EDF3"/>
+  <!-- shield -->
+  <polygon points="196,84 232,96 232,128 214,152 196,164 178,152 160,128 160,96" fill="#3B82F6"/>
+  <polygon points="196,98 220,106 220,128 208,144 196,152" fill="#93C5FD"/>
+</svg>

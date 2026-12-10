@@ -12,6 +12,8 @@ rem
 rem Why the extra steps (see docs/ssh/building.md): libssh's mbedTLS backend on Windows needs
 rem MBEDTLS_THREADING_ALT (otherwise ssh_init() fails inside DllMain), and the static mbedTLS
 rem libraries need bcrypt.lib at link time.
+rem Phase 11: both are compiled with Control Flow Guard and ssh.dll is linked /guard:cf /CETCOMPAT (the ssh.dll built
+rem before Phase 11 lacks CET compatibility; rebuild with this script to get it).
 setlocal
 if not "%~1"=="" set ST_DEPS=%~1
 if "%ST_DEPS%"=="" set ST_DEPS=D:\toolchain\deps
@@ -36,7 +38,7 @@ echo == mbedTLS: build and install
 if exist "%ST_DEPS%\b-mbed" rmdir /s /q "%ST_DEPS%\b-mbed"
 cmake -S "%MBED_SRC%" -B "%ST_DEPS%\b-mbed" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="%INSTALL%" ^
     -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON ^
-    -DCMAKE_C_FLAGS="/I\"%ALT%\"" || exit /b 1
+    -DCMAKE_C_FLAGS="/I\"%ALT%\" /guard:cf" || exit /b 1
 cmake --build "%ST_DEPS%\b-mbed" || exit /b 1
 cmake --install "%ST_DEPS%\b-mbed" || exit /b 1
 
@@ -45,7 +47,7 @@ if exist "%ST_DEPS%\b-libssh" rmdir /s /q "%ST_DEPS%\b-libssh"
 cmake -S "%SSH_SRC%" -B "%ST_DEPS%\b-libssh" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="%INSTALL%" ^
     -DCMAKE_PREFIX_PATH="%INSTALL%" -DWITH_MBEDTLS=ON -DWITH_ZLIB=OFF -DWITH_SFTP=ON -DWITH_SERVER=OFF -DWITH_EXAMPLES=OFF ^
     -DWITH_GSSAPI=OFF -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIB=OFF -DUNIT_TESTING=OFF -DCLIENT_TESTING=OFF -DSERVER_TESTING=OFF ^
-    -DCMAKE_C_FLAGS="/I\"%ALT%\"" -DCMAKE_SHARED_LINKER_FLAGS=bcrypt.lib -DCMAKE_EXE_LINKER_FLAGS=bcrypt.lib || exit /b 1
+    -DCMAKE_C_FLAGS="/I\"%ALT%\" /guard:cf" -DCMAKE_SHARED_LINKER_FLAGS="bcrypt.lib /guard:cf /CETCOMPAT" -DCMAKE_EXE_LINKER_FLAGS=bcrypt.lib || exit /b 1
 cmake --build "%ST_DEPS%\b-libssh" || exit /b 1
 cmake --install "%ST_DEPS%\b-libssh"
 rem (a "failed to create symbolic link compile_commands.json" message without admin rights is harmless)

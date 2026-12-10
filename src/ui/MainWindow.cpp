@@ -64,6 +64,7 @@
 #include "ui/SessionImportDialog.h"
 #include "sessions/Portability.h"
 #include "ui/TerminalDemos.h"
+#include "app/Version.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalView.h"
 #ifdef ST_HAVE_SSH
@@ -194,6 +195,7 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     }
     buildActions();
     buildMenus();
+    buildHelpMenu();
     connectController();
     updateActions();
     restoreGeometry(m_settings.windowGeometry());
@@ -513,7 +515,8 @@ void MainWindow::buildMenus() {
         a->setToolTip(path);
     }
     fileMenu->addAction(action(ActionId::QuickConnect));
-    fileMenu->addAction(tr("New &Demo Terminal (loopback, no shell)"), this, [this] { openLoopbackDemo(); });
+    m_demoTerminalAction = fileMenu->addAction(tr("New &Demo Terminal (loopback, no shell)"), this, [this] { openLoopbackDemo(); });
+    m_demoTerminalAction->setVisible(false);  // diagnostics only (--diagnostics)
     fileMenu->addSeparator();
     fileMenu->addAction(action(ActionId::CloseTab));
     fileMenu->addAction(action(ActionId::ClosePane));
@@ -620,7 +623,10 @@ void MainWindow::buildMenus() {
         m_broadcastActions[static_cast<std::size_t>(m_controller->broadcastMode())]->setChecked(true);
     });
 
+    // Diagnostics (feeding test data into a pane): only with --diagnostics, see setDiagnosticsVisible().
     auto* demoMenu = menuBar()->addMenu(tr("&Demo"));
+    m_demoMenu = demoMenu;
+    demoMenu->menuAction()->setVisible(false);
     demoMenu->addAction(tr("(feeds test data into the current pane)"))->setEnabled(false);
     for (const QString& name : demos::names()) {
         demoMenu->addAction(demos::title(name), this, [this, name] { runDemo(name); });
@@ -631,6 +637,29 @@ void MainWindow::buildMenus() {
     auto* stress = demoMenu->addAction(tr("Full-screen rewrite stress (shows FPS)"));
     stress->setCheckable(true);
     connect(stress, &QAction::toggled, this, &MainWindow::setStressEnabled);
+}
+
+void MainWindow::setDiagnosticsVisible(bool visible) {
+    if (m_demoMenu != nullptr) m_demoMenu->menuAction()->setVisible(visible);
+    if (m_demoTerminalAction != nullptr) m_demoTerminalAction->setVisible(visible);
+}
+
+bool MainWindow::diagnosticsVisible() const noexcept { return m_demoMenu != nullptr && m_demoMenu->menuAction()->isVisible(); }
+
+void MainWindow::buildHelpMenu() {
+    // Last in the menu bar (added after the Sessions menu).
+    m_helpMenu = menuBar()->addMenu(tr("&Help"));
+    m_helpMenu->addAction(tr("&Keyboard Shortcuts..."), this, [this] { openShortcutEditor(); });
+    m_helpMenu->addSeparator();
+    m_helpMenu->addAction(tr("&About SecureTerminal"), this, &MainWindow::showAbout);
+    m_helpMenu->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+}
+
+void MainWindow::showAbout() {
+    QMessageBox::about(this, tr("About SecureTerminal"),
+                       tr("<b>SecureTerminal %1</b><br>Commit %2<br>Qt %3<br><br>MIT License. Third-party components and their "
+                          "licences: THIRD-PARTY-NOTICES.txt in the installation folder.")
+                           .arg(QStringLiteral(ST_VERSION_FULL), QStringLiteral(ST_BUILD_COMMIT), QString::fromLatin1(qVersion())));
 }
 
 void MainWindow::connectController() {
@@ -1118,7 +1147,8 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     connect(m_buttonBar, &ButtonBar::manageRequested, this, &MainWindow::openMacroManager);
     restoreState(m_settings.windowState());
 
-    auto* menu = menuBar()->addMenu(tr("&Sessions"));
+    auto* menu = new QMenu(tr("&Sessions"), this);
+    menuBar()->insertMenu(m_helpMenu->menuAction(), menu);  // Help stays last
     menu->addAction(m_browserDock->toggleViewAction());
     menu->addSeparator();
     menu->addAction(tr("New &SSH Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::Ssh); });

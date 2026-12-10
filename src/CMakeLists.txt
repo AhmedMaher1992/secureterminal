@@ -301,7 +301,7 @@ add_library(st_app STATIC
     app/AppPaths.h
     app/Settings.cpp
     app/Settings.h)
-target_include_directories(st_app PUBLIC ${ST_SRC_DIR})
+target_include_directories(st_app PUBLIC ${ST_SRC_DIR} ${ST_GENERATED_DIR})  # app/Version.h is generated
 target_link_libraries(st_app PUBLIC st_common Qt6::Core)
 st_apply_compiler_settings(st_app)
 
@@ -384,8 +384,15 @@ if(ST_HAVE_SSH)
 endif()
 st_apply_compiler_settings(st_ui)
 
-qt_add_executable(securet WIN32 app/main.cpp)
-target_compile_definitions(securet PRIVATE ST_VERSION="${PROJECT_VERSION}")
+# Windows resources (Phase 11): icon, version resource and the application manifest, generated from one version number.
+set(ST_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/app/resources/securet.ico")
+configure_file(app/resources/securet.rc.in "${ST_GENERATED_DIR}/securet.rc" @ONLY)
+configure_file(app/resources/securet.manifest.in "${ST_GENERATED_DIR}/securet.manifest" @ONLY)
+qt_add_executable(securet WIN32 app/main.cpp "${ST_GENERATED_DIR}/securet.rc" "${ST_GENERATED_DIR}/securet.manifest")
+if(MSVC)
+    # Our manifest is the only one: the linker's default (which also says asInvoker) is not merged in.
+    target_link_options(securet PRIVATE /MANIFESTUAC:NO)
+endif()
 target_link_libraries(securet PRIVATE st_ui st_app st_common st_platform st_ssh_core st_sessions st_platform_windows Qt6::Widgets)
 st_apply_compiler_settings(securet)
 

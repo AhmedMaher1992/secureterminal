@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QElapsedTimer>
+#include <QMenu>
+#include <QMenuBar>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QSplitterHandle>
@@ -998,6 +1000,34 @@ private slots:
     }
 
     // ------------------------------------------------------------ main window
+
+    // Phase 11: the Demo menu and the demo terminal are diagnostics, shown only with --diagnostics; Help is the last
+    // menu, also after the Sessions menu that appears with the session manager.
+    void diagnosticsAreHiddenAndHelpIsLast() {
+        st::app::Settings settings(m_dir.filePath("diag.ini"));
+        MainWindow w(settings);
+        w.setSessionManager(m_manager.get());
+        auto titles = [&w] {
+            QStringList out;
+            for (QAction* a : w.menuBar()->actions()) {
+                if (a->isVisible()) out << a->text().remove(QLatin1Char('&'));
+            }
+            return out;
+        };
+        QVERIFY(!w.diagnosticsVisible());
+        QVERIFY(!titles().contains("Demo"));
+        QCOMPARE(titles().last(), QString("Help"));
+        QVERIFY(titles().contains("Sessions"));
+        QStringList help;
+        for (QAction* a : w.menuBar()->actions().last()->menu()->actions()) {
+            if (!a->isSeparator()) help << a->text().remove(QLatin1Char('&'));
+        }
+        QVERIFY2(help.contains("About SecureTerminal") && help.contains("About Qt"), qPrintable(help.join('|')));
+        w.setDiagnosticsVisible(true);
+        QVERIFY(w.diagnosticsVisible());
+        QVERIFY(titles().contains("Demo"));
+        QCOMPARE(titles().last(), QString("Help"));
+    }
 
     void mainWindowActionsDriveTheWorkspace() {
         const QString settingsPath = m_dir.filePath("settings.ini");

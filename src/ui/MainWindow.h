@@ -118,6 +118,11 @@ public:
     RestoreReport restoreWorkspace();
 
     void runDemo(const QString& name);
+    /// Shows the Demo menu and File > New Demo Terminal (hidden unless started with --diagnostics, Phase 11).
+    void setDiagnosticsVisible(bool visible);
+    [[nodiscard]] bool diagnosticsVisible() const noexcept;
+    /// Help > About SecureTerminal.
+    void showAbout();
     void sendText(const QString& script);
     void startLargeOutput(int lines);
     void setStressEnabled(bool enabled);
@@ -131,6 +136,7 @@ protected:
 private:
     void buildActions();
     void buildMenus();
+    void buildHelpMenu();
     void connectController();
     void updateStatus();
     void updateWindowTitle();
@@ -160,6 +166,9 @@ private:
     WorkspaceView* m_view = nullptr;
     QLabel* m_status = nullptr;
     QMenu* m_newShellMenu = nullptr;
+    QMenu* m_demoMenu = nullptr;
+    QAction* m_demoTerminalAction = nullptr;
+    QMenu* m_helpMenu = nullptr;
     st::sessions::SessionManager* m_manager = nullptr;
     SessionBrowser* m_browser = nullptr;
     QDockWidget* m_browserDock = nullptr;
