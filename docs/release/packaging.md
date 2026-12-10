@@ -13,7 +13,8 @@ produces exactly what `securet.exe` needs:
 | `platforms/qwindows.dll`, `styles/qmodernwindowsstyle.dll` | the two Qt plugins loaded on Windows |
 | `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` | MSVC runtime, app-local (no `vc_redist.x64.exe`); the universal CRT is part of Windows 10/11 |
 | `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` | licences |
-| `docs/` | user documentation (when `docs/user` exists) |
+| `SECURITY.md`, `CHANGELOG.md` | security notes and changes |
+| `docs/user/` | the user guide (laid out as in the repository, so relative links work; checked by `test_user_docs`) |
 
 Nothing else: no `.lib`, no test programs, no Qt modules or plugins the application does not load (windeployqt in the
 build tree copies Qt6Network, Qt6Svg, TLS and image plugins and the D3D shader compiler; none of them are needed).

@@ -46,5 +46,5 @@ First release candidate: review fixes, application identity, packaging and docum
 ## Before 1.0.0-rc1
 
 Development phases 0-10 (terminal engine, local shells, SSH, saved sessions, workspace, SFTP, forwarding, productivity,
-connection features, Telnet/serial/raw TCP, X/Y/ZMODEM, macros): see [README.md](README.md) and the phase reports in
-[docs/](docs/).
+connection features, Telnet/serial/raw TCP, X/Y/ZMODEM, macros): see `README.md` and the phase reports in `docs/` in the
+source repository.

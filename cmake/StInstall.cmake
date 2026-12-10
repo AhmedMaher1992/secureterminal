@@ -3,7 +3,7 @@
 #
 #   securet.exe, ssh.dll, Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, the MSVC runtime DLLs (app-local)
 #   platforms/qwindows.dll, styles/qmodernwindowsstyle.dll
-#   LICENSE.txt, THIRD-PARTY-NOTICES.txt, docs/ (user documentation)
+#   LICENSE.txt, THIRD-PARTY-NOTICES.txt, SECURITY.md, CHANGELOG.md, docs/user/ (user guide)
 #
 # The list is checked by tools/check-install.ps1 (dumpbin dependencies) and by running securet --smoke-test from the
 # installed folder with PATH reduced to System32 (docs/phase11-report.md, Part 4).
@@ -51,12 +51,34 @@ endif()
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION . RENAME LICENSE.txt COMPONENT ${ST_INSTALL_COMPONENT})
 install(FILES "${PROJECT_SOURCE_DIR}/THIRD-PARTY-NOTICES.txt" DESTINATION . COMPONENT ${ST_INSTALL_COMPONENT})
-if(EXISTS "${PROJECT_SOURCE_DIR}/docs/user")
-    install(DIRECTORY "${PROJECT_SOURCE_DIR}/docs/user/" DESTINATION docs COMPONENT ${ST_INSTALL_COMPONENT})
-endif()
-if(EXISTS "${PROJECT_SOURCE_DIR}/SECURITY.md")
-    install(FILES "${PROJECT_SOURCE_DIR}/SECURITY.md" "${PROJECT_SOURCE_DIR}/CHANGELOG.md" DESTINATION docs COMPONENT ${ST_INSTALL_COMPONENT} OPTIONAL)
-endif()
+# Documentation, laid out as in the repository (SECURITY.md and CHANGELOG.md at the top, the user guide in docs/user)
+# so that relative links work in both places. The mapping (source file -> installed path) is also written to st-installed-docs.txt, which
+# test_user_docs reads to check that every relative link resolves inside the installed tree (Phase 12).
+set(_st_docs "")
+file(GLOB _st_user_docs RELATIVE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/docs/user/*.md")
+foreach(_doc IN LISTS _st_user_docs)
+    get_filename_component(_name "${_doc}" NAME)
+    list(APPEND _st_docs "${_doc}|docs/user/${_name}")
+endforeach()
+foreach(_doc SECURITY.md CHANGELOG.md)
+    if(EXISTS "${PROJECT_SOURCE_DIR}/${_doc}")
+        list(APPEND _st_docs "${_doc}|${_doc}")
+    endif()
+endforeach()
+set(_st_docs_list "")
+foreach(_pair IN LISTS _st_docs)
+    string(REPLACE "|" ";" _parts "${_pair}")
+    list(GET _parts 0 _src)
+    list(GET _parts 1 _dst)
+    get_filename_component(_dst_dir "${_dst}" DIRECTORY)
+    get_filename_component(_dst_name "${_dst}" NAME)
+    if(_dst_dir STREQUAL "")
+        set(_dst_dir .)
+    endif()
+    install(FILES "${PROJECT_SOURCE_DIR}/${_src}" DESTINATION "${_dst_dir}" RENAME "${_dst_name}" COMPONENT ${ST_INSTALL_COMPONENT})
+    string(APPEND _st_docs_list "${_src}|${_dst}\n")
+endforeach()
+file(WRITE "${CMAKE_BINARY_DIR}/st-installed-docs.txt" "${_st_docs_list}")
 
 # Portable ZIP (CPack): the same tree in one archive. The MSI is built by tools/release.ps1 with WiX from the staged tree.
 set(CPACK_PACKAGE_NAME "SecureTerminal")

@@ -167,12 +167,22 @@ Run python @('-I', 'tools/sbom/make_sbom.py', '--stage', $stage, '--version-json
              '--qt-sbom', $qtSbom, '--out', (Join-Path $dist $sbomName), '--repo', $repo) (Join-Path $logs 'sbom.txt') | Out-Null
 
 Step 'SHA-256'
+. (Join-Path $PSScriptRoot 'sha-list.ps1')  # Write-ShaList, Test-ShaList
 $sums = foreach ($n in $zipName, $msiName, $sbomName) { "{0}  {1}" -f (Get-FileHash (Join-Path $dist $n) -Algorithm SHA256).Hash.ToLowerInvariant(), $n }
-$sums | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+Write-ShaList (Join-Path $dist 'SHA256SUMS.txt') $sums
 $stageRoot = (Resolve-Path $stage).Path
-$stageFiles | Sort-Object FullName | ForEach-Object {
+Write-ShaList (Join-Path $dist 'stage-files.sha256') @($stageFiles | Sort-Object FullName | ForEach-Object {
     "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.FullName.Substring($stageRoot.Length + 1).Replace('\', '/')
-} | Set-Content (Join-Path $dist 'stage-files.sha256') -Encoding ascii
+})
+$checked = (Test-ShaList (Join-Path $dist 'SHA256SUMS.txt') $dist) + (Test-ShaList (Join-Path $dist 'stage-files.sha256') $stageRoot)
+$log.Add("SHA256SUMS.txt and stage-files.sha256: LF, no BOM, $checked hashes re-checked")
+# Also with GNU sha256sum when one is installed (Git for Windows ships it); optional, the check above is authoritative.
+$gnu = @((Get-Command sha256sum -ErrorAction SilentlyContinue).Source, 'C:\Program Files\Git\usr\bin\sha256sum.exe') | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if ($gnu) {
+    Push-Location $dist; try { $o = & $gnu -c --strict SHA256SUMS.txt 2>&1; if ($LASTEXITCODE -ne 0) { throw "sha256sum -c SHA256SUMS.txt failed: $o" } } finally { Pop-Location }
+    Push-Location $stageRoot; try { $o = & $gnu -c --strict --quiet (Join-Path $dist 'stage-files.sha256') 2>&1; if ($LASTEXITCODE -ne 0) { throw "sha256sum -c stage-files.sha256 failed: $o" } } finally { Pop-Location }
+    $log.Add("sha256sum -c --strict passes on both lists ($gnu)")
+} else { $log.Add('GNU sha256sum not found: only the built-in check ran') }
 
 $log.Add("signing: $(if ($signed) { "signed with certificate $CertThumbprint (time stamp $TimestampUrl)" } else { 'UNSIGNED (no -CertThumbprint given)' })")
 foreach ($n in $zipName, $msiName, $sbomName) { $log.Add(("{0,-48} {1,12} bytes" -f $n, (Get-Item (Join-Path $dist $n)).Length)) }

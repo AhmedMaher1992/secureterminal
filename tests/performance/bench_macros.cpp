@@ -13,7 +13,7 @@
 //   M3  a wait step whose matching exceeds the runtime budget stops the macro with a message saying why; the pane and
 //       the flood continue
 //
-// Usage: bench_macros [--seconds=N] [--rounds=N] [--regex=<pattern>] [--modes=none,literal,regex,pause]   (QT_QPA_PLATFORM=offscreen recommended)
+// Usage: bench_macros [--seconds=N] [--rounds=N] [--regex=<pattern>] [--modes=none,literal,regex,pause] [--allow-throttling]   (QT_QPA_PLATFORM=offscreen recommended)
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -22,7 +22,12 @@
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "conn/ConnConfig.h"
 #include "conn_fixture.h"
@@ -31,6 +36,7 @@
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/MacroRunner.h"
+#include "ui/OutputMatcher.h"
 #include "ui/WorkspaceController.h"
 #include "ui/WorkspaceView.h"
 
@@ -196,6 +202,26 @@ Result runOne(const QString& mode, const QString& regex, int seconds) {
     return r;
 }
 
+// Phase 12: a windowless process (offscreen platform, started from a background shell) can be given EcoQoS by Windows
+// and run on the efficiency cores of a hybrid CPU, which halved and scattered the numbers on the i7-12700H used here.
+// The benchmark opts its own process out of execution-speed throttling (no system setting changes) unless
+// --allow-throttling is given, and reports which it did.
+QString setPowerThrottling(bool allow) {
+#ifdef _WIN32
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = allow ? 0 : PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    state.StateMask = 0;
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state))) {
+        return QStringLiteral("could not be changed (error %1)").arg(GetLastError());
+    }
+    return allow ? QStringLiteral("left to Windows (--allow-throttling)") : QStringLiteral("off for this process");
+#else
+    (void)allow;
+    return QStringLiteral("not applicable");
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -245,10 +271,43 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    const QString throttling = setPowerThrottling(QCoreApplication::arguments().contains(QStringLiteral("--allow-throttling")));
+    if (QCoreApplication::arguments().contains(QStringLiteral("--matcher"))) {
+        // Phase 12: the matcher alone, without a pane: CPU time of OutputMatcher::feed per MiB of the flood text, for a
+        // literal, and for the regular expression with and without the literal prefilter. Five runs of 256 MiB each.
+        const QByteArray block = floodBlock();
+        const qint64 total = 256LL * 1024 * 1024;
+        std::printf("matcher cost, %s, execution-speed throttling %s, %lld MiB per run\n", qPrintable(regex), qPrintable(throttling),
+                    static_cast<long long>(total >> 20));
+        for (int run = 1; run <= 5; ++run) {
+            for (const char* mode : {"no pattern", "literal", "regex-no-prefilter", "regex"}) {
+                // The runtime budget would stop a runner here (the loop does nothing but match); the matcher itself
+                // keeps going, so OverBudget is ignored and only a match is an error.
+                OutputMatcher m;
+                const bool isRegex = std::strncmp(mode, "regex", 5) == 0;
+                m.setPrefilterEnabled(std::strcmp(mode, "regex") == 0);
+                if (std::strcmp(mode, "no pattern") != 0) m.setPattern(isRegex ? regex : QStringLiteral("this text never appears"), isRegex);
+                QElapsedTimer t;
+                t.start();
+                qint64 fed = 0;
+                while (fed < total) {
+                    if (m.feed(block) == OutputMatcher::Result::Matched) {
+                        std::printf("unexpected match in %s\n", mode);
+                        return 1;
+                    }
+                    fed += block.size();
+                }
+                const double ms = static_cast<double>(t.nsecsElapsed()) / 1e6;
+                std::printf("run %d %-20s %8.1f ms  %7.2f ms/MiB  %7.0f MiB/s  skipped pieces %lld\n", run, mode, ms, ms / (fed >> 20),
+                            (fed >> 20) / (ms / 1000.0), static_cast<long long>(m.skippedPieces()));
+            }
+        }
+        return 0;
+    }
     QString report;
     QTextStream out(&report);
     const auto check = st::sessions::checkPattern(regex.toStdString(), true, true);
-    out << "bench_macros, platform " << QGuiApplication::platformName() << ", " << seconds << " s per run, " << rounds << " rounds\n\n";
+    out << "bench_macros, platform " << QGuiApplication::platformName() << ", " << seconds << " s per run, " << rounds << " rounds, execution-speed throttling " << throttling << "\n\n";
     out << "Regex `" << regex << "`: checkPattern " << (check.ok ? "accepts" : "REJECTS") << " it, worst " << num(check.worstMicros, 0)
         << " us per 200-column adversarial row (limit 1000)" << (check.ok ? "" : QString(": ") + QString::fromStdString(check.error)) << "\n\n";
     out << row({"round", "mode", "parsed MB/s", "vs no macro", "worst gap ms", "mean chunk KiB", "macro", "M1 gap", "M2 throughput"});

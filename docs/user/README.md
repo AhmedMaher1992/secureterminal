@@ -19,4 +19,4 @@ Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros a
 
 Conventions: menu commands are written as **Menu > Command**, keys as <kbd>Ctrl+Shift+T</kbd>. Every menu path and
 shortcut in these pages is checked against the application by `test_user_docs`. Security notes for administrators:
-[SECURITY.md](../../SECURITY.md) (installed as `docs\SECURITY.md`).
+[SECURITY.md](../../SECURITY.md) (installed next to `securet.exe`, like `CHANGELOG.md`).

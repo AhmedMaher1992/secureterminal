@@ -134,6 +134,49 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
         QVERIFY(pathCount > 50 && keyCount > 20 && rowCount > 15);
     }
+
+    // Phase 12: every relative link in an installed document resolves to another installed file, with the layout the
+    // install rules use (st-installed-docs.txt, written by cmake/StInstall.cmake). rc1 shipped docs/README.md with a link
+    // to ../../SECURITY.md, which points outside the installed folder.
+    void installedDocumentLinksResolve() {
+        QFile map(QStringLiteral(ST_BINARY_DIR "/st-installed-docs.txt"));
+        QVERIFY2(map.open(QIODevice::ReadOnly), "st-installed-docs.txt missing: configure with the install rules");
+        QMap<QString, QString> installedToSource;
+        for (const QByteArray& raw : map.readAll().split('\n')) {
+            const QString line = QString::fromUtf8(raw).trimmed();
+            if (line.isEmpty()) continue;
+            installedToSource.insert(line.section(QLatin1Char('|'), 1), line.section(QLatin1Char('|'), 0, 0));
+        }
+        QVERIFY(installedToSource.size() >= 14);
+        QVERIFY(installedToSource.values().contains(QStringLiteral("SECURITY.md")));
+        // Other installed files that are not Markdown.
+        QSet<QString> installed(installedToSource.keyBegin(), installedToSource.keyEnd());
+        installed << QStringLiteral("LICENSE.txt") << QStringLiteral("THIRD-PARTY-NOTICES.txt");
+
+        const QRegularExpression link(QStringLiteral(R"(\]\(([^)\s]+)\))"));
+        int links = 0;
+        QStringList problems;
+        for (auto it = installedToSource.cbegin(); it != installedToSource.cend(); ++it) {
+            QFile f(QStringLiteral(ST_DOCS_DIR "/") + it.value());
+            QVERIFY2(f.open(QIODevice::ReadOnly), qPrintable(it.value()));
+            const QString text = QString::fromUtf8(f.readAll());
+            const QString dir = QFileInfo(it.key()).path();
+            for (auto m = link.globalMatch(text); m.hasNext();) {
+                QString target = m.next().captured(1);
+                if (target.startsWith(QLatin1Char('#')) || target.contains(QStringLiteral("://")) || target.startsWith(QStringLiteral("mailto:"))) continue;
+                target = target.section(QLatin1Char('#'), 0, 0);
+                ++links;
+                const QString resolved = QDir::cleanPath(dir == QStringLiteral(".") ? target : dir + QLatin1Char('/') + target);
+                if (resolved.startsWith(QStringLiteral("..")) || !installed.contains(resolved)) {
+                    problems << QStringLiteral("%1 (installed as %2): link \"%3\" resolves to \"%4\", not an installed file")
+                                    .arg(it.value(), it.key(), target, resolved);
+                }
+            }
+        }
+        qInfo("checked %d relative links in %d installed documents", links, static_cast<int>(installedToSource.size()));
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
+        QVERIFY(links > 10);
+    }
 };
 
 QTEST_MAIN(UserDocsTest)

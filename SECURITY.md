@@ -1,7 +1,8 @@
 # Security notes for SecureTerminal
 
-For administrators and security reviewers. Design details and per-feature reviews: [docs/architecture.md](docs/architecture.md)
-and the security sections of the pages under [docs/](docs/).
+For administrators and security reviewers. User guide: [docs/user/README.md](docs/user/README.md). Design details and
+per-feature security reviews are in the source repository: `docs/architecture.md` and the security sections of the pages
+under `docs/` (they are not installed).
 
 ## Where secrets live
 
@@ -31,7 +32,7 @@ the operating system's socket buffers.
 * **Macro text** is stored in the session database and in exports as plain text. Do not put secrets in *Send text*
   steps: use a *Send saved password* step, which must directly follow a *Wait for* step.
 * **Broadcast input and the macro recorder** recognise password prompts heuristically (the list of recognised prompts is
-  in [docs/productivity/broadcast.md](docs/productivity/broadcast.md)). A prompt worded differently is not recognised:
+  in `docs/productivity/broadcast.md` in the source repository). A prompt worded differently is not recognised:
   input typed there is broadcast or recorded like any other.
 * **Agent forwarding** (off by default) lets the server use your agent's keys while you are connected.
 * **The clipboard**: copied terminal text is on the Windows clipboard (and in clipboard history if Windows keeps one).

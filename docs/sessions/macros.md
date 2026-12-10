@@ -27,6 +27,17 @@ the start of a piece. A regular expression therefore never matches across two pi
 line (prompts) always work. Before Phase 11 every chunk re-searched the whole 64 KiB window, which cost a literal wait
 40 % and a slow regular expression 89 % of the terminal's throughput during a flood (`bench_macros`, Phase 11 report).
 
+**Literal prefilter (Phase 12).** From a regular expression's text the matcher derives the literals every match must
+contain (`OutputMatcher::requiredLiterals`; for `^\w+@[\w.-]+:\S*[$#] $` these are `@`, `:` and a space). A piece that
+lacks one of them is ruled out by a byte search, without the UTF-16 conversion and PCRE2. The derivation gives up (no
+prefilter, same behaviour as before) on anything it does not read with certainty: a top-level `|`, inline options such
+as `(?i)`, `\Q...\E`, escapes with arguments (`\x41`, `\p{L}`, `\cA`, back references), POSIX classes and unusual
+braces; literals inside groups and classes and characters under `?`, `*` or `{0,n}` are left out. `test_output_matcher`
+compares the results with and without the prefilter on more than 10,000 random patterns and outputs. Measured with
+`bench_macros --matcher` (Release, the flood text, 256 MiB per run): the prompt pattern above costs 0.53-0.59 ms/MiB with
+the prefilter and 0.68-0.77 ms/MiB without it, a literal 0.67-0.82 ms/MiB, keeping output without a wait 0.48-0.60
+ms/MiB.
+
 **Runtime budget.** When matching takes more than 50 ms within 500 ms of output, the macro stops at that step with
 "matching ... took more than 50 ms of every 500 ms of output, too slow for this much output (a literal text or a simpler
 pattern keeps up)", like the highlighting guard switches off a slow rule. One feed can therefore spend at most the

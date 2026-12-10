@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QRegularExpression>
 #include <QString>
+#include <vector>
 
 namespace st::ui {
 
@@ -50,6 +51,16 @@ public:
         return out;
     }
 
+    /// Literals (UTF-8) that every match of `pattern` must contain, derived conservatively from the pattern text
+    /// (Phase 12). Empty when nothing can be said for sure: a top-level alternation, inline options, \Q..\E, escapes
+    /// with arguments (\x, \p, \c, back references), POSIX classes, unusual braces. Literal runs inside groups,
+    /// character classes and characters under a quantifier that allows zero repetitions are left out.
+    [[nodiscard]] static std::vector<QByteArray> requiredLiterals(const QString& pattern);
+    /// Tests only: compare with and without the literal prefilter.
+    void setPrefilterEnabled(bool on) noexcept { m_prefilterEnabled = on; }
+    /// Pieces skipped by the prefilter since the pattern was set (diagnostics, tests).
+    [[nodiscard]] qint64 skippedPieces() const noexcept { return m_skipped; }
+
     /// The kept output (plain UTF-8).
     [[nodiscard]] const QByteArray& window() const noexcept { return m_window; }
     /// Milliseconds spent matching in the current budget window (diagnostics, tests).
@@ -69,6 +80,9 @@ private:
     bool m_regex = false;
     QByteArray m_needle;  // UTF-8
     QRegularExpression m_re;
+    std::vector<QByteArray> m_required;  // a piece without all of these cannot match (requiredLiterals)
+    bool m_prefilterEnabled = true;
+    qint64 m_skipped = 0;
     QElapsedTimer m_budgetClock;
     double m_spentMs = 0;
 };

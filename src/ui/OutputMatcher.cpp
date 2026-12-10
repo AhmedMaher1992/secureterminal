@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
+#include <string_view>
 
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
@@ -74,14 +76,172 @@ void OutputMatcher::appendPlain(const QByteArray& bytes, int& state, QByteArray&
     }
 }
 
+namespace {
+
+bool isDigit(char32_t c) { return c >= '0' && c <= '9'; }
+bool isAlnum(char32_t c) { return isDigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+// Reads a quantifier at p[i]. Returns its length (0: none) and its minimum; -1 for a brace that is not a quantifier
+// of the plain {n}, {n,} or {n,m} form (the caller gives up rather than guess what PCRE2 makes of it).
+int quantifierAt(const std::u32string& p, size_t i, int& min) {
+    if (i >= p.size()) return 0;
+    if (p[i] == '?' || p[i] == '*') { min = 0; return 1; }
+    if (p[i] == '+') { min = 1; return 1; }
+    if (p[i] != '{') return 0;
+    size_t j = i + 1;
+    long n = 0;
+    if (j >= p.size() || !isDigit(p[j])) return -1;
+    while (j < p.size() && isDigit(p[j])) { n = std::min<long>(n * 10 + static_cast<long>(p[j] - '0'), 100000); ++j; }
+    if (j < p.size() && p[j] == ',') {
+        ++j;
+        while (j < p.size() && isDigit(p[j])) ++j;
+    }
+    if (j >= p.size() || p[j] != '}') return -1;
+    min = static_cast<int>(n);
+    return static_cast<int>(j - i + 1);
+}
+
+// Skips a quantifier (with its lazy/possessive suffix) at p[i]. Returns false when the text cannot be read safely.
+bool skipQuantifier(const std::u32string& p, size_t& i, int* minOut) {
+    int min = 1;
+    const int len = quantifierAt(p, i, min);
+    if (len < 0) return false;
+    if (minOut != nullptr) *minOut = len == 0 ? 1 : min;
+    if (len == 0) return true;
+    i += static_cast<size_t>(len);
+    if (i < p.size() && (p[i] == '?' || p[i] == '+')) ++i;
+    int dummy = 0;
+    return quantifierAt(p, i, dummy) == 0;  // a quantifier on a quantifier: give up
+}
+
+// Skips a character class starting at p[i] == '['. Returns false if it does not end.
+bool skipClass(const std::u32string& p, size_t& i) {
+    ++i;
+    if (i < p.size() && p[i] == '^') ++i;
+    if (i < p.size() && p[i] == ']') ++i;  // a leading ] is a member
+    while (i < p.size() && p[i] != ']') {
+        if (p[i] == '\\') ++i;
+        ++i;
+    }
+    if (i >= p.size()) return false;
+    ++i;
+    return true;
+}
+
+// Escapes without arguments that match something other than one literal character (or nothing).
+bool plainEscape(char32_t c) { return std::u32string_view(U"dDwWsSbBhHvVRAzZGntrfe").find(c) != std::u32string_view::npos; }
+
+}  // namespace
+
+std::vector<QByteArray> OutputMatcher::requiredLiterals(const QString& pattern) {
+    std::u32string p;
+    for (const char32_t c : pattern.toUcs4()) p.push_back(c);
+    // Constructs whose effect on literals is not read here: give up.
+    const auto has = [&p](std::u32string_view s) { return p.find(s) != std::u32string::npos; };
+    if (has(U"\\Q") || has(U"[:") || has(U"[.") || has(U"[=") || has(U"(*")) return {};
+
+    std::vector<std::u32string> runs;
+    std::u32string run;
+    const auto endRun = [&] {
+        if (!run.empty()) runs.push_back(run);
+        run.clear();
+    };
+    size_t i = 0;
+    while (i < p.size()) {
+        const char32_t c = p[i];
+        if (c == '|') return {};  // a top-level alternative: no literal is required
+        if (c == '(') {
+            if (i + 1 < p.size() && p[i + 1] == '?') {
+                // Groups that do not change how the rest is matched; anything else (inline options) gives up.
+                const std::u32string_view rest(p.data() + i + 2, p.size() - i - 2);
+                const bool known = rest.starts_with(U":") || rest.starts_with(U"=") || rest.starts_with(U"!") || rest.starts_with(U"<=") ||
+                                   rest.starts_with(U"<!") || rest.starts_with(U"P<") || (rest.starts_with(U"<") && rest.size() > 1 && isAlnum(rest[1])) ||
+                                   rest.starts_with(U"'");
+                if (!known) return {};
+            }
+            endRun();
+            int depth = 0;
+            while (i < p.size()) {
+                if (p[i] == '\\') { i += 2; continue; }
+                if (p[i] == '[') {
+                    if (!skipClass(p, i)) return {};
+                    continue;
+                }
+                if (p[i] == '(') ++depth;
+                if (p[i] == ')' && --depth == 0) break;
+                ++i;
+            }
+            if (i >= p.size()) return {};
+            ++i;
+            if (!skipQuantifier(p, i, nullptr)) return {};
+            continue;
+        }
+        if (c == ')') return {};  // unbalanced
+        if (c == '[') {
+            endRun();
+            if (!skipClass(p, i) || !skipQuantifier(p, i, nullptr)) return {};
+            continue;
+        }
+        if (c == '.' || c == '^' || c == '$') {
+            endRun();
+            ++i;
+            if (!skipQuantifier(p, i, nullptr)) return {};
+            continue;
+        }
+        if (c == '?' || c == '*' || c == '+') return {};  // a quantifier with nothing before it
+        int ignored = 0;
+        if (c == '{' && quantifierAt(p, i, ignored) != 0) return {};  // a brace quantifier with nothing before it
+        char32_t literal = c;
+        size_t next = i + 1;
+        if (c == '\\') {
+            if (i + 1 >= p.size()) return {};
+            const char32_t e = p[i + 1];
+            if (isAlnum(e)) {
+                if (!plainEscape(e)) return {};  // \x.., \p{..}, \c., \k<..>, \1, ...: not read here
+                endRun();
+                i += 2;
+                if (!skipQuantifier(p, i, nullptr)) return {};
+                continue;
+            }
+            literal = e;  // an escaped punctuation character stands for itself
+            next = i + 2;
+        }
+        i = next;
+        int min = 1;
+        const size_t before = i;
+        if (!skipQuantifier(p, i, &min)) return {};
+        if (i == before) {
+            run.push_back(literal);
+        } else {
+            if (min >= 1) run.push_back(literal);  // present at least once, but what follows need not be adjacent
+            endRun();
+        }
+    }
+    endRun();
+    std::vector<QByteArray> out;
+    for (const std::u32string& r : runs) {
+        // Invalid UTF-8 in the output decodes to U+FFFD, which a byte search would not find: give up on such a pattern.
+        if (r.find(char32_t{0xFFFD}) != std::u32string::npos) return {};
+        const QByteArray utf8 = QString::fromUcs4(r.data(), static_cast<qsizetype>(r.size())).toUtf8();
+        if (std::find(out.begin(), out.end(), utf8) == out.end()) out.push_back(utf8);
+    }
+    // Longest first: the rarest literal usually rules a piece out soonest.
+    std::stable_sort(out.begin(), out.end(), [](const QByteArray& a, const QByteArray& b) { return a.size() > b.size(); });
+    return out;
+}
+
 void OutputMatcher::setPattern(const QString& pattern, bool regex) {
     m_active = !pattern.isEmpty();
     m_regex = regex;
     m_scanned = 0;
+    m_skipped = 0;
+    m_required.clear();
     if (regex) {
         m_re = QRegularExpression(pattern);
         m_re.optimize();
         m_needle.clear();
+        // No options are set on m_re; requiredLiterals relies on case-sensitive, non-extended matching.
+        if (m_re.isValid()) m_required = requiredLiterals(pattern);
     } else {
         m_needle = pattern.toUtf8();
         m_re = QRegularExpression();
@@ -136,6 +296,20 @@ OutputMatcher::Result OutputMatcher::searchRegex() {
         }
         QElapsedTimer t;
         t.start();
+        if (m_prefilterEnabled && !m_required.empty()) {
+            // A piece that lacks a required literal cannot match: no UTF-16 conversion, no PCRE2 (Phase 12).
+            const QByteArrayView view(m_window.constData() + pos, end - pos);
+            const bool possible = std::all_of(m_required.begin(), m_required.end(), [&view](const QByteArray& lit) { return view.indexOf(lit) >= 0; });
+            if (!possible) {
+                const bool over = charge(t.nsecsElapsed());
+                ++m_skipped;
+                m_scanned = std::max(m_scanned, completeEnd);
+                if (over) return Result::OverBudget;
+                if (end == size) break;
+                pos = end;
+                continue;
+            }
+        }
         const QString piece = QString::fromUtf8(m_window.constData() + pos, end - pos);
         const auto m = m_re.match(piece);
         const bool over = charge(t.nsecsElapsed());
