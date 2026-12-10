@@ -334,3 +334,11 @@ set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_Q
 if(ST_HAVE_SSH)
     set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
+
+# Phase 11 part 7: every menu path and shortcut in the user documentation exists in the application.
+st_add_test(test_user_docs st_ui st_sessions st_app)
+target_compile_definitions(test_user_docs PRIVATE ST_DOCS_DIR="${PROJECT_SOURCE_DIR}")
+set_property(TEST test_user_docs APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+if(ST_HAVE_SSH)
+    set_property(TEST test_user_docs APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+endif()

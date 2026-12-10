@@ -1,0 +1,62 @@
+# Security notes for SecureTerminal
+
+For administrators and security reviewers. Design details and per-feature reviews: [docs/architecture.md](docs/architecture.md)
+and the security sections of the pages under [docs/](docs/).
+
+## Where secrets live
+
+| Secret | Where | Not stored in |
+|---|---|---|
+| Saved passwords and key passphrases | Windows Credential Manager, per Windows user (generic credentials `SecureTerminal/<opaque reference>`), protected by Windows (DPAPI) | the session database, `settings.ini`, exports, logs |
+| Passwords typed at a prompt | memory only, wiped after use (`SecureString`) | anywhere on disk |
+| Private keys | your key files (SecureTerminal reads them, never copies them) or your SSH agent (Windows OpenSSH agent, Pageant) | SecureTerminal's folders |
+| Host keys (public) | `known_hosts` in the data folder (OpenSSH format) | - |
+
+The session database (`sessions.db`, SQLite) holds only an opaque reference to a saved secret. Exports
+(**Sessions > Export Sessions...**) contain neither secrets nor references. A macro or logon step that sends a password
+refers to the session's saved secret; it never contains the password, and the database refuses one that does.
+Copies of a secret that the macro and logon runners make are overwritten after use, and so are the input buffers of the
+Telnet, raw TCP and serial connections (SSH did already); secrets may still remain in short-lived codec temporaries and
+the operating system's socket buffers.
+
+## What is not protected
+
+* **Telnet and raw TCP** send everything unencrypted, passwords included. Panes show a permanent *Not encrypted* strip
+  and SecureTerminal asks before it sends a saved password over them, but anyone on the network path can read the
+  traffic. Use SSH.
+* **Terminal logs** record what the server sends, which can include secrets (echoed passwords, tokens, keys, private
+  data). They are plain files, not encrypted. A warning is shown before every manual start; automatic logging is a
+  per-profile choice. The application log (`securet.log`) never records typed input and removes secrets from its
+  messages, but it does contain host names, user names and file paths.
+* **Macro text** is stored in the session database and in exports as plain text. Do not put secrets in *Send text*
+  steps: use a *Send saved password* step, which must directly follow a *Wait for* step.
+* **Broadcast input and the macro recorder** recognise password prompts heuristically (the list of recognised prompts is
+  in [docs/productivity/broadcast.md](docs/productivity/broadcast.md)). A prompt worded differently is not recognised:
+  input typed there is broadcast or recorded like any other.
+* **Agent forwarding** (off by default) lets the server use your agent's keys while you are connected.
+* **The clipboard**: copied terminal text is on the Windows clipboard (and in clipboard history if Windows keeps one).
+  Applications in the terminal cannot write the clipboard (OSC 52 is ignored).
+* **Locally**, anything running as your Windows user can read your Credential Manager entries, data folder and logs.
+  SecureTerminal does not defend against malware in your own session.
+
+## What a server can and cannot do
+
+A server sends terminal output and, if you accept, files. It cannot run programs on your computer: escape sequences
+cannot write files or the clipboard, links open only after Ctrl+click and a confirmation (http/https only), ZMODEM's
+remote-command feature is always refused, received files need your confirmation and cannot leave the chosen folder or
+name a Windows device, and `~/.ssh/config` imports never run `ProxyCommand`, `LocalCommand` or `Match exec`. Host keys
+are verified on every connection; a changed key is never accepted silently.
+
+## Installation
+
+The MSI installs per user without administrator rights; the program runs as the user (manifest: `asInvoker`).
+Release binaries are built with ASLR (high-entropy), DEP, Control Flow Guard and CET shadow-stack compatibility
+(`ssh.dll` from the current dependency build lacks CET; see the Phase 11 report). Release 1.0.0-rc1 is **not
+Authenticode-signed**: verify downloads with `SHA256SUMS.txt`. The SBOM (`SecureTerminal-<version>.cdx.json`) lists every
+component with its version and hash.
+
+## Reporting a vulnerability
+
+Do not open a public issue. Contact the maintainers privately (the project's security contact is to be published with
+the first public release) with the version (**Help > About SecureTerminal**, *Copy*), steps to reproduce and, if
+possible, the relevant part of `securet.log`.

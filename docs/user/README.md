@@ -1,0 +1,22 @@
+# SecureTerminal user guide
+
+SecureTerminal 1.0 is a terminal and SSH client for Windows 10 and 11: local shells, SSH with SFTP and port forwarding,
+Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros and a button bar.
+
+| Page | What it covers |
+|---|---|
+| [Getting started](getting-started.md) | Installing, the first connection, the window |
+| [Sessions](sessions.md) | Saved sessions, folders, profiles, startup, import and export |
+| [SSH keys and agent](ssh-keys-agent.md) | Passwords, key files, the Windows OpenSSH agent and Pageant, host keys |
+| [SFTP](sftp.md) | Browsing, uploading and downloading files |
+| [Port forwarding](forwarding.md) | Local, remote and SOCKS forwarding, jump hosts |
+| [Telnet, serial and raw TCP](telnet-serial-raw.md) | Connections without SSH |
+| [File transfers in the terminal](file-transfers.md) | ZMODEM, YMODEM, XMODEM |
+| [Macros and buttons](macros-buttons.md) | Recording, editing and running macros; the button bar |
+| [Logging](logging.md) | Terminal logs and the application log |
+| [Keyboard shortcuts](shortcuts.md) | Every default shortcut and how to change them |
+| [Troubleshooting](troubleshooting.md) | Common problems and where to look |
+
+Conventions: menu commands are written as **Menu > Command**, keys as <kbd>Ctrl+Shift+T</kbd>. Every menu path and
+shortcut in these pages is checked against the application by `test_user_docs`. Security notes for administrators:
+[SECURITY.md](../../SECURITY.md) (installed as `docs\SECURITY.md`).

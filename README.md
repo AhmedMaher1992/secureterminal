@@ -159,7 +159,12 @@ can capture anything shown on screen.
 
 ## Documentation
 
-[Architecture](docs/architecture.md) · [Threading](docs/threading.md) · [Decisions and risks](docs/decisions.md) ·
+**Users:** [user guide](docs/user/README.md) (getting started, sessions, SSH keys and agent, SFTP, forwarding,
+Telnet/serial/raw TCP, file transfers, macros and buttons, logging, shortcuts, troubleshooting) ·
+[SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md). **Releases:** [packaging](docs/release/packaging.md) ·
+[release script, SBOM, signing](docs/release/release.md) · [manual test checklist](docs/release/manual-test-checklist.md).
+
+**Design:** [Architecture](docs/architecture.md) · [Threading](docs/threading.md) · [Decisions and risks](docs/decisions.md) ·
 [Terminal engine](docs/terminal-engine.md) · [Performance](docs/performance.md) · [ConPTY](docs/windows/conpty.md) ·
 [SSH](docs/ssh/architecture.md) · [Storage](docs/storage/architecture.md) · [Sessions](docs/sessions/sessions.md) ·
 [Workspace](docs/workspace/architecture.md) · [SFTP](docs/sftp/architecture.md) ·
