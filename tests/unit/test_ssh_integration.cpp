@@ -7,6 +7,7 @@
 #include <psapi.h>
 
 #include <QSignalSpy>
+#include <QTimer>
 #include <QtTest>
 #include <functional>
 
@@ -582,6 +583,21 @@ private slots:
         rig->type("flood 300000\r");
         QElapsedTimer timer;
         timer.start();
+        // Responsiveness is what a 1 ms timer sees (Phase 12): on the Windows platform one processEvents() call keeps
+        // delivering queued work and returned only after 1.5 s, while timers kept firing every 13-15 ms (bench_macros,
+        // windows platform). The return gap is still reported.
+        QElapsedTimer probeClock;
+        probeClock.start();
+        qint64 timerGap = 0, lastTick = 0;
+        QTimer probe;
+        probe.setTimerType(Qt::PreciseTimer);
+        probe.setInterval(1);
+        QObject::connect(&probe, &QTimer::timeout, [&] {
+            const qint64 now = probeClock.elapsed();
+            timerGap = std::max(timerGap, now - lastTick);
+            lastTick = now;
+        });
+        probe.start();
         qint64 maxGap = 0, last = 0, maxPending = 0;
         while (!screenContains(rig->term(), "FLOOD-DONE") && timer.elapsed() < 180000) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -590,11 +606,12 @@ private slots:
             maxGap = std::max(maxGap, now - last);
             last = now;
         }
+        probe.stop();
         QVERIFY2(screenContains(rig->term(), "FLOOD-DONE"), "the output never completed");
         PROCESS_MEMORY_COUNTERS after{};
         GetProcessMemoryInfo(GetCurrentProcess(), &after, sizeof after);
         qInfo() << "300k lines over SSH:" << timer.elapsed() << "ms, received" << rig->transport.bytesReceived() / 1024 << "KB, max parse backlog"
-                << maxPending / 1024 << "KB, worst event-loop gap" << maxGap << "ms, history" << rig->term().scrollbackSize()
+                << maxPending / 1024 << "KB, worst timer gap" << timerGap << "ms (processEvents returned after at most" << maxGap << "ms), history" << rig->term().scrollbackSize()
                 << "lines, working set +" << (static_cast<qint64>(after.WorkingSetSize) - static_cast<qint64>(before.WorkingSetSize)) / (1024 * 1024) << "MB";
         QVERIFY2(maxPending < 16 * 1024 * 1024, "the parse backlog was not bounded");
 #ifdef __SANITIZE_ADDRESS__
@@ -602,7 +619,7 @@ private slots:
 #else
         constexpr int kMaxStallMs = 1000;
 #endif
-        QVERIFY2(maxGap < kMaxStallMs, "the event loop stalled");
+        QVERIFY2(timerGap < kMaxStallMs, "the event loop stalled");
         QVERIFY(rig->term().scrollbackSize() >= 190000);
         rig->type("size\r");  // still interactive afterwards
         QVERIFY(waitFor([&] { return screenContains(rig->term(), "SIZE 120x40"); }));

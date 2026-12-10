@@ -1,5 +1,8 @@
 #include "sftp/SftpSession.h"
 
+#include <algorithm>
+#include <optional>
+
 #include <libssh/libssh.h>
 #include <libssh/sftp.h>
 
@@ -17,6 +20,7 @@ namespace {
 constexpr const char* kLog = "sftp";
 
 constexpr std::uint32_t kAttrSize = 0x00000001;
+constexpr std::uint32_t kAttrUidGid = 0x00000002;
 constexpr std::uint32_t kAttrPermissions = 0x00000004;
 constexpr std::uint32_t kAttrAcModTime = 0x00000008;
 constexpr std::uint32_t kTypeMask = 0170000;
@@ -24,13 +28,20 @@ constexpr std::uint32_t kTypeMask = 0170000;
 std::string q(const std::string& s) { return "\"" + s + "\""; }
 
 // "drwxr-xr-x 2 owner group 4096 Jan  1 12:00 name": owner and group are the 3rd and 4th fields on OpenSSH servers.
-void ownerFromLongName(const char* longname, std::string& owner, std::string& group) {
+bool allDigits(const std::string& s) {
+    return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// Owner and group from an "ls -l" style long name: permissions, links, owner, group, size, date... The format is not
+// standardised, so it is used only when it has that exact shape (Phase 12: a server whose long name had no group
+// column made the size show as the group, "0:48211004"); `size` is the size attribute when the server sent one.
+void ownerFromLongName(const char* longname, std::optional<std::uint64_t> size, std::string& owner, std::string& group) {
     if (longname == nullptr) {
         return;
     }
-    std::string fields[4];
+    std::string fields[5];
     const char* p = longname;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         while (*p == ' ') ++p;
         const char* start = p;
         while (*p != '\0' && *p != ' ') ++p;
@@ -39,10 +50,10 @@ void ownerFromLongName(const char* longname, std::string& owner, std::string& gr
         }
         fields[i].assign(start, p);
     }
-    if (fields[0].size() >= 10) {  // looks like a permission string
-        owner = fields[2];
-        group = fields[3];
-    }
+    if (fields[0].size() < 10 || !allDigits(fields[1]) || !allDigits(fields[4])) return;
+    if (size && fields[4] != std::to_string(*size)) return;
+    owner = fields[2];
+    group = fields[3];
 }
 
 }  // namespace
@@ -168,9 +179,9 @@ SftpFileInfo SftpSession::toInfo(const sftp_attributes_struct* a) const {
         info.group = a->group;
     }
     if (info.owner.empty()) {
-        ownerFromLongName(a->longname, info.owner, info.group);
+        ownerFromLongName(a->longname, info.hasSize ? std::optional<std::uint64_t>(info.size) : std::nullopt, info.owner, info.group);
     }
-    if (info.owner.empty()) {
+    if (info.owner.empty() && (a->flags & kAttrUidGid) != 0) {
         info.owner = std::to_string(a->uid);
         info.group = std::to_string(a->gid);
     }

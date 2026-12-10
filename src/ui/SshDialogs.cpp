@@ -1,7 +1,11 @@
 #include "ui/SshDialogs.h"
 
+#include "ui/ThemeColors.h"
+
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDir>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -42,7 +46,7 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     form->addRow(tr("Protocol"), m_kind);
     m_cleartext = new QLabel(tr("Not encrypted: everything typed, including passwords, crosses the network in clear text."), this);
     m_cleartext->setWordWrap(true);
-    m_cleartext->setStyleSheet(QStringLiteral("color: #a1260d;"));
+    setTextTone(m_cleartext, TextTone::Caution);
     form->addRow(m_cleartext);
     m_host = new QLineEdit(this);
     m_host->setPlaceholderText(tr("host name, address, or ssh://user@host:port"));
@@ -408,6 +412,49 @@ std::optional<st::security::SecureString> askSecret(QWidget* parent, const QStri
     dialog.setTextValue(QString());
     return secret;
 }
+
+// All prompts of one keyboard-interactive round in one dialog (Phase 12: one dialog per prompt showed "Answer both
+// prompts" above a single field). Fields of prompts the server marks as not echoed are password fields. The answers
+// become SecureStrings and the fields are cleared.
+std::optional<std::vector<st::security::SecureString>> askRound(QWidget* parent, const QString& head, const QStringList& prompts,
+                                                                const QList<bool>& echo) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QCoreApplication::translate("st::ui::SshPromptHandler", "Authentication"));
+    auto* layout = new QVBoxLayout(&dialog);
+    if (!head.isEmpty()) {
+        auto* text = new QLabel(head, &dialog);
+        text->setWordWrap(true);
+        text->setTextFormat(Qt::PlainText);
+        layout->addWidget(text);
+    }
+    auto* form = new QFormLayout;
+    QList<QLineEdit*> fields;
+    for (int i = 0; i < prompts.size(); ++i) {
+        auto* field = new QLineEdit(&dialog);
+        field->setEchoMode(i < echo.size() && echo[i] ? QLineEdit::Normal : QLineEdit::Password);
+        auto* label = new QLabel(prompts[i].trimmed(), &dialog);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        label->setBuddy(field);
+        form->addRow(label, field);
+        fields << field;
+    }
+    layout->addLayout(form);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    const bool ok = dialog.exec() == QDialog::Accepted;
+    std::vector<st::security::SecureString> answers;
+    for (QLineEdit* field : fields) {
+        QByteArray bytes = field->text().toUtf8();
+        if (ok) answers.emplace_back(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+        st::security::secureZero(bytes.data(), static_cast<std::size_t>(bytes.size()));
+        field->clear();
+    }
+    if (!ok) return std::nullopt;
+    return answers;
+}
 }  // namespace
 
 void SshPromptHandler::onPassword(quint64 id, const QString& user, const QString& host, bool retry) {
@@ -425,7 +472,7 @@ void SshPromptHandler::onPassphrase(quint64 id, const QString& keyPath) {
     if (m_source.isNull()) {
         return;
     }
-    auto secret = askSecret(m_parent, tr("Key passphrase"), tr("Passphrase for the private key\n%1:").arg(keyPath), false);
+    auto secret = askSecret(m_parent, tr("Key passphrase"), tr("Passphrase for the private key\n%1:").arg(QDir::toNativeSeparators(keyPath)), false);
     if (m_source) {
         m_answerSecret(id, std::move(secret));
     }
@@ -436,30 +483,9 @@ void SshPromptHandler::onKeyboardInteractive(quint64 id, const QString& name, co
     if (m_source.isNull()) {
         return;
     }
-    std::vector<st::security::SecureString> answers;
-    bool cancelled = false;
-    for (int i = 0; i < prompts.size() && !cancelled; ++i) {
-        QString label = prompts[i];
-        if (i == 0) {
-            const QString head = name.isEmpty() ? instruction : (instruction.isEmpty() ? name : name + QLatin1Char('\n') + instruction);
-            if (!head.isEmpty()) {
-                label = head + QStringLiteral("\n\n") + label;
-            }
-        }
-        auto answer = askSecret(m_parent, tr("Authentication"), label, i < echo.size() && echo[i]);
-        if (!answer) {
-            cancelled = true;
-        } else {
-            answers.push_back(std::move(*answer));
-        }
-    }
-    if (m_source) {
-        if (cancelled) {
-            m_answerKeyboardInteractive(id, std::nullopt);
-        } else {
-            m_answerKeyboardInteractive(id, std::move(answers));
-        }
-    }
+    const QString head = name.isEmpty() ? instruction : (instruction.isEmpty() ? name : name + QLatin1Char('\n') + instruction);
+    auto answers = askRound(m_parent, head.trimmed(), prompts, echo);
+    if (m_source) m_answerKeyboardInteractive(id, std::move(answers));
 }
 
 }  // namespace st::ui

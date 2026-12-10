@@ -114,7 +114,9 @@ void ButtonBar::rebuild() {
             });
         }
     }
-    addSeparator();
+    // With no buttons, "+" alone said nothing on a first start (Phase 12): it says what it adds.
+    m_addAction->setText(m_visible.empty() ? tr("+ Add Button") : tr("+"));
+    if (!m_visible.empty()) addSeparator();
     addAction(m_addAction);
     for (const auto& m : m_macroList) {
         auto* run = new QAction(tr("Macro: Run \"%1\"").arg(QString::fromStdString(m.name)), this);

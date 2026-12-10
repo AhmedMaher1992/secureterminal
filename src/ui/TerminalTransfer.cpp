@@ -67,8 +67,8 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
         const QString what = size >= 0 ? QObject::tr("\"%1\" (%2)").arg(name, formatBytes(static_cast<std::uint64_t>(size)))
                                        : QObject::tr("\"%1\"").arg(name);
         QMessageBox box(exists ? QMessageBox::Warning : QMessageBox::Question, QObject::tr("Receive file"),
-                        exists ? QObject::tr("The remote side sends %1.\n\nA file with this name already exists in\n%2").arg(what, folder)
-                               : QObject::tr("The remote side sends %1.\n\nSave it in\n%2 ?").arg(what, folder),
+                        exists ? QObject::tr("The remote side sends %1.\n\nA file with this name already exists in\n%2").arg(what, QDir::toNativeSeparators(folder))
+                               : QObject::tr("The remote side sends %1.\n\nSave it in\n%2 ?").arg(what, QDir::toNativeSeparators(folder)),
                         QMessageBox::NoButton, parent);
         TerminalTransferDialogs::FileAnswer answer;
         QPushButton* receive = nullptr;

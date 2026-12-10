@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 
+# Qt platform of the UI suites (Phase 12): offscreen by default, so they need no desktop. Configure with
+# -DST_UI_TEST_QPA=windows to run every UI suite on the real Windows platform (windows open on the desktop).
+set(ST_UI_TEST_QPA "offscreen" CACHE STRING "QT_QPA_PLATFORM for the UI test suites (offscreen or windows)")
+
 # Registers a CTest entry that runs through run_test.cmake (see that file): the entry always leaves its complete
 # output on disk, also when it fails, crashes or hangs. QTEST adds QtTest's console and file reporters.
 function(st_add_wrapped_test name target)
@@ -16,8 +20,8 @@ endfunction()
 
 # Each test is a standalone QtTest executable registered with CTest.
 function(st_add_test name)
-    add_executable(${name} unit/${name}.cpp)
-    target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test)
+    add_executable(${name} unit/${name}.cpp unit/first_show.cpp)
+    target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test Qt6::Gui)  # Qt6::Gui for unit/first_show.cpp (Phase 12)
     target_include_directories(${name} PRIVATE unit)
     st_apply_compiler_settings(${name})
     # run_test.cmake keeps the full console output in Testing/qtest/<name>.console.txt and the QtTest result in
@@ -66,9 +70,9 @@ st_add_test(test_forwarding_pure st_forwarding_core)
 st_add_test(test_openssh_config st_sshimport)
 st_add_test(test_workspace_ui st_ui st_sessions st_workspace)
 target_link_libraries(test_workspace_ui PRIVATE ws2_32)
-set_tests_properties(test_workspace_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 600)
+set_tests_properties(test_workspace_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${ST_UI_TEST_QPA}" TIMEOUT 600)
 
-set_tests_properties(test_session_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(test_session_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${ST_UI_TEST_QPA}")
 if(ST_HAVE_SSH AND WIN32)
     get_target_property(_ui_ssh_dll ssh IMPORTED_LOCATION_RELEASE)
     get_filename_component(_ui_ssh_bin "${_ui_ssh_dll}" DIRECTORY)
@@ -88,7 +92,7 @@ if(ST_HAVE_SSH)
             ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
             ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
         set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     endforeach()
     set_tests_properties(test_ssh_integration test_ssh_realworld PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
 
@@ -97,7 +101,7 @@ if(ST_HAVE_SSH)
     target_compile_definitions(test_sftp_service PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
     target_link_libraries(test_sftp_service PRIVATE psapi)
     set_property(TEST test_sftp_service APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_sftp_service PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
 
     if(ST_BUILD_PUBLIC_SSH_SMOKE)
@@ -106,7 +110,7 @@ if(ST_HAVE_SSH)
             ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
         target_link_libraries(test_public_sftp PRIVATE psapi)
         set_property(TEST test_public_sftp APPEND PROPERTY ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
         set_tests_properties(test_public_sftp PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
 
@@ -115,7 +119,7 @@ if(ST_HAVE_SSH)
     target_compile_definitions(test_sftp_ui PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
     target_link_libraries(test_sftp_ui PRIVATE psapi)
     set_property(TEST test_sftp_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_sftp_ui PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
     # Forwarding and jump hosts (Phase 7): ForwardingService / JumpTunnel against local asyncssh servers.
     # Real Linux OpenSSH in Docker (tests/ssh/docker): SFTP, forwarding and a two-container ProxyJump chain.
@@ -126,7 +130,7 @@ if(ST_HAVE_SSH)
         ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
     target_link_libraries(test_ssh_docker PRIVATE psapi ws2_32)
     set_property(TEST test_ssh_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_ssh_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
     # Phase 9: SSH agent on Windows (fake named-pipe agent, fake Pageant window, in-process bridge).
@@ -145,7 +149,7 @@ if(ST_HAVE_SSH)
         ST_FAKE_AGENT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/fake_agent.py")
     target_link_libraries(test_agent_docker PRIVATE psapi ws2_32)
     set_property(TEST test_agent_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_agent_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
     # Phase 9: SFTP resume against Docker.
@@ -155,7 +159,7 @@ if(ST_HAVE_SSH)
         ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
     target_link_libraries(test_sftp_resume_docker PRIVATE psapi ws2_32)
     set_property(TEST test_sftp_resume_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen" "QTEST_FUNCTION_TIMEOUT=set:900000")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}" "QTEST_FUNCTION_TIMEOUT=set:900000")
     set_tests_properties(test_sftp_resume_docker PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
 
     # Phase 9: environment, startup command and logon actions against Docker.
@@ -165,7 +169,7 @@ if(ST_HAVE_SSH)
         ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
     target_link_libraries(test_session_behaviour_docker PRIVATE psapi ws2_32)
     set_property(TEST test_session_behaviour_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_session_behaviour_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
     # Phase 9: automatic reconnect against Docker (stop/start, pause, host-key change, auth failure, 10-pane storm,
@@ -176,7 +180,7 @@ if(ST_HAVE_SSH)
         ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
     target_link_libraries(test_reconnect_docker PRIVATE psapi ws2_32)
     set_property(TEST test_reconnect_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen" "QTEST_FUNCTION_TIMEOUT=set:900000")
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}" "QTEST_FUNCTION_TIMEOUT=set:900000")
     set_tests_properties(test_reconnect_docker PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
 
     foreach(t IN ITEMS forwarding_service jump_hosts forwarding_ui)
@@ -184,7 +188,7 @@ if(ST_HAVE_SSH)
         target_compile_definitions(test_${t} PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
         target_link_libraries(test_${t} PRIVATE psapi ws2_32)
         set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:offscreen")
+            "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
         set_tests_properties(test_${t} PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
     endforeach()
 endif()
@@ -207,7 +211,7 @@ if(ST_HAVE_SSH)
     get_target_property(_ssh_dll_tn ssh IMPORTED_LOCATION_RELEASE)
     get_filename_component(_ssh_bin_tn "${_ssh_dll_tn}" DIRECTORY)
     set_property(TEST test_telnet_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:offscreen")
+        "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_telnet_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 endif()
 # Phase 10 part 5: X/Y/ZMODEM against lrzsz in the Linux test container, over SSH and Telnet.
@@ -219,12 +223,12 @@ if(ST_HAVE_SSH)
     target_link_libraries(test_xfer_docker PRIVATE psapi ws2_32)
     # Single functions run longer than QtTest's default 300 s (1 GiB both ways; stop-and-wait X/YMODEM).
     set_property(TEST test_xfer_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:offscreen" "QTEST_FUNCTION_TIMEOUT=set:1800000")
+        "PATH=path_list_prepend:${_ssh_bin_tn}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}" "QTEST_FUNCTION_TIMEOUT=set:1800000")
     set_tests_properties(test_xfer_docker PROPERTIES TIMEOUT 2400 RUN_SERIAL TRUE)
 endif()
 # Phase 10 part 4: serial transport against the in-process overlapped double (no COM port needed).
 st_add_test(test_serial st_ui st_sessions st_conn st_app)
-set_property(TEST test_serial APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_serial APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 set_tests_properties(test_serial PROPERTIES TIMEOUT 300)
 if(ST_HAVE_SSH)
     get_target_property(_ssh_dll_ser ssh IMPORTED_LOCATION_RELEASE)
@@ -232,11 +236,11 @@ if(ST_HAVE_SSH)
     set_property(TEST test_serial APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_ser}")
 endif()
 st_add_test(test_conn_ui st_ui st_sessions st_conn)
-set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_conn_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 set_tests_properties(test_conn_ui PROPERTIES TIMEOUT 300)
 # Phase 10 part 5: X/Y/ZMODEM in the application (raw TCP panes against loopback peers running an engine).
 st_add_test(test_xfer_ui st_ui st_sessions st_conn st_xfer st_app)
-set_property(TEST test_xfer_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_xfer_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 set_tests_properties(test_xfer_ui PROPERTIES TIMEOUT 600)
 if(ST_HAVE_SSH)
     get_target_property(_ssh_dll_conn ssh IMPORTED_LOCATION_RELEASE)
@@ -249,7 +253,7 @@ endif()
 st_add_test(test_macros st_sessions)
 st_add_test(test_macro_runner st_ui st_sessions)
 st_add_test(test_macro_ui st_ui st_sessions st_conn st_xfer st_app)
-set_property(TEST test_macro_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_macro_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 set_tests_properties(test_macro_ui PROPERTIES TIMEOUT 300)
 if(ST_HAVE_SSH)
     set_property(TEST test_macro_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
@@ -274,18 +278,18 @@ st_add_test(test_terminal_search st_ui)
 # Phase 8b: shortcut customisation, command palette and find bar UI.
 foreach(t IN ITEMS shortcuts palette_findbar profiles_ui)
     st_add_test(test_${t} st_ui)
-    set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+    set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     if(ST_HAVE_SSH)
         get_target_property(_ssh_dll_p8 ssh IMPORTED_LOCATION_RELEASE)
         get_filename_component(_ssh_bin_p8 "${_ssh_dll_p8}" DIRECTORY)
         set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_p8}")
     endif()
 endforeach()
-set_property(TEST test_terminal_search APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_terminal_search APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 
 foreach(t IN ITEMS session keymapper renderer view reconnect logon highlight)
     st_add_test(test_${t} st_ui)
-    set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+    set_property(TEST test_${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     if(ST_HAVE_SSH)
         get_target_property(_ssh_dll_ui ssh IMPORTED_LOCATION_RELEASE)
         get_filename_component(_ssh_bin_ui "${_ssh_dll_ui}" DIRECTORY)
@@ -335,7 +339,7 @@ set_tests_properties(securet_version PROPERTIES PASS_REGULAR_EXPRESSION "SecureT
 # Phase 11 part 3: Options, About and the settings that moved into settings.ini.
 st_add_test(test_options_ui st_ui st_sessions st_app)
 target_compile_definitions(test_options_ui PRIVATE ST_TEST_NOTICES="${PROJECT_SOURCE_DIR}/THIRD-PARTY-NOTICES.txt")
-set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 if(ST_HAVE_SSH)
     set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
@@ -343,7 +347,43 @@ endif()
 # Phase 11 part 7: every menu path and shortcut in the user documentation exists in the application.
 st_add_test(test_user_docs st_ui st_sessions st_app)
 target_compile_definitions(test_user_docs PRIVATE ST_DOCS_DIR="${PROJECT_SOURCE_DIR}" ST_BINARY_DIR="${CMAKE_BINARY_DIR}")
-set_property(TEST test_user_docs APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+set_property(TEST test_user_docs APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 if(ST_HAVE_SSH)
     set_property(TEST test_user_docs APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+endif()
+
+# Phase 12 part 2: the catalogue of every dialog, dock and bar (test-only), the screenshot gallery that drives the real
+# application on the Windows platform (tools/gallery.ps1), and the automated dialog checks at 100 % and 150 %.
+if(ST_HAVE_SSH)
+    add_library(st_gallery_catalog STATIC gallery/Catalog.cpp gallery/Catalog.h)
+    target_include_directories(st_gallery_catalog PUBLIC gallery unit)
+    target_link_libraries(st_gallery_catalog PUBLIC st_ui st_sessions st_app st_conn st_xfer st_ssh Qt6::Test)
+    target_compile_definitions(st_gallery_catalog PUBLIC
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    st_apply_compiler_settings(st_gallery_catalog)
+    add_executable(st_gallery gallery/gallery_main.cpp unit/first_show.cpp)
+    target_link_libraries(st_gallery PRIVATE st_gallery_catalog)
+    st_apply_compiler_settings(st_gallery)
+
+    get_target_property(_qt_core_p12 Qt6::Core IMPORTED_LOCATION_RELEASE)
+    get_filename_component(_qt_bin_p12 "${_qt_core_p12}" DIRECTORY)
+    st_add_test(test_dialog_checks st_gallery_catalog)
+    st_add_wrapped_test(test_dialog_checks_150 test_dialog_checks QTEST)
+    foreach(_t test_dialog_checks test_dialog_checks_150)
+        set_tests_properties(${_t} PROPERTIES TIMEOUT 900
+            SKIP_REGULAR_EXPRESSION "SKIP   : [A-Za-z0-9_]+::initTestCase\(\)" FIXTURES_REQUIRED st_skip_summary)
+        set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}"
+            "PATH=path_list_prepend:${_ssh_bin_conn}" "PATH=path_list_prepend:${_qt_bin_p12}")
+    endforeach()
+    set_property(TEST test_dialog_checks_150 APPEND PROPERTY ENVIRONMENT_MODIFICATION "ST_DIALOG_SCALE=set:1.5")
+endif()
+
+# Phase 12 part 2.4: what rc1 showed badly on a real display (tab titles, first start, padding, scroll bar colours).
+st_add_test(test_tab_title st_ui)
+st_add_test(test_first_run_ui st_ui st_sessions st_app st_conn st_xfer)
+set_property(TEST test_first_run_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+if(ST_HAVE_SSH)
+    set_property(TEST test_first_run_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_tab_title APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()

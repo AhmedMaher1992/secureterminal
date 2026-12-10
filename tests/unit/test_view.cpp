@@ -48,7 +48,8 @@ struct Fixture {
 
     QPoint cellCenter(int row, int col) const {
         const CellMetrics& m = const_cast<TerminalView&>(view).renderer().metrics();
-        return QPoint(static_cast<int>((col + 0.5) * m.cellWidth), static_cast<int>((row + 0.5) * m.cellHeight));
+        // The grid starts after the view's padding (Phase 12).
+        return QPoint(view.padding() + static_cast<int>((col + 0.5) * m.cellWidth), view.padding() + static_cast<int>((row + 0.5) * m.cellHeight));
     }
 };
 

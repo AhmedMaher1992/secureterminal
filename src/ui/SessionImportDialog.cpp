@@ -45,6 +45,7 @@ SessionImportDialog::SessionImportDialog(st::sessions::SessionManager& manager, 
     m_summary->setWordWrap(true);
     layout->addWidget(m_summary);
     m_table = new QTableWidget(static_cast<int>(m_plan.items.size()), 4, this);
+    m_table->setAccessibleName(tr("Items to import"));  // Phase 12: no label names it
     m_table->setObjectName(QStringLiteral("importPreview"));
     m_table->setHorizontalHeaderLabels({tr("Kind"), tr("Name"), tr("Status"), tr("Action")});
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);

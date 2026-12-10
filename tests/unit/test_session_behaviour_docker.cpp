@@ -100,7 +100,7 @@ private slots:
         Ws w(m_manager.get());
         const PaneId p = *w.c.openSaved(QString::fromStdString(saved.id));
         QTRY_VERIFY_WITH_TIMEOUT(w.running(p), 30000);
-        QTRY_VERIFY_WITH_TIMEOUT(screenContains(w.term(p), "FOO_NOT_ACCEPTED"), 10000);  // the notice names it
+        QTRY_VERIFY2_WITH_TIMEOUT(screenContainsWrapped(w.term(p), "FOO_NOT_ACCEPTED"), screenText(w.term(p)).c_str(), 10000);  // the notice names it
         QVERIFY(!screenContains(w.term(p), "ST_GREETING ("));
         w.c.terminal(p)->session()->sendText("echo \"[$ST_GREETING][${FOO_NOT_ACCEPTED-unset}]\"\r");
         QTRY_VERIFY2_WITH_TIMEOUT(screenContains(w.term(p), "[hello from SecureTerminal][unset]"), screenText(w.term(p)).c_str(), 15000);

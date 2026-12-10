@@ -741,6 +741,19 @@ inline bool screenContains(const st::term::Terminal& t, const std::string& needl
     return screenText(t).find(needle) != std::string::npos;
 }
 
+// Like screenContains, but text that the terminal wrapped onto the next row is joined first (a full row continues on
+// the next one). For messages whose wrapping depends on the pane's width (Phase 12: the 4-pixel padding took one
+// column and wrapped "FOO_NOT_ACCEPTED" inside the word).
+inline bool screenContainsWrapped(const st::term::Terminal& t, const std::string& needle) {
+    std::string out;
+    for (int r = 0; r < t.rows(); ++r) {
+        const std::string row = rowText(t, r);
+        out += row;
+        if (static_cast<int>(row.size()) < t.cols()) out += "\n";
+    }
+    return out.find(needle) != std::string::npos;
+}
+
 // Scripted answers for the interactive requests of the transport.
 struct AutoAnswer {
     st::ssh::HostKeyDecision hostKey = st::ssh::HostKeyDecision::Reject;

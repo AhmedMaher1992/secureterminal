@@ -18,6 +18,7 @@ struct UiOptions {
     log::Level logLevel = log::Level::Info;  // application log
     bool confirmMultilinePaste = true;
     bool warnBeforeBroadcast = true;  // the warning before broadcast input is switched on
+    int terminalPadding = 4;          // px between terminal text and the pane edges (Phase 12), 0-32
 
     friend bool operator==(const UiOptions&, const UiOptions&) = default;
 };

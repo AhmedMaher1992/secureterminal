@@ -19,6 +19,7 @@
 #include "ui/LogonRunner.h"
 #include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
+#include "ui/TabTitle.h"
 #include "ui/WorkspaceController.h"
 #include "ui/terminal/TerminalView.h"
 
@@ -502,7 +503,9 @@ void WorkspaceView::updateAppearance(TabId tab) {
     const Workspace& ws = m_controller.workspace();
     const PaneStatus status = ws.tabStatus(tab);
     const QString title = m_controller.tabTitle(tab);
-    m_tabs->setTabText(i, title);
+    // Console programs put the full path of their executable in the title (Phase 12): the tab shows the file name, the
+    // tooltip the whole title. An "&" in a title is shown as such, not as a mnemonic.
+    m_tabs->setTabText(i, shortTabTitle(title).replace(QLatin1Char('&'), QStringLiteral("&&")));
     m_tabs->setTabIcon(i, iconFor(status));
     m_tabs->setTabToolTip(i, QStringLiteral("%1 \u2014 %2").arg(title, QString::fromLatin1(toString(status))));
 }

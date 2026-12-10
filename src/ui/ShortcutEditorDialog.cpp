@@ -1,5 +1,7 @@
 #include "ui/ShortcutEditorDialog.h"
 
+#include "ui/ThemeColors.h"
+
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -39,11 +41,13 @@ ShortcutEditorDialog::ShortcutEditorDialog(const ShortcutMap& current, QWidget* 
     auto* layout = new QVBoxLayout(this);
 
     m_filter = new QLineEdit(this);
+    m_filter->setAccessibleName(tr("Filter commands"));  // Phase 12: no label names it
     m_filter->setPlaceholderText(tr("Filter actions"));
     m_filter->setClearButtonEnabled(true);
     layout->addWidget(m_filter);
 
     m_table = new QTreeWidget(this);
+    m_table->setAccessibleName(tr("Commands and their shortcuts"));  // Phase 12: no label names it
     m_table->setColumnCount(3);
     m_table->setHeaderLabels({tr("Action"), tr("Category"), tr("Shortcut")});
     m_table->setRootIsDecorated(false);
@@ -67,7 +71,7 @@ ShortcutEditorDialog::ShortcutEditorDialog(const ShortcutMap& current, QWidget* 
 
     m_problem = new QLabel(this);
     m_problem->setWordWrap(true);
-    m_problem->setStyleSheet(QStringLiteral("color: #c0392b;"));
+    setTextTone(m_problem, TextTone::Error);
     layout->addWidget(m_problem);
 
     auto* note = new QLabel(tr("Plain Ctrl+letter, Alt+letter, plain function keys (except F6) and navigation keys are reserved for "

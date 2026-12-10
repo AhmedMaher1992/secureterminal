@@ -28,6 +28,7 @@ public:
     [[nodiscard]] QPushButton* noticesButton() const noexcept { return m_notices; }
 
 private:
+    int m_widestValue = 0;
     QPushButton* m_notices = nullptr;
 };
 

@@ -1,4 +1,5 @@
 #include "ui/ForwardingView.h"
+#include "ui/ThemeColors.h"
 #include "ui/ReconnectScheduler.h"
 
 #include <QApplication>
@@ -142,10 +143,10 @@ ForwardRuleDialog::ForwardRuleDialog(const ForwardRule& rule, QWidget* parent) :
     m_enabled->setChecked(rule.enabled);
     m_warning = new QLabel;
     m_warning->setWordWrap(true);
-    m_warning->setStyleSheet(QStringLiteral("color: #b36b00;"));
+    setTextTone(m_warning, TextTone::Notice);
     m_error = new QLabel;
     m_error->setWordWrap(true);
-    m_error->setStyleSheet(QStringLiteral("color: #b00020;"));
+    setTextTone(m_error, TextTone::Error);
     m_destLabel = new QLabel(tr("Destination host"));
     form->addRow(tr("Name"), m_name);
     form->addRow(tr("Type"), m_kind);
@@ -209,6 +210,7 @@ void ForwardRuleDialog::accept() {
 ForwardingView::ForwardingView(QWidget* parent) : QWidget(parent) {
     m_model = new ForwardingRulesModel(this);
     m_table = new QTableView(this);
+    m_table->setAccessibleName(tr("Forwarding rules"));  // Phase 12: no label names it
     m_table->setModel(m_model);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -218,6 +220,8 @@ ForwardingView::ForwardingView(QWidget* parent) : QWidget(parent) {
     m_table->setColumnWidth(ForwardingRulesModel::Name, 160);
     m_table->setColumnWidth(ForwardingRulesModel::Listen, 190);
     m_table->setColumnWidth(ForwardingRulesModel::Destination, 190);
+    // Wide enough for "Dynamic SOCKS (-D)" (Phase 12 gallery: it was cut to "Dynamic SOCK...").
+    m_table->horizontalHeader()->setSectionResizeMode(ForwardingRulesModel::Type, QHeaderView::ResizeToContents);
     m_connection = new QLabel(tr("Not connected"));
     const auto button = [this](const QString& text) { return new QPushButton(text, this); };
     m_connect = button(tr("Connect"));

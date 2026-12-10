@@ -14,8 +14,10 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -24,6 +26,7 @@
 #include "security/SecureString.h"
 #include "sessions/SessionManager.h"
 #include "sessions/Validation.h"
+#include "ui/ThemeColors.h"
 #include "ui/SessionBrowser.h"
 
 namespace st::ui {
@@ -31,6 +34,19 @@ namespace st::ui {
 using namespace st::sessions;
 
 namespace {
+
+// A tab page that scrolls instead of making the dialog taller than a small screen (Phase 12: the editor needed 483
+// device-independent pixels of height, a 1366x768 screen at 150 % has 425).
+QWidget* scrolled(QWidget* page) {
+    auto* area = new QScrollArea;
+    area->setWidget(page);
+    area->setWidgetResizable(true);
+    area->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);  // full size where the screen allows
+    area->setFrameShape(QFrame::NoFrame);
+    area->setFocusPolicy(Qt::NoFocus);  // the fields inside take focus, not the area
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    return area;
+}
 
 std::string u8(const QString& s) { return s.toUtf8().toStdString(); }
 QString q(const std::string& s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
@@ -61,7 +77,7 @@ SessionEditorDialog::SessionEditorDialog(SessionManager& manager, SavedSession i
 
     m_problem = new QLabel(this);
     m_problem->setWordWrap(true);
-    m_problem->setStyleSheet(QStringLiteral("color: #b00020;"));
+    setTextTone(m_problem, TextTone::Error);
     m_problem->hide();
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     connect(m_buttons, &QDialogButtonBox::accepted, this, &SessionEditorDialog::accept);
@@ -75,6 +91,18 @@ SessionEditorDialog::SessionEditorDialog(SessionManager& manager, SavedSession i
     load(initial);
     m_loading = false;
     m_dirty = false;
+
+    // Open at the size of the largest page, so that no page scrolls where the screen has room (Phase 12 gallery: the
+    // editor opened at the General page's size and the Connection and Logon pages scrolled on a large screen). A
+    // smaller screen shrinks it when shown (DialogRules) and the pages scroll.
+    QSize pages;
+    for (int i = 0; i < tabs->count(); ++i) {
+        if (auto* area = qobject_cast<QScrollArea*>(tabs->widget(i)); area != nullptr && area->widget() != nullptr) {
+            pages = pages.expandedTo(area->widget()->sizeHint());
+        }
+    }
+    const QSize chrome(40, tabs->tabBar()->sizeHint().height() + m_buttons->sizeHint().height() + 56);
+    resize(sizeHint().expandedTo(pages + chrome));
 }
 
 void SessionEditorDialog::buildGeneralTab(QTabWidget* tabs) {
@@ -108,7 +136,7 @@ void SessionEditorDialog::buildGeneralTab(QTabWidget* tabs) {
     form->addRow(tr("Terminal profile"), m_profile);
     form->addRow(QString(), m_enabled);
     form->addRow(tr("Notes"), m_notes);
-    tabs->addTab(page, tr("General"));
+    tabs->addTab(scrolled(page), tr("General"));
     connect(m_protocol, &QComboBox::currentIndexChanged, this, [this] {
         updateVisibility();
         markDirty();
@@ -139,6 +167,7 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     m_workDirMode->addItem(tr("Inherit from the application"), static_cast<int>(WorkingDirMode::Inherit));
     m_workDir = new QLineEdit(local);
     m_env = new QTableWidget(0, 3, local);
+    m_env->setAccessibleName(tr("Environment variables"));  // Phase 12: no label names it
     m_env->setHorizontalHeaderLabels({tr("Variable"), tr("Value"), tr("Remove")});
     m_env->horizontalHeader()->setStretchLastSection(false);
     m_env->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -214,7 +243,7 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
                                        ssh);
     m_forwardAgentWarning->setObjectName(QStringLiteral("forwardAgentWarning"));
     m_forwardAgentWarning->setWordWrap(true);
-    m_forwardAgentWarning->setStyleSheet(QStringLiteral("color: #a1260d;"));
+    setTextTone(m_forwardAgentWarning, TextTone::Caution);
     m_forwardAgentWarning->setVisible(false);
     sform->addRow(QString(), m_forwardAgent);
     sform->addRow(QString(), m_forwardAgentWarning);
@@ -245,7 +274,7 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
                                     "in clear text. Use SSH where the device supports it.").arg(what),
                                  page);
         label->setWordWrap(true);
-        label->setStyleSheet(QStringLiteral("color: #a1260d;"));
+        setTextTone(label, TextTone::Caution);
         return label;
     };
     auto newlineCombo = [this](QWidget* page) {
@@ -352,7 +381,7 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     m_rawReconnect = addReconnectRow(raw, rform);
     m_connectionStack->addWidget(raw);
 
-    tabs->addTab(m_connectionStack, tr("Connection"));
+    tabs->addTab(scrolled(m_connectionStack), tr("Connection"));
     connect(m_shell, &QComboBox::currentIndexChanged, this, [this] {
         updateVisibility();
         markDirty();
@@ -399,7 +428,7 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     form->addRow(QString(), m_secretState);
     form->addRow(QString(), m_removeSecret);
     form->addRow(note);
-    tabs->addTab(m_authTab, tr("Authentication"));
+    tabs->addTab(scrolled(m_authTab), tr("Authentication"));
     connect(m_auth, &QComboBox::currentIndexChanged, this, [this] {
         updateVisibility();
         markDirty();
@@ -419,6 +448,7 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     sshOnly->addLayout(cmdForm);
     sshOnly->addWidget(new QLabel(tr("Environment variables (the server accepts only names listed in its AcceptEnv setting):"), m_sshOnlyLogon));
     m_sshEnv = new QTableWidget(0, 2, m_sshOnlyLogon);
+    m_sshEnv->setAccessibleName(tr("Environment variables"));  // Phase 12: no label names it
     m_sshEnv->setObjectName(QStringLiteral("sshEnvironment"));
     m_sshEnv->setHorizontalHeaderLabels({tr("Variable"), tr("Value")});
     m_sshEnv->horizontalHeader()->setStretchLastSection(true);
@@ -447,6 +477,7 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     actionsNote->setWordWrap(true);
     logon->addWidget(actionsNote);
     m_logon = new QTableWidget(0, 6, m_logonTab);
+    m_logon->setAccessibleName(tr("Logon actions"));  // Phase 12: no label names it
     m_logon->setObjectName(QStringLiteral("logonActions"));
     m_logon->setHorizontalHeaderLabels({tr("Expect"), tr("Regex"), tr("Timeout (s)"), tr("Send"), tr("Text"), tr("Enter")});
     m_logon->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -499,7 +530,7 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     connect(downAction, &QPushButton::clicked, this, [move] { move(1); });
     connect(m_logon, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
     connect(m_sshEnv, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
-    tabs->addTab(m_logonTab, tr("Logon"));
+    tabs->addTab(scrolled(m_logonTab), tr("Logon"));
 }
 
 SessionEditorDialog::ReconnectRow SessionEditorDialog::addReconnectRow(QWidget* page, QFormLayout* form) {
@@ -543,11 +574,13 @@ void SessionEditorDialog::addLogonActionRow(const QString& expect, bool regex, d
     re->setCheckState(regex ? Qt::Checked : Qt::Unchecked);
     m_logon->setItem(row, 1, re);
     auto* spin = new QDoubleSpinBox(m_logon);
+    spin->setAccessibleName(tr("Timeout (s)"));
     spin->setRange(0.1, 600.0);
     spin->setDecimals(1);
     spin->setValue(timeoutSeconds);
     m_logon->setCellWidget(row, 2, spin);
     auto* combo = new QComboBox(m_logon);
+    combo->setAccessibleName(tr("Send"));
     combo->addItem(tr("Text"));
     combo->addItem(tr("Saved secret"));
     combo->setCurrentIndex(kind);

@@ -1,5 +1,6 @@
 #include "ui/OpenSshImportDialog.h"
 
+#include <QDir>
 #include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
@@ -30,16 +31,19 @@ OpenSshImportDialog::OpenSshImportDialog(st::sessions::SessionManager& manager, 
     : QDialog(parent), m_manager(manager) {
     setWindowTitle(tr("Import OpenSSH Configuration"));
     resize(900, 600);
-    m_path = new QLineEdit(initialPath);
+    m_path = new QLineEdit(QDir::toNativeSeparators(initialPath));
     auto* browseButton = new QPushButton(tr("Browse..."));
     auto* reload = new QPushButton(tr("Load"));
     auto* pathRow = new QHBoxLayout;
-    pathRow->addWidget(new QLabel(tr("Configuration file:")));
+    auto* pathLabel = new QLabel(tr("Configuration &file:"));
+    pathLabel->setBuddy(m_path);  // names the field for screen readers (Phase 12)
+    pathRow->addWidget(pathLabel);
     pathRow->addWidget(m_path, 1);
     pathRow->addWidget(browseButton);
     pathRow->addWidget(reload);
 
     m_table = new QTableWidget(0, 5);
+    m_table->setAccessibleName(tr("Hosts found"));  // Phase 12: no label names it
     m_table->setHorizontalHeaderLabels({tr("Host"), tr("Target"), tr("Jump hosts"), tr("Forwards"), tr("Notes")});
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -47,8 +51,10 @@ OpenSshImportDialog::OpenSshImportDialog(st::sessions::SessionManager& manager, 
     m_table->horizontalHeader()->setStretchLastSection(true);
     m_table->verticalHeader()->hide();
     m_details = new QPlainTextEdit;
+    m_details->setAccessibleName(tr("Details of the selected host"));  // Phase 12: no label names it
     m_details->setReadOnly(true);
     m_conflict = new QComboBox;
+    m_conflict->setAccessibleName(tr("When a session with the same name exists"));
     m_conflict->addItem(tr("Skip existing sessions"), static_cast<int>(st::sessions::ImportConflict::Skip));
     m_conflict->addItem(tr("Create a copy"), static_cast<int>(st::sessions::ImportConflict::CreateCopy));
     m_conflict->addItem(tr("Replace existing sessions"), static_cast<int>(st::sessions::ImportConflict::Replace));

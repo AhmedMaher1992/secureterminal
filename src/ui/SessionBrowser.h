@@ -12,6 +12,7 @@
 class QLineEdit;
 class QComboBox;
 class QTreeView;
+class QLabel;
 
 namespace st::sessions {
 class SessionManager;
@@ -56,6 +57,8 @@ public:
     void reload();
     [[nodiscard]] SessionTreeModel* model() const noexcept { return m_model; }
     [[nodiscard]] QTreeView* view() const noexcept { return m_view; }
+    /// The first-start hint shown instead of an empty tree (Phase 12).
+    [[nodiscard]] QLabel* emptyHint() const noexcept { return m_emptyHint; }
     [[nodiscard]] qint64 lastLoadMilliseconds() const noexcept { return m_lastLoadMs; }
 
 public slots:
@@ -91,6 +94,7 @@ private:
     std::vector<st::shell::ShellInfo> m_shells;
     SessionTreeModel* m_model = nullptr;
     QTreeView* m_view = nullptr;
+    QLabel* m_emptyHint = nullptr;
     QLineEdit* m_filter = nullptr;
     QComboBox* m_scope = nullptr;
     int m_observer = 0;

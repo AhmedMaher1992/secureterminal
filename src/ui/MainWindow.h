@@ -33,6 +33,7 @@ class QLabel;
 class QMenu;
 class QTabWidget;
 class QTableView;
+class QToolBar;
 namespace st::sftp {
 class SftpTransferModel;
 }
@@ -87,6 +88,9 @@ public:
     [[nodiscard]] QAction* action(ActionId id) const;
     /// The button bar (exists once a session manager is set).
     [[nodiscard]] ButtonBar* buttonBar() const noexcept { return m_buttonBar; }
+    /// The main tool bar (Phase 12): New Tab, Quick Connect, SFTP, splits, Find.
+    [[nodiscard]] QToolBar* mainToolBar() const noexcept { return m_mainToolBar; }
+    [[nodiscard]] SessionBrowser* sessionBrowser() const noexcept { return m_browser; }
     // Macros (Phase 10): recording of the active pane's typed input, then a review before anything is saved.
     void startMacroRecording();
     void stopMacroRecording();
@@ -141,6 +145,7 @@ protected:
 private:
     void buildActions();
     void buildMenus();
+    void buildToolBar();
     void buildHelpMenu();
     void connectController();
     void updateStatus();
@@ -179,6 +184,7 @@ private:
     std::array<QAction*, 3> m_startupActions{};  // Sessions > Startup (local terminal, empty, restore)
     st::sessions::SessionManager* m_manager = nullptr;
     SessionBrowser* m_browser = nullptr;
+    QToolBar* m_mainToolBar = nullptr;
     QDockWidget* m_browserDock = nullptr;
 #ifdef ST_HAVE_SSH
     SftpController* m_sftp = nullptr;

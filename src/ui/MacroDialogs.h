@@ -10,6 +10,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QDialogButtonBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -52,6 +53,7 @@ private:
     void moveRow(int delta);
     void updateRow(int row);
     void updateHint();
+    void fixTabOrder();
 
     st::sessions::SessionManager& m_manager;
     st::sessions::Macro m_macro;
@@ -60,6 +62,8 @@ private:
     QTableWidget* m_table = nullptr;
     QLabel* m_note = nullptr;
     QLabel* m_hint = nullptr;
+    QList<QPushButton*> m_rowButtons;
+    QDialogButtonBox* m_box = nullptr;
     QString m_error;
     bool m_quiet = false;
 };

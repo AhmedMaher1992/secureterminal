@@ -13,6 +13,7 @@ constexpr auto kButtonBar = "buttonBar/visible";
 constexpr auto kLogFolder = "logging/directory";
 constexpr auto kPaste = "confirmations/multilinePaste";
 constexpr auto kBroadcast = "confirmations/broadcastWarning";
+constexpr auto kPadding = "terminal/padding";
 }  // namespace
 
 Settings::Settings(const QString& iniPath) : m_settings(iniPath, QSettings::IniFormat) {}
@@ -46,6 +47,9 @@ UiOptions Settings::uiOptions() const {
     o.logLevel = logLevel();
     o.confirmMultilinePaste = m_settings.value(kPaste, o.confirmMultilinePaste).toBool();
     o.warnBeforeBroadcast = m_settings.value(kBroadcast, o.warnBeforeBroadcast).toBool();
+    bool ok = false;
+    const int padding = m_settings.value(kPadding, o.terminalPadding).toInt(&ok);
+    if (ok && padding >= 0 && padding <= 32) o.terminalPadding = padding;  // a hand-edited value out of range keeps the default
     return o;
 }
 
@@ -57,6 +61,7 @@ void Settings::setUiOptions(const UiOptions& o) {
     setLogLevel(o.logLevel);
     m_settings.setValue(kPaste, o.confirmMultilinePaste);
     m_settings.setValue(kBroadcast, o.warnBeforeBroadcast);
+    m_settings.setValue(kPadding, o.terminalPadding);
 }
 
 void Settings::setButtonBarVisible(bool visible) { m_settings.setValue(kButtonBar, visible); }

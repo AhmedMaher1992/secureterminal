@@ -25,6 +25,9 @@ QStringList validate(const UiOptions& options) {
     if (options.logLevel < log::Level::Trace || options.logLevel > log::Level::Critical) {
         out << QStringLiteral("The application log level is not one of trace, debug, info, warning, error or critical.");
     }
+    if (options.terminalPadding < 0 || options.terminalPadding > 32) {
+        out << QStringLiteral("The terminal padding must be between 0 and 32 pixels.");
+    }
     return out;
 }
 

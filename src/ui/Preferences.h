@@ -19,6 +19,11 @@ public:
     /// Where X/Y/ZMODEM receive dialogs start (empty: the dialog's own default).
     [[nodiscard]] const QString& downloadFolder() const noexcept { return m_downloadFolder; }
     void setDownloadFolder(const QString& folder);
+    /// Empty space between the terminal text and the pane's edges, in device-independent pixels (Phase 12; 0-32).
+    [[nodiscard]] int terminalPadding() const noexcept { return m_terminalPadding; }
+    void setTerminalPadding(int pixels);
+    static constexpr int kDefaultTerminalPadding = 4;
+    static constexpr int kMaxTerminalPadding = 32;
 
 signals:
     void changed();
@@ -27,6 +32,7 @@ private:
     Preferences() = default;
     bool m_confirmMultilinePaste = true;
     QString m_downloadFolder;
+    int m_terminalPadding = kDefaultTerminalPadding;
 };
 
 }  // namespace st::ui

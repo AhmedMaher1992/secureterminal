@@ -1,5 +1,6 @@
 #include "ui/AboutDialog.h"
 
+#include <algorithm>
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
@@ -73,6 +74,9 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
         auto* v = new QLabel(value, this);
         v->setTextInteractionFlags(Qt::TextSelectableByMouse);
         v->setWordWrap(true);
+        // Wide enough for the longest value (Phase 12 gallery: in a 355-pixel dialog word wrap broke "C:" from the rest
+        // of every folder); a small screen still wraps.
+        m_widestValue = std::max(m_widestValue, v->fontMetrics().horizontalAdvance(value));
         form->addRow(name + QLatin1Char(':'), v);
     }
     layout->addLayout(form);
@@ -97,6 +101,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
         viewer.resize(860, 640);
         auto* l = new QVBoxLayout(&viewer);
         auto* text = new QPlainTextEdit(&viewer);
+        text->setAccessibleName(tr("Third-party notices"));
         text->setReadOnly(true);
         text->setLineWrapMode(QPlainTextEdit::NoWrap);
         text->setPlainText(QString::fromUtf8(f.read(8 * 1024 * 1024)));
@@ -108,6 +113,9 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+    // The label column, the widest value and the margins; capped, and shrunk on a smaller screen (DialogRules).
+    const int width = std::min(900, m_widestValue + fontMetrics().horizontalAdvance(tr("Program folder:")) + 80);
+    resize(width, layout->hasHeightForWidth() ? layout->totalHeightForWidth(width) : sizeHint().height());
 }
 
 }  // namespace st::ui

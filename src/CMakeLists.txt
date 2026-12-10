@@ -330,6 +330,9 @@ add_library(st_ui STATIC
     ui/WorkspaceController.cpp
     ui/WorkspaceController.h
     ui/WorkspaceView.cpp
+    ui/TabTitle.cpp
+    ui/DialogRules.cpp
+    ui/ThemeColors.cpp
     ui/WorkspaceView.h
     ui/TerminalDemos.cpp
     ui/TerminalDemos.h

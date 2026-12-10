@@ -1,5 +1,7 @@
 #include "ui/MacroDialogs.h"
 
+#include "ui/ThemeColors.h"
+
 #include <QCheckBox>
 #include <algorithm>
 #include <QComboBox>
@@ -66,8 +68,11 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
     form->addRow(tr("&Description:"), m_description);
     layout->addLayout(form);
     m_table = new QTableWidget(0, ColumnCount, this);
+    m_table->setAccessibleName(tr("Macro steps"));  // Phase 12: no label names it
     m_table->setHorizontalHeaderLabels({tr("Step"), tr("Text, key or pattern"), tr("Regex"), tr("Timeout / pause (ms)"), tr("Enter")});
     m_table->horizontalHeader()->setSectionResizeMode(TextCol, QHeaderView::Stretch);
+    // Wide enough for the header (Phase 12 gallery: "Timeout / pause (ms)" was cut to "meout / pause (m").
+    m_table->horizontalHeader()->setSectionResizeMode(TimeoutCol, QHeaderView::ResizeToContents);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setToolTip(tr("A macro only sends what is written here. Keys: %1. \"Send saved password\" sends the saved password "
@@ -78,14 +83,14 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
     m_hint = new QLabel(this);
     m_hint->setObjectName(QStringLiteral("stepHint"));
     m_hint->setWordWrap(true);
-    m_hint->setStyleSheet(QStringLiteral("color: #b00020;"));
+    setTextTone(m_hint, TextTone::Error);
     m_hint->setVisible(false);
     layout->addWidget(m_hint);
     auto* rowButtons = new QHBoxLayout;
     auto* add = new QPushButton(tr("&Add Step"), this);
     auto* remove = new QPushButton(tr("&Remove"), this);
     auto* up = new QPushButton(tr("Move &Up"), this);
-    auto* down = new QPushButton(tr("Move &Down"), this);
+    auto* down = new QPushButton(tr("Move Do&wn"), this);  // &D is Description (Phase 12)
     rowButtons->addWidget(add);
     rowButtons->addWidget(remove);
     rowButtons->addWidget(up);
@@ -100,7 +105,9 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
     connect(remove, &QPushButton::clicked, this, [this] {
         if (m_table->currentRow() >= 0) m_table->removeRow(m_table->currentRow());
         updateHint();
+        fixTabOrder();
     });
+    m_rowButtons = {add, remove, up, down};
     connect(up, &QPushButton::clicked, this, [this] { moveRow(-1); });
     connect(down, &QPushButton::clicked, this, [this] { moveRow(1); });
     auto* box = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
@@ -109,13 +116,31 @@ MacroEditorDialog::MacroEditorDialog(st::sessions::SessionManager& manager, Macr
     });
     connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(box);
+    m_box = box;
     setSteps(m_macro.steps);
+}
+
+void MacroEditorDialog::fixTabOrder() {
+    // The kind and timeout boxes inside the table joined the focus chain where Qt put them and Tab wrapped from the
+    // last one back to Name, so the table, its buttons, Save and Cancel could not be reached (Phase 12,
+    // test_dialog_checks). Reading order: Name, Description, the table, each row's kind and timeout, the row buttons,
+    // Save, Cancel.
+    if (m_box == nullptr) return;
+    QList<QWidget*> chain{m_name, m_description, m_table};
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        if (QWidget* k = m_table->cellWidget(r, KindCol)) chain << k;
+        if (QWidget* t = m_table->cellWidget(r, TimeoutCol)) chain << t;
+    }
+    for (QPushButton* b : m_rowButtons) chain << b;
+    for (QAbstractButton* b : m_box->buttons()) chain << b;
+    for (int i = 1; i < chain.size(); ++i) QWidget::setTabOrder(chain[i - 1], chain[i]);
 }
 
 void MacroEditorDialog::setSteps(const std::vector<MacroStep>& steps) {
     m_table->setRowCount(0);
     for (const auto& s : steps) addRow(s);
     updateHint();
+    fixTabOrder();
 }
 
 void MacroEditorDialog::updateHint() {
@@ -142,6 +167,7 @@ void MacroEditorDialog::addRow(const MacroStep& step, int at) {
     const int row = at < 0 ? m_table->rowCount() : at;
     m_table->insertRow(row);
     auto* kind = new QComboBox(m_table);
+    kind->setAccessibleName(tr("Step kind"));
     for (const auto& [k, text] : kKinds) kind->addItem(tr(text), static_cast<int>(k));
     kind->setCurrentIndex(kind->findData(static_cast<int>(step.kind)));
     m_table->setCellWidget(row, KindCol, kind);
@@ -151,6 +177,7 @@ void MacroEditorDialog::addRow(const MacroStep& step, int at) {
     regex->setCheckState(step.regex ? Qt::Checked : Qt::Unchecked);
     m_table->setItem(row, RegexCol, regex);
     auto* timeout = new QSpinBox(m_table);
+    timeout->setAccessibleName(tr("Timeout or pause (ms)"));
     timeout->setRange(0, 600000);
     timeout->setSingleStep(100);
     timeout->setValue(step.timeoutMs);
@@ -167,6 +194,7 @@ void MacroEditorDialog::addRow(const MacroStep& step, int at) {
     });
     updateRow(row);
     if (m_hint != nullptr) updateHint();
+    fixTabOrder();
 }
 
 void MacroEditorDialog::updateRow(int row) {
@@ -247,6 +275,7 @@ ButtonEditorDialog::ButtonEditorDialog(st::sessions::SessionManager& manager, Ma
     form->addRow(tr("&Shown for:"), m_scope);
     m_runMacro = new QRadioButton(tr("Run a &macro:"), this);
     m_macroBox = new QComboBox(this);
+    m_macroBox->setAccessibleName(tr("Macro to run"));  // Phase 12: its radio button is not a label
     if (auto macros = m_manager.listMacros(); macros.ok()) {
         for (const auto& m : macros.value()) m_macroBox->addItem(QString::fromStdString(m.name), QString::fromStdString(m.id));
     }
@@ -254,6 +283,7 @@ ButtonEditorDialog::ButtonEditorDialog(st::sessions::SessionManager& manager, Ma
     form->addRow(m_runMacro, m_macroBox);
     m_sendText = new QRadioButton(tr("Send &text:"), this);
     m_text = new QLineEdit(QString::fromStdString(m_button.sendText), this);
+    m_text->setAccessibleName(tr("Text to send"));  // Phase 12: its radio button is not a label
     form->addRow(m_sendText, m_text);
     m_enter = new QCheckBox(tr("Press &Enter after the text"), this);
     m_enter->setChecked(m_button.appendEnter);
@@ -308,6 +338,7 @@ TargetDialog::TargetDialog(const QString& what, const std::vector<std::pair<st::
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(new QLabel(tr("Send %1 to:").arg(what), this));
     m_list = new QListWidget(this);
+    m_list->setAccessibleName(tr("Target panes"));  // Phase 12: no label names it
     for (const auto& [id, title] : panes) {
         auto* item = new QListWidgetItem(title, m_list);
         item->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
@@ -359,11 +390,15 @@ MacroManagerDialog::MacroManagerDialog(st::sessions::SessionManager& manager, st
     : QDialog(parent), m_manager(manager), m_session(std::move(session)) {
     setWindowTitle(tr("Macros and Buttons"));
     resize(640, 420);
-    auto* layout = new QHBoxLayout(this);
+    // Two columns above a Close button (Phase 12 gallery: there was no button to close the dialog).
+    auto* outer = new QVBoxLayout(this);
+    auto* layout = new QHBoxLayout;
+    outer->addLayout(layout, 1);
     auto column = [this, layout](const QString& title, QListWidget*& list) {
         auto* v = new QVBoxLayout;
         v->addWidget(new QLabel(title, this));
         list = new QListWidget(this);
+        list->setAccessibleName(title);
         v->addWidget(list, 1);
         layout->addLayout(v, 1);
         return v;
@@ -383,6 +418,9 @@ MacroManagerDialog::MacroManagerDialog(st::sessions::SessionManager& manager, st
     auto* deleteButton = new QPushButton(tr("Delete"), this);
     for (auto* b : {newButton, editButton, deleteButton}) buttonButtons->addWidget(b);
     buttonColumn->addLayout(buttonButtons);
+    auto* closeBox = new QDialogButtonBox(QDialogButtonBox::Close, this);  // created last: last in the Tab order
+    connect(closeBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    outer->addWidget(closeBox);
     connect(newMacro, &QPushButton::clicked, this, [this] { this->editMacro(true); });
     connect(editMacro, &QPushButton::clicked, this, [this] { this->editMacro(false); });
     connect(m_macros, &QListWidget::itemDoubleClicked, this, [this] { this->editMacro(false); });

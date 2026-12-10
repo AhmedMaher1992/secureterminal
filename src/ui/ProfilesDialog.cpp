@@ -1,4 +1,5 @@
 #include "ui/ProfilesDialog.h"
+#include "ui/terminal/TerminalFont.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -41,6 +42,7 @@ const char* const kCustomNames[kCustomPaletteSize] = {
 ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDialog(parent), m_manager(manager) {
     setWindowTitle(tr("Terminal Profiles"));
     m_list = new QListWidget(this);
+    m_list->setAccessibleName(tr("Profiles"));  // Phase 12: no label names it
     auto* tabs = new QTabWidget(this);
 
     // ---------------------------------------------------------------- appearance
@@ -167,9 +169,12 @@ ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDial
     hlNote->setWordWrap(true);
     marksLayout->addWidget(hlNote);
     m_highlights = new QTableWidget(0, 7, marks);
+    m_highlights->setAccessibleName(tr("Highlighting rules"));  // Phase 12: no label names it
     m_highlights->setObjectName(QStringLiteral("highlightRules"));
     m_highlights->setHorizontalHeaderLabels({tr("Pattern"), tr("Regex"), tr("Match case"), tr("Colour"), tr("Bold"), tr("Underline"), tr("On")});
     m_highlights->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    // The other columns as wide as their headers (Phase 12 gallery: "Underline" and "On" were cut off).
+    for (int c = 1; c < 7; ++c) m_highlights->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     marksLayout->addWidget(m_highlights, 1);
     auto* hlButtons = new QHBoxLayout;
     auto* addRule = new QPushButton(tr("Add rule"), marks);
@@ -284,7 +289,9 @@ void ProfilesDialog::showProfile(const Id& id) {
     const auto& v = m_loaded;
     m_name->setText(q(v.name));
     m_useDefaultFont->setChecked(v.fontFamily.empty());
-    if (!v.fontFamily.empty()) m_font->setCurrentFont(QFont(q(v.fontFamily)));
+    // With the automatic font the (disabled) box shows the font actually used, not the first one of the list (Phase 12
+    // gallery: it showed the raster font "8514oem").
+    m_font->setCurrentFont(QFont(v.fontFamily.empty() ? defaultMonospaceFamily() : q(v.fontFamily)));
     m_size->setValue(v.fontPointSize);
     m_scrollback->setValue(static_cast<int>(v.scrollbackLines));
     m_copyOnSelect->setChecked(v.copyOnSelect);

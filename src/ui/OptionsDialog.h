@@ -12,6 +12,7 @@ class QDialogButtonBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSpinBox;
 
 namespace st::sessions {
 class SessionManager;
@@ -54,6 +55,7 @@ public:
     [[nodiscard]] QCheckBox* zmodemCheck() const noexcept { return m_zmodem; }
     [[nodiscard]] QLineEdit* downloadEdit() const noexcept { return m_download; }
     [[nodiscard]] QCheckBox* buttonBarCheck() const noexcept { return m_buttonBar; }
+    [[nodiscard]] QSpinBox* paddingSpin() const noexcept { return m_padding; }
     [[nodiscard]] QLineEdit* logFolderEdit() const noexcept { return m_logFolder; }
     [[nodiscard]] QComboBox* logLevelBox() const noexcept { return m_logLevel; }
     [[nodiscard]] QCheckBox* pasteCheck() const noexcept { return m_paste; }
@@ -76,6 +78,7 @@ private:
     QCheckBox* m_zmodem = nullptr;
     QLineEdit* m_download = nullptr;
     QCheckBox* m_buttonBar = nullptr;
+    QSpinBox* m_padding = nullptr;
     QLineEdit* m_logFolder = nullptr;
     QComboBox* m_logLevel = nullptr;
     QCheckBox* m_paste = nullptr;

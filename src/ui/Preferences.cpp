@@ -1,5 +1,7 @@
 #include "ui/Preferences.h"
 
+#include <algorithm>
+
 namespace st::ui {
 
 Preferences& Preferences::instance() {
@@ -16,6 +18,13 @@ void Preferences::setConfirmMultilinePaste(bool on) {
 void Preferences::setDownloadFolder(const QString& folder) {
     if (m_downloadFolder == folder) return;
     m_downloadFolder = folder;
+    emit changed();
+}
+
+void Preferences::setTerminalPadding(int pixels) {
+    pixels = std::clamp(pixels, 0, kMaxTerminalPadding);
+    if (m_terminalPadding == pixels) return;
+    m_terminalPadding = pixels;
     emit changed();
 }
 

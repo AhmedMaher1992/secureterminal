@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -201,10 +202,25 @@ SessionBrowser::SessionBrowser(SessionManager& manager, std::vector<st::shell::S
         buttons->addWidget(b);
     }
 
+    // Shown instead of the empty tree on a first start (Phase 12): rc1 showed an empty panel with no hint.
+    m_emptyHint = new QLabel(this);
+    m_emptyHint->setObjectName(QStringLiteral("sessionsEmptyHint"));
+    m_emptyHint->setWordWrap(true);
+    m_emptyHint->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_emptyHint->setTextFormat(Qt::RichText);
+    m_emptyHint->setContentsMargins(8, 8, 8, 8);
+    m_emptyHint->setText(tr("<p><b>No saved sessions yet.</b></p>"
+                            "<p>Save a connection with <b>SSH</b> or <b>Local</b> below, or with <b>Sessions &gt; New SSH Session...</b> "
+                            "(Telnet, serial and raw TCP are in the same menu).</p>"
+                            "<p>Connect once without saving: <b>File &gt; Quick Connect...</b></p>"
+                            "<p>Hosts from <tt>~/.ssh/config</tt>: <b>Sessions &gt; Import OpenSSH Configuration...</b></p>"));
+    m_emptyHint->hide();
+
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
     layout->addLayout(searchRow);
     layout->addWidget(m_view, 1);
+    layout->addWidget(m_emptyHint, 1);
     layout->addLayout(buttons);
 
     connect(sshButton, &QPushButton::clicked, this, [this] { newSession(Protocol::Ssh); });
@@ -285,6 +301,9 @@ void SessionBrowser::reload() {
     });
     for (std::size_t n = 0; n < std::min<std::size_t>(50, recent.size()); ++n) m_recentIds.insert(recent[n]->id);
     m_model->load(m_folders, sessions.value());
+    const bool empty = m_folders.empty() && sessions.value().empty();
+    m_view->setVisible(!empty);
+    m_emptyHint->setVisible(empty);
     if (first) {
         m_view->expandAll();
     } else {

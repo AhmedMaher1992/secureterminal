@@ -62,6 +62,8 @@ void PainterRenderer::drawGlyph(QPainter& p, const Cell& cell, qreal x, qreal y,
     }
     p.setFont(fontFor((cell.attrs & attr::Bold) != 0, (cell.attrs & attr::Italic) != 0));
     p.setPen(QColor::fromRgba(color));
+    // Ink stays inside the glyph's own cells (Phase 12): see the text runs in paintRow.
+    p.setClipRect(QRectF(x, y, (cell.isWide() ? 2 : 1) * m_metrics.cellWidth, m_metrics.cellHeight), Qt::ReplaceClip);
     p.drawText(QPointF(x, y + m_metrics.baseline), text);
 }
 
@@ -163,10 +165,15 @@ void PainterRenderer::paintRow(QPainter& p, const FrameParams& frame, int visibl
         bool active = false;
         m_run.clear();
 
+        // Each run is clipped to its own cells (Phase 12): on the Windows platform a glyph's antialiased edge or side
+        // bearing reached up to 3 pixels into the neighbouring cell (test_renderer::textUsesForegroundColor), drawing
+        // over that cell's background (selection, search match, reverse video).
+        p.save();
         const auto flush = [&] {
             if (active && !m_run.isEmpty()) {
                 p.setFont(fontFor(runBold, runItalic));
                 p.setPen(QColor::fromRgba(runFg));
+                p.setClipRect(QRectF(runStart * cw, y, m_run.size() * cw, ch), Qt::ReplaceClip);
                 p.drawText(QPointF(runStart * cw, y + m_metrics.baseline), m_run);
             }
             m_run.clear();
@@ -216,6 +223,7 @@ void PainterRenderer::paintRow(QPainter& p, const FrameParams& frame, int visibl
             c += w;
         }
         flush();
+        p.restore();
     }
 
     // 3. Underline and strikethrough, merged into runs.

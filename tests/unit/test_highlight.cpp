@@ -276,7 +276,8 @@ private slots:
         s.feedNow("go https://example.com/path?q=1 now\r\n"
                   "\x1b]8;;https://example.org/osc\x1b\\[click here]\x1b]8;;\x1b\\ \x1b]8;;file:///etc/passwd\x1b\\[local]\x1b]8;;\x1b\\");
         const auto& m = v.renderer().metrics();
-        auto at = [&](int col, int row) { return QPoint(int((col + 0.5) * m.cellWidth), int((row + 0.5) * m.cellHeight)); };
+        // The grid starts after the view's padding (Phase 12).
+        auto at = [&](int col, int row) { return QPoint(v.padding() + int((col + 0.5) * m.cellWidth), v.padding() + int((row + 0.5) * m.cellHeight)); };
         const auto plain = v.linkAt(at(10, 0));
         QVERIFY(plain.has_value());
         QCOMPARE(plain->target, QString("https://example.com/path?q=1"));

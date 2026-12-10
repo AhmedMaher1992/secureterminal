@@ -26,6 +26,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QToolBar>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -45,6 +46,7 @@
 #include "conn/SerialTransport.h"
 #include "ui/ButtonBar.h"
 #include "ui/CommandPalette.h"
+#include "ui/DialogRules.h"
 #include "ui/MacroDialogs.h"
 #include "ui/MacroRunner.h"
 #include "ui/ProfilesDialog.h"
@@ -181,6 +183,7 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
         m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
         Preferences::instance().setConfirmMultilinePaste(options.confirmMultilinePaste);
         Preferences::instance().setDownloadFolder(options.downloadFolder);
+        Preferences::instance().setTerminalPadding(options.terminalPadding);
         // "Don't ask again" in a paste confirmation changes the preference: stored here.
         connect(&Preferences::instance(), &Preferences::changed, this, [this] {
             m_settings.setConfirmMultilinePaste(Preferences::instance().confirmMultilinePaste());
@@ -204,8 +207,10 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
         setActiveShortcuts(ShortcutMap::fromOverrides(m_settings.shortcutOverrides(), &rejected));
         for (const QString& r : rejected) ST_WARN("ui", "ignored shortcut setting: {}", r.toStdString());
     }
+    installDialogKeyboardRules();  // Tab leaves text fields and tables in every dialog (Phase 12)
     buildActions();
     buildMenus();
+    buildToolBar();
     buildHelpMenu();
     connectController();
     updateActions();
@@ -260,6 +265,10 @@ void MainWindow::buildTransfersDock() {
     m_xferDock->setObjectName(QStringLiteral("terminalTransfersDock"));
     m_xferDock->setWidget(panel);
     addDockWidget(Qt::BottomDockWidgetArea, m_xferDock);
+    // The bottom docks share the full width as tabs (Phase 12 gallery: side by side, the Port Forwarding dock cut off
+    // its status and columns). Each is raised when it is used; a layout the user arranged is restored over this.
+    tabifyDockWidget(m_sftpDock, m_fwdDock);
+    tabifyDockWidget(m_sftpDock, m_xferDock);
     m_xferDock->hide();
     connect(m_controller, &WorkspaceController::transferProgress, this, [this](PaneId pane, const st::sftp::TransferProgress& p) {
         const bool fresh = m_xferModel->find(p.id) == nullptr;
@@ -512,6 +521,37 @@ void MainWindow::openCommandPalette() {
     palette.exec();
 }
 
+void MainWindow::buildToolBar() {
+    // Phase 12: rc1 started with a tool bar that held only the button bar's "+". The main tool bar offers the commands
+    // a first start needs, with short labels; each button triggers the menu action (same shortcut, same enabled state).
+    m_mainToolBar = new QToolBar(tr("Main Toolbar"), this);
+    m_mainToolBar->setObjectName(QStringLiteral("mainToolBar"));
+    m_mainToolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_mainToolBar->setMovable(true);
+    const auto add = [this](ActionId id, const QString& text) {
+        QAction* target = action(id);
+        auto* proxy = new QAction(text, m_mainToolBar);
+        proxy->setObjectName(QStringLiteral("toolbar.") + QString::fromLatin1(actionDef(id).key));
+        const auto sync = [proxy, target] {
+            proxy->setEnabled(target->isEnabled());
+            const QString keys = target->shortcut().toString(QKeySequence::NativeText);
+            proxy->setToolTip(keys.isEmpty() ? target->text().remove(QLatin1Char('&')) : QStringLiteral("%1 (%2)").arg(target->text().remove(QLatin1Char('&')), keys));
+        };
+        connect(target, &QAction::changed, proxy, sync);
+        connect(proxy, &QAction::triggered, target, &QAction::trigger);
+        sync();
+        m_mainToolBar->addAction(proxy);
+    };
+    add(ActionId::NewTab, tr("New Tab"));
+    add(ActionId::QuickConnect, tr("Quick Connect"));
+    add(ActionId::OpenSftp, tr("SFTP"));
+    m_mainToolBar->addSeparator();
+    add(ActionId::SplitVertical, tr("Split Right"));
+    add(ActionId::SplitHorizontal, tr("Split Down"));
+    add(ActionId::Find, tr("Find"));
+    addToolBar(Qt::TopToolBarArea, m_mainToolBar);
+}
+
 void MainWindow::buildMenus() {
     auto* fileMenu = menuBar()->addMenu(tr("&File"));
     fileMenu->addAction(action(ActionId::NewTab));
@@ -691,6 +731,7 @@ void MainWindow::applyOptions(const OptionsDialog::Values& values) {
     }
     Preferences::instance().setDownloadFolder(values.ui.downloadFolder);
     Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
+    Preferences::instance().setTerminalPadding(values.ui.terminalPadding);
     if (m_buttonBar != nullptr) m_buttonBar->setVisible(values.ui.buttonBarVisible);
     st::log::logger().setLevel(values.ui.logLevel);
     if (!values.ui.warnBeforeBroadcast) m_broadcastConfirmationShown = false;
@@ -917,6 +958,7 @@ void MainWindow::chooseBroadcastPanes() {
     dialog.setWindowTitle(tr("Select broadcast panes"));
     auto* layout = new QVBoxLayout(&dialog);
     auto* list = new QListWidget(&dialog);
+    list->setAccessibleName(tr("Panes"));
     const auto selected = m_controller->broadcastPanes();
     QSet<PaneId> selectedSet(selected.begin(), selected.end());
     for (const auto& tab : m_controller->workspace().tabs()) {

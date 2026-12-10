@@ -1,5 +1,7 @@
 #include "ui/OptionsDialog.h"
 
+#include "ui/ThemeColors.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -11,6 +13,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSpinBox>
+#include <algorithm>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -48,9 +53,21 @@ QWidget* folderRow(QWidget* parent, QLineEdit* edit, const QString& title) {
 OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionManager* manager, QWidget* parent)
     : QDialog(parent), m_manager(manager) {
     setWindowTitle(tr("Options"));
-    auto* layout = new QVBoxLayout(this);
+    // The settings scroll when the screen is too small for all groups (Phase 12: 569 device-independent pixels high,
+    // a 1366x768 screen at 150 % has 425); the problems line and the buttons stay visible.
+    auto* outer = new QVBoxLayout(this);
+    auto* area = new QScrollArea(this);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setFocusPolicy(Qt::NoFocus);  // the fields inside take focus, not the area
+    area->setWidgetResizable(true);
+    area->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);  // full size where the screen allows
+    auto* content = new QWidget(area);
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(0, 0, 0, 0);
+    area->setWidget(content);
+    outer->addWidget(area, 1);
 
-    auto* startupGroup = new QGroupBox(tr("Startup and new terminals"), this);
+    auto* startupGroup = new QGroupBox(tr("Startup and new terminals"), content);
     auto* startupForm = new QFormLayout(startupGroup);
     m_startup = new QComboBox(startupGroup);
     m_startup->addItem(tr("Open a local terminal"), LocalShell);
@@ -67,7 +84,7 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     startupForm->addRow(tr("Default terminal &profile:"), m_profile);
     layout->addWidget(startupGroup);
 
-    auto* transferGroup = new QGroupBox(tr("File transfers in the terminal (X/Y/ZMODEM)"), this);
+    auto* transferGroup = new QGroupBox(tr("File transfers in the terminal (X/Y/ZMODEM)"), content);
     auto* transferForm = new QFormLayout(transferGroup);
     m_zmodem = new QCheckBox(tr("Offer a ZMODEM transfer when sz or rz starts in a pane"), transferGroup);
     transferForm->addRow(m_zmodem);
@@ -77,10 +94,15 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     transferForm->addRow(new QLabel(tr("Every received file is still confirmed by name before it is written."), transferGroup));
     layout->addWidget(transferGroup);
 
-    auto* viewGroup = new QGroupBox(tr("Window and logging"), this);
+    auto* viewGroup = new QGroupBox(tr("Window and logging"), content);
     auto* viewForm = new QFormLayout(viewGroup);
     m_buttonBar = new QCheckBox(tr("Show the button bar"), viewGroup);
     viewForm->addRow(m_buttonBar);
+    m_padding = new QSpinBox(viewGroup);
+    m_padding->setRange(0, 32);
+    m_padding->setSuffix(tr(" px"));
+    m_padding->setToolTip(tr("Space between the terminal text and the edges of its pane"));
+    viewForm->addRow(tr("&Terminal padding:"), m_padding);
     m_logFolder = new QLineEdit(viewGroup);
     m_logFolder->setPlaceholderText(QDir::toNativeSeparators(app::defaultTerminalLogFolder()));
     viewForm->addRow(tr("Terminal &log folder:"), folderRow(viewGroup, m_logFolder, tr("Terminal log folder")));
@@ -95,7 +117,7 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
                                 viewGroup));
     layout->addWidget(viewGroup);
 
-    auto* confirmGroup = new QGroupBox(tr("Confirmations"), this);
+    auto* confirmGroup = new QGroupBox(tr("Confirmations"), content);
     auto* confirmLayout = new QVBoxLayout(confirmGroup);
     m_paste = new QCheckBox(tr("Ask before pasting more than one line"), confirmGroup);
     m_broadcast = new QCheckBox(tr("Warn before broadcast input is switched on"), confirmGroup);
@@ -110,14 +132,14 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     m_problems = new QLabel(this);
     m_problems->setObjectName(QStringLiteral("optionsProblems"));
     m_problems->setWordWrap(true);
-    m_problems->setStyleSheet(QStringLiteral("color: #b00020;"));
+    setTextTone(m_problems, TextTone::Error);
     m_problems->setVisible(false);
-    layout->addWidget(m_problems);
+    outer->addWidget(m_problems);
 
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply |
                                          QDialogButtonBox::RestoreDefaults,
                                      this);
-    layout->addWidget(m_buttons);
+    outer->addWidget(m_buttons);
     connect(m_buttons, &QDialogButtonBox::accepted, this, [this] {
         if (apply()) accept();
     });
@@ -142,10 +164,17 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     setValues(initial);
     for (QCheckBox* c : {m_zmodem, m_buttonBar, m_paste, m_broadcast}) connect(c, &QCheckBox::toggled, this, &OptionsDialog::revalidate);
     for (QLineEdit* e : {m_download, m_logFolder}) connect(e, &QLineEdit::textChanged, this, &OptionsDialog::revalidate);
+    connect(m_padding, qOverload<int>(&QSpinBox::valueChanged), this, &OptionsDialog::revalidate);
     for (QComboBox* b : {m_startup, m_shell, m_profile, m_logLevel}) {
         connect(b, &QComboBox::currentIndexChanged, this, &OptionsDialog::revalidate);
     }
     revalidate();
+    // Open wide enough that the labels do not wrap and tall enough that nothing scrolls, where the screen allows
+    // (Phase 12 gallery: the scroll area's own size hint opened it 372 pixels wide, with a scroll bar on a screen that
+    // had room); a smaller screen shrinks it when shown (DialogRules) and the settings scroll.
+    const int width = std::max(640, content->sizeHint().width() + 40);
+    const int contentHeight = content->hasHeightForWidth() ? content->heightForWidth(width - 40) : content->sizeHint().height();
+    resize(width, contentHeight + m_buttons->sizeHint().height() + 48);
 }
 
 OptionsDialog::Values OptionsDialog::defaults() {
@@ -162,6 +191,7 @@ void OptionsDialog::setValues(const Values& v) {
     m_logLevel->setCurrentIndex(m_logLevel->findData(static_cast<int>(v.ui.logLevel)));
     m_paste->setChecked(v.ui.confirmMultilinePaste);
     m_broadcast->setChecked(v.ui.warnBeforeBroadcast);
+    m_padding->setValue(v.ui.terminalPadding);
     if (v.app && m_manager != nullptr) {
         m_startup->setCurrentIndex(startupIndex(*v.app));
         const int shell = m_shell->findData(static_cast<int>(v.app->defaultLocalShell));
@@ -181,6 +211,7 @@ OptionsDialog::Values OptionsDialog::values() const {
     v.ui.logLevel = static_cast<log::Level>(m_logLevel->currentData().toInt());
     v.ui.confirmMultilinePaste = m_paste->isChecked();
     v.ui.warnBeforeBroadcast = m_broadcast->isChecked();
+    v.ui.terminalPadding = m_padding->value();
     if (m_manager != nullptr && m_startup->isEnabled()) {
         sessions::ApplicationSettings a = m_loadedApp;
         const int startup = m_startup->currentData().toInt();

@@ -138,6 +138,11 @@ TerminalView::TerminalView(QWidget* parent)
     connect(m_searchEdit, &QLineEdit::returnPressed, this, [this] { startSearch(TerminalSearchProvider::Direction::Forward); });
     m_searchTimer.setSingleShot(true);
     connect(&m_searchTimer, &QTimer::timeout, this, &TerminalView::advanceSearch);
+    m_padding = Preferences::instance().terminalPadding();
+    connect(&Preferences::instance(), &Preferences::changed, this, [this] {
+        if (!m_paddingOverridden) applyPadding(Preferences::instance().terminalPadding());
+    });
+    applyScrollBarColors();
     syncGeometryToViewport();
 }
 
@@ -179,13 +184,47 @@ void TerminalView::setFontConfig(const TerminalFontConfig& config) {
 
 void TerminalView::setPalette(const TerminalPalette& palette) {
     m_renderer->setPalette(palette);
+    applyScrollBarColors();
     viewport()->update();
+}
+
+void TerminalView::setPadding(int pixels) {
+    m_paddingOverridden = true;
+    applyPadding(pixels);
+}
+
+void TerminalView::applyPadding(int pixels) {
+    pixels = std::clamp(pixels, 0, Preferences::kMaxTerminalPadding);
+    if (pixels == m_padding) return;
+    m_padding = pixels;
+    syncGeometryToViewport();
+    viewport()->update();
+}
+
+void TerminalView::applyScrollBarColors() {
+    // Phase 12: the platform scroll bar was a light strip beside a dark terminal. It now takes the terminal's colours:
+    // the track is the background, the handle a mix of background and text.
+    const QColor bg = QColor::fromRgba(m_renderer->palette().background);
+    const QColor fg = QColor::fromRgba(m_renderer->palette().foreground);
+    const auto mix = [&](double t) {
+        return QColor::fromRgbF(static_cast<float>(bg.redF() + (fg.redF() - bg.redF()) * t), static_cast<float>(bg.greenF() + (fg.greenF() - bg.greenF()) * t),
+                                static_cast<float>(bg.blueF() + (fg.blueF() - bg.blueF()) * t));
+    };
+    const QString sheet = QStringLiteral(
+                              "QScrollBar:vertical { background: %1; width: 12px; margin: 0; border: none; }"
+                              "QScrollBar::handle:vertical { background: %2; min-height: 24px; border-radius: 4px; margin: 2px 2px 2px 3px; }"
+                              "QScrollBar::handle:vertical:hover { background: %3; }"
+                              "QScrollBar::handle:vertical:pressed { background: %4; }"
+                              "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; background: none; }"
+                              "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }")
+                              .arg(bg.name(), mix(0.28).name(), mix(0.42).name(), mix(0.55).name());
+    if (verticalScrollBar()->styleSheet() != sheet) verticalScrollBar()->setStyleSheet(sheet);
 }
 
 QSize TerminalView::sizeHint() const {
     const CellMetrics& m = m_renderer->metrics();
-    return QSize(static_cast<int>(std::ceil(80 * m.cellWidth)) + verticalScrollBar()->sizeHint().width(),
-                 static_cast<int>(std::ceil(24 * m.cellHeight)));
+    return QSize(static_cast<int>(std::ceil(80 * m.cellWidth)) + 2 * m_padding + verticalScrollBar()->sizeHint().width(),
+                 static_cast<int>(std::ceil(24 * m.cellHeight)) + 2 * m_padding);
 }
 
 std::int64_t TerminalView::topLine() const {
@@ -199,7 +238,8 @@ std::int64_t TerminalView::topLine() const {
 
 void TerminalView::syncGeometryToViewport() {
     const CellMetrics& m = m_renderer->metrics();
-    const QSize size = viewport()->size();
+    // The text grid starts m_padding pixels from the left and top; the same space is kept free on the right and bottom.
+    const QSize size = viewport()->size() - QSize(2 * m_padding, 2 * m_padding);
     m_cols = std::max(1, static_cast<int>(std::floor(size.width() / m.cellWidth)));
     m_rows = std::max(1, static_cast<int>(std::floor(size.height() / m.cellHeight)));
     if (m_session != nullptr) {
@@ -359,8 +399,8 @@ void TerminalView::updateRow(int visibleRow) {
         return;
     }
     const qreal ch = m_renderer->metrics().cellHeight;
-    const int y0 = static_cast<int>(std::floor(visibleRow * ch));
-    const int y1 = static_cast<int>(std::ceil((visibleRow + 1) * ch));
+    const int y0 = static_cast<int>(std::floor(visibleRow * ch)) + m_padding;
+    const int y1 = static_cast<int>(std::ceil((visibleRow + 1) * ch)) + m_padding;
     viewport()->update(QRect(0, y0, viewport()->width(), y1 - y0));
 }
 
@@ -465,7 +505,13 @@ void TerminalView::paintEvent(QPaintEvent* event) {
     if (m_session != nullptr && (m_highlighter.activeRules() > 0 || m_hoverLink)) {
         frame.decorator = &m_highlighter;
     }
-    m_renderer->paint(painter, QRectF(event->rect()), frame);
+    if (m_padding > 0) {
+        // The padding is background; the renderer paints the grid in its own coordinates.
+        painter.fillRect(event->rect(), QColor::fromRgba(m_renderer->palette().background));
+        painter.translate(m_padding, m_padding);
+    }
+    m_renderer->paint(painter, QRectF(event->rect()).translated(-m_padding, -m_padding), frame);
+    painter.resetTransform();
     if (m_flashing) {
         // Visual bell: a short translucent wash over the whole terminal.
         const QRgb bg = m_renderer->palette().background;
@@ -594,7 +640,7 @@ QVariant TerminalView::inputMethodQuery(Qt::InputMethodQuery query) const {
     if (query == Qt::ImCursorRectangle && m_session != nullptr) {
         const CellMetrics& m = m_renderer->metrics();
         const auto& c = m_session->terminal().cursor();
-        return QRectF(c.col * m.cellWidth, c.row * m.cellHeight, m.cellWidth, m.cellHeight).toAlignedRect();
+        return QRectF(m_padding + c.col * m.cellWidth, m_padding + c.row * m.cellHeight, m.cellWidth, m.cellHeight).toAlignedRect();
     }
     return QAbstractScrollArea::inputMethodQuery(query);
 }
@@ -657,7 +703,7 @@ std::vector<std::pair<qsizetype, qsizetype>> TerminalView::findUrls(const QStrin
 }
 
 std::optional<TerminalView::LinkHit> TerminalView::linkAt(const QPoint& pos) const {
-    if (m_session == nullptr || !m_linksEnabled || pos.y() < 0) {
+    if (m_session == nullptr || !m_linksEnabled || pos.y() < m_padding) {
         return std::nullopt;
     }
     const st::term::Terminal& term = m_session->terminal();
@@ -762,8 +808,10 @@ void TerminalView::leaveEvent(QEvent* event) {
 
 LinePoint TerminalView::pointAt(const QPoint& pos, bool clampRows) const {
     const CellMetrics& m = m_renderer->metrics();
-    const int col = std::clamp(static_cast<int>(pos.x() / m.cellWidth), 0, m_cols - 1);
-    int row = static_cast<int>(std::floor(pos.y() / m.cellHeight));
+    const qreal x = pos.x() - m_padding;
+    const qreal y = pos.y() - m_padding;
+    const int col = std::clamp(static_cast<int>(std::floor(x / m.cellWidth)), 0, m_cols - 1);
+    int row = static_cast<int>(std::floor(y / m.cellHeight));
     if (clampRows) {
         row = std::clamp(row, 0, m_rows - 1);
     }

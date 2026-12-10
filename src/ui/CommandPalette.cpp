@@ -24,6 +24,8 @@ CommandPalette::CommandPalette(const QList<QAction*>& actions, QWidget* parent) 
     m_query = new QLineEdit(this);
     m_query->setPlaceholderText(tr("Search commands"));
     m_list = new QListWidget(this);
+    m_query->setAccessibleName(tr("Search commands"));  // Phase 12: no label names it
+    m_list->setAccessibleName(tr("Commands"));  // Phase 12: no label names it
     layout->addWidget(m_query);
     layout->addWidget(m_list);
 

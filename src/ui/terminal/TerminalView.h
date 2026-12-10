@@ -48,6 +48,10 @@ public:
     void setFontConfig(const TerminalFontConfig& config);
     [[nodiscard]] TerminalFontConfig fontConfig() const { return m_renderer->fontConfig(); }
     void setPalette(const TerminalPalette& palette);
+    /// Space between the text grid and the edges, in device-independent pixels (Phase 12; Options > Terminal padding).
+    /// Views follow Preferences::terminalPadding() unless this is called.
+    void setPadding(int pixels);
+    [[nodiscard]] int padding() const noexcept { return m_padding; }
     void setCopyOnSelect(bool enabled) noexcept { m_copyOnSelect = enabled; }
 
     /// Keyword highlighting (profile rules; applied when visible rows are painted).
@@ -151,6 +155,8 @@ private slots:
     void advanceSearch();
 
 private:
+    void applyPadding(int pixels);
+    void applyScrollBarColors();
     [[nodiscard]] std::int64_t topLine() const;
     [[nodiscard]] st::term::LinePoint pointAt(const QPoint& pos, bool clampRows = true) const;
     [[nodiscard]] st::term::MouseEvent mouseEventAt(const QMouseEvent& e, st::term::MouseAction action) const;
@@ -171,6 +177,8 @@ private:
     std::function<void(const QString&)> m_pasteInput;
     std::unique_ptr<TerminalRenderer> m_renderer;
     int m_cols = 80;
+    int m_padding = 4;
+    bool m_paddingOverridden = false;
     int m_rows = 24;
     int m_scrollOffset = 0;
     std::int64_t m_lastScreenTop = 0;
