@@ -1,0 +1,95 @@
+# SecureTerminal CI (Phase 11 part 6). Written and checked locally with tools/ci.ps1, which runs the same steps; this
+# workflow has not been run (the repository has no remote). The Docker suites (Linux OpenSSH, telnetd, lrzsz) are not
+# run here: GitHub's Windows runners cannot run Linux containers. They are part of the local verification instead.
+#
+# Pinning: the actions are referenced by major version tag. Before enabling the workflow, replace each tag with the
+# commit SHA it points to (and let Dependabot update them); this could not be looked up without network access.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: 6.8.3
+  LIBSSH_VERSION: 0.11.1
+  LIBSSH_SHA256: 14b7dcc72e91e08151c58b981a7b570ab2663f630e7d2837645d5a9c612c1b79
+  MBEDTLS_VERSION: 3.6.2
+  MBEDTLS_SHA256: 8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca
+  ASYNCSSH_VERSION: 2.24.1
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Python test dependencies (asyncssh for the SSH test server)
+        run: python -m pip install "asyncssh==${{ env.ASYNCSSH_VERSION }}"
+
+      - name: Cache libssh and mbedTLS
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\deps\install
+          key: deps-libssh-${{ env.LIBSSH_VERSION }}-mbedtls-${{ env.MBEDTLS_VERSION }}-${{ hashFiles('tools/libssh/**') }}
+
+      - name: Build libssh with mbedTLS (tools/libssh/build-libssh.bat)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP 'deps'
+          New-Item -ItemType Directory -Force "$deps\src" | Out-Null
+          Invoke-WebRequest "https://www.libssh.org/files/0.11/libssh-$env:LIBSSH_VERSION.tar.xz" -OutFile "$deps\src\libssh.tar.xz"
+          Invoke-WebRequest "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$env:MBEDTLS_VERSION/mbedtls-$env:MBEDTLS_VERSION.tar.bz2" -OutFile "$deps\src\mbedtls.tar.bz2"
+          if ((Get-FileHash "$deps\src\libssh.tar.xz").Hash -ne $env:LIBSSH_SHA256) { throw 'libssh archive hash mismatch' }
+          if ((Get-FileHash "$deps\src\mbedtls.tar.bz2").Hash -ne $env:MBEDTLS_SHA256) { throw 'mbedTLS archive hash mismatch' }
+          tar -xf "$deps\src\libssh.tar.xz" -C "$deps\src"
+          tar -xf "$deps\src\mbedtls.tar.bz2" -C "$deps\src"
+          cmd /c "tools\libssh\build-libssh.bat $deps"
+          if ($LASTEXITCODE -ne 0) { throw 'build-libssh.bat failed' }
+
+      - name: Environment for the presets
+        shell: pwsh
+        run: |
+          "QT_ROOT=$env:QT_ROOT_DIR" >> $env:GITHUB_ENV
+          "LIBSSH_ROOT=$env:RUNNER_TEMP\deps\install" >> $env:GITHUB_ENV
+
+      - name: Configure, build, test (tools/ci.ps1)
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci.ps1 -LogDir build\ci-logs
+
+      - name: Test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            build/ci-logs
+            build/Testing/qtest
+            build/Testing/qtest-failures
+          if-no-files-found: warn
+          retention-days: 30
