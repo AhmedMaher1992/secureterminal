@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SecureTerminal per-user MSI (Phase 11 part 4). Built by tools/release.ps1 with WiX (the version is pinned there) from the
+  staged install tree; nothing here needs administrator rights.
+
+  * Per-user by default: a dual-purpose package (Scope perUserOrMachine) installs for the current user unless
+    MSIINSTALLPERUSER is cleared, and Windows Installer then redirects the Program Files folder to
+    %LOCALAPPDATA%\Programs\SecureTerminal; Start menu entry and Apps entry for this user only; no elevation. (A plain
+    perUser package keeps C:\Program Files and fails without administrator rights: measured, Phase 11 report.)
+  * Upgrade in place: one UpgradeCode for every version; a newer version removes the older one (MajorUpgrade), the same
+    version can be reinstalled over itself, an older one is refused.
+  * Uninstall removes every installed file, the shortcut and the installer's own registry value. User data
+    (%APPDATA%\SecureTerminal, %LOCALAPPDATA%\SecureTerminal: settings, sessions database, known hosts, logs) is never
+    part of the package and is kept.
+
+  Variables (wix build -d): Version (four numbers or three, e.g. 1.0.0), DisplayVersion (e.g. 1.0.0-rc1), StageDir
+  (the staged tree), IconFile.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="SecureTerminal"
+           Manufacturer="SecureTerminal contributors"
+           Version="$(var.Version)"
+           UpgradeCode="D9C06A5E-4D11-4C5F-934F-38665F44CBBC"
+           Scope="perUserOrMachine"
+           Language="1033"
+           Compressed="yes">
+    <SummaryInformation Description="SecureTerminal $(var.DisplayVersion)" Manufacturer="SecureTerminal contributors" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of SecureTerminal is already installed. Uninstall it first to install this one." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="securet.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="securet.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Terminal and SSH client $(var.DisplayVersion)" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="SecureTerminal">
+        <Files Include="$(var.StageDir)\**" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="F57A01F4-7324-429B-98C7-5FF36069F422">
+        <Shortcut Id="SecureTerminalShortcut"
+                  Name="SecureTerminal"
+                  Description="Terminal and SSH client"
+                  Target="[INSTALLFOLDER]securet.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="securet.ico" />
+        <!-- A per-user component needs a registry key path; also tells tools/release.ps1 tests what was installed. -->
+        <RegistryValue Root="HKCU" Key="Software\SecureTerminal\Installer" Name="Version" Type="string"
+                       Value="$(var.DisplayVersion)" KeyPath="yes" />
+        <RemoveRegistryKey Root="HKCU" Key="Software\SecureTerminal\Installer" Action="removeOnUninstall" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>

@@ -51,6 +51,7 @@ endif()
 
 add_subdirectory(third_party/sqlite)
 add_subdirectory(src)
+include(StInstall)  # Phase 11: install tree and portable ZIP
 
 if(ST_BUILD_TESTS)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
