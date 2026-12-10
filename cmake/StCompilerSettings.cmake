@@ -43,9 +43,12 @@ set(_ST_HARDEN_COMPILE "")
 set(_ST_HARDEN_LINK "")
 if(MSVC AND NOT ST_ENABLE_ASAN AND NOT ST_ENABLE_MSVC_FUZZER)
     set(_ST_HARDEN_COMPILE "$<$<CONFIG:Release>:/guard:cf>")
-    foreach(_flag /guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+    foreach(_flag /guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /Brepro)
         list(APPEND _ST_HARDEN_LINK "$<$<CONFIG:Release>:${_flag}>")
     endforeach()
+    # Reproducible Release objects and images (Phase 11 part 5): /Brepro replaces time stamps in object files and PE
+    # headers by values derived from the content.
+    list(APPEND _ST_HARDEN_COMPILE "$<$<CONFIG:Release>:/Brepro>")
 endif()
 
 function(st_apply_compiler_settings target)
