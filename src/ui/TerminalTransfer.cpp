@@ -1,3 +1,4 @@
+#include "ui/Preferences.h"
 #include "ui/TerminalTransfer.h"
 
 #include <QDir>
@@ -49,7 +50,9 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
         box.exec();
         return box.clickedButton() == yes;
     };
-    d.pickFolder = [parent] { return QFileDialog::getExistingDirectory(parent, QObject::tr("Receive files into")); };
+    d.pickFolder = [parent] {
+        return QFileDialog::getExistingDirectory(parent, QObject::tr("Receive files into"), Preferences::instance().downloadFolder());
+    };
     d.pickFiles = [parent](bool single) {
         if (single) {
             const QString f = QFileDialog::getOpenFileName(parent, QObject::tr("Send a file (XMODEM)"));
@@ -57,7 +60,9 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
         }
         return QFileDialog::getOpenFileNames(parent, QObject::tr("Send files"));
     };
-    d.pickSaveFile = [parent] { return QFileDialog::getSaveFileName(parent, QObject::tr("Receive into file (XMODEM)")); };
+    d.pickSaveFile = [parent] {
+        return QFileDialog::getSaveFileName(parent, QObject::tr("Receive into file (XMODEM)"), Preferences::instance().downloadFolder());
+    };
     d.confirmFile = [parent](const QString& name, qint64 size, bool exists, const QString& folder) {
         const QString what = size >= 0 ? QObject::tr("\"%1\" (%2)").arg(name, formatBytes(static_cast<std::uint64_t>(size)))
                                        : QObject::tr("\"%1\"").arg(name);

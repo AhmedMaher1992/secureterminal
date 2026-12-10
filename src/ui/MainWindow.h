@@ -12,6 +12,7 @@
 
 #include "shell/ShellDiscovery.h"
 #include "ssh/SshConfig.h"
+#include "ui/OptionsDialog.h"
 #include "ui/ShortcutRegistry.h"
 #include "ui/WorkspaceController.h"
 #include "workspace/WorkspaceModel.h"
@@ -123,6 +124,10 @@ public:
     [[nodiscard]] bool diagnosticsVisible() const noexcept;
     /// Help > About SecureTerminal.
     void showAbout();
+    /// Tools > Options.
+    void openOptions();
+    /// Stores and applies values from the Options dialog (nothing needs a restart).
+    void applyOptions(const st::ui::OptionsDialog::Values& values);
     void sendText(const QString& script);
     void startLargeOutput(int lines);
     void setStressEnabled(bool enabled);
@@ -169,6 +174,9 @@ private:
     QMenu* m_demoMenu = nullptr;
     QAction* m_demoTerminalAction = nullptr;
     QMenu* m_helpMenu = nullptr;
+    QMenu* m_toolsMenu = nullptr;
+    QAction* m_optionsAction = nullptr;
+    std::array<QAction*, 3> m_startupActions{};  // Sessions > Startup (local terminal, empty, restore)
     st::sessions::SessionManager* m_manager = nullptr;
     SessionBrowser* m_browser = nullptr;
     QDockWidget* m_browserDock = nullptr;

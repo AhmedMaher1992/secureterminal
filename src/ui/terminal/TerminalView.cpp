@@ -1,3 +1,4 @@
+#include "ui/Preferences.h"
 #include "ui/terminal/TerminalView.h"
 
 #include <QApplication>
@@ -17,7 +18,6 @@
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QMessageBox>
-#include <QSettings>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QScrollBar>
@@ -942,14 +942,13 @@ void TerminalView::paste() {
     const QString text = QGuiApplication::clipboard()->text();
     if (!text.isEmpty()) {
         const qsizetype lineCount = text.count(QLatin1Char('\n')) + 1;
-        QSettings settings;
-        if (lineCount > 1 && settings.value(QStringLiteral("terminal/confirmMultilinePaste"), true).toBool()) {
+        if (lineCount > 1 && Preferences::instance().confirmMultilinePaste()) {
             QMessageBox dialog(QMessageBox::Warning, tr("Paste multiple lines?"),
                                tr("Paste %1 lines into the terminal?").arg(lineCount), QMessageBox::Yes | QMessageBox::No, this);
             auto* remember = new QCheckBox(tr("Don't ask again"), &dialog);
             dialog.setCheckBox(remember);
             if (dialog.exec() != QMessageBox::Yes) return;
-            if (remember->isChecked()) settings.setValue(QStringLiteral("terminal/confirmMultilinePaste"), false);
+            if (remember->isChecked()) Preferences::instance().setConfirmMultilinePaste(false);  // MainWindow stores it
         }
         scrollToBottom();
         if (m_pasteInput) m_pasteInput(text);

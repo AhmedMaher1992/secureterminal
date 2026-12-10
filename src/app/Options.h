@@ -1,0 +1,32 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+
+#include "common/Logger.h"
+
+namespace st::app {
+
+/// Preferences kept in settings.ini that the Options dialog edits (Phase 11). Startup behaviour, the default shell and
+/// the default profile live in the session database (sessions::ApplicationSettings) and are edited next to these.
+/// Nothing here is a secret.
+struct UiOptions {
+    bool zmodemAutoDetect = true;     // offer a transfer when sz/rz start in a pane
+    QString downloadFolder;           // where X/Y/ZMODEM receive dialogs start (empty: the dialog's default)
+    bool buttonBarVisible = true;
+    QString terminalLogFolder;        // default folder of manually started terminal logs (empty: Documents\SecureTerminalLogs)
+    log::Level logLevel = log::Level::Info;  // application log
+    bool confirmMultilinePaste = true;
+    bool warnBeforeBroadcast = true;  // the warning before broadcast input is switched on
+
+    friend bool operator==(const UiOptions&, const UiOptions&) = default;
+};
+
+/// Problems with `options`, one sentence each; empty when they can be applied. Folders must be absolute paths of
+/// existing directories (or empty).
+[[nodiscard]] QStringList validate(const UiOptions& options);
+
+/// The default folder for terminal logs when none is set.
+[[nodiscard]] QString defaultTerminalLogFolder();
+
+}  // namespace st::app

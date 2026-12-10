@@ -352,6 +352,8 @@ struct ApplicationSettings {
     // "restore-workspace" (relaunch the saved layout; falls back to a local shell when there is none).
     bool openLocalShellAtStartup = true;
     bool restoreWorkspaceAtStartup = false;
+
+    friend bool operator==(const ApplicationSettings&, const ApplicationSettings&) = default;
 };
 
 }  // namespace st::sessions

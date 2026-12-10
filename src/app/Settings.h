@@ -5,6 +5,7 @@
 #include <QSettings>
 #include <QString>
 
+#include "app/Options.h"
 #include "common/Logger.h"
 
 namespace st::app {
@@ -28,6 +29,15 @@ public:
     /// Only actions that differ from their defaults are stored; an empty value means "explicitly unbound".
     [[nodiscard]] QMap<QString, QString> shortcutOverrides() const;
     void setShortcutOverrides(const QMap<QString, QString>& overrides);
+
+    /// The preferences the Options dialog edits (Phase 11; before, some of them went to the Windows registry).
+    [[nodiscard]] UiOptions uiOptions() const;
+    void setUiOptions(const UiOptions& options);
+    void setButtonBarVisible(bool visible);
+    void setZmodemAutoDetect(bool on);
+    void setConfirmMultilinePaste(bool on);
+    void setWarnBeforeBroadcast(bool on);
+    void setTerminalLogFolder(const QString& folder);
 
     void sync() { m_settings.sync(); }
     [[nodiscard]] QSettings::Status status() const { return m_settings.status(); }

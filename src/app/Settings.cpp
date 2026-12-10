@@ -7,6 +7,12 @@ constexpr auto kLogLevel = "logging/level";
 constexpr auto kGeometry = "window/geometry";
 constexpr auto kState = "window/state";
 constexpr auto kShortcutGroup = "shortcuts";
+constexpr auto kZmodem = "transfers/zmodemAutoDetect";
+constexpr auto kDownload = "transfers/downloadFolder";
+constexpr auto kButtonBar = "buttonBar/visible";
+constexpr auto kLogFolder = "logging/directory";
+constexpr auto kPaste = "confirmations/multilinePaste";
+constexpr auto kBroadcast = "confirmations/broadcastWarning";
 }  // namespace
 
 Settings::Settings(const QString& iniPath) : m_settings(iniPath, QSettings::IniFormat) {}
@@ -30,6 +36,34 @@ void Settings::setWindowGeometry(const QByteArray& geometry) {
 QByteArray Settings::windowState() const { return m_settings.value(kState).toByteArray(); }
 
 void Settings::setWindowState(const QByteArray& state) { m_settings.setValue(kState, state); }
+
+UiOptions Settings::uiOptions() const {
+    UiOptions o;
+    o.zmodemAutoDetect = m_settings.value(kZmodem, o.zmodemAutoDetect).toBool();
+    o.downloadFolder = m_settings.value(kDownload).toString();
+    o.buttonBarVisible = m_settings.value(kButtonBar, o.buttonBarVisible).toBool();
+    o.terminalLogFolder = m_settings.value(kLogFolder).toString();
+    o.logLevel = logLevel();
+    o.confirmMultilinePaste = m_settings.value(kPaste, o.confirmMultilinePaste).toBool();
+    o.warnBeforeBroadcast = m_settings.value(kBroadcast, o.warnBeforeBroadcast).toBool();
+    return o;
+}
+
+void Settings::setUiOptions(const UiOptions& o) {
+    m_settings.setValue(kZmodem, o.zmodemAutoDetect);
+    m_settings.setValue(kDownload, o.downloadFolder);
+    m_settings.setValue(kButtonBar, o.buttonBarVisible);
+    m_settings.setValue(kLogFolder, o.terminalLogFolder);
+    setLogLevel(o.logLevel);
+    m_settings.setValue(kPaste, o.confirmMultilinePaste);
+    m_settings.setValue(kBroadcast, o.warnBeforeBroadcast);
+}
+
+void Settings::setButtonBarVisible(bool visible) { m_settings.setValue(kButtonBar, visible); }
+void Settings::setZmodemAutoDetect(bool on) { m_settings.setValue(kZmodem, on); }
+void Settings::setConfirmMultilinePaste(bool on) { m_settings.setValue(kPaste, on); }
+void Settings::setWarnBeforeBroadcast(bool on) { m_settings.setValue(kBroadcast, on); }
+void Settings::setTerminalLogFolder(const QString& folder) { m_settings.setValue(kLogFolder, folder); }
 
 QMap<QString, QString> Settings::shortcutOverrides() const {
     QMap<QString, QString> out;

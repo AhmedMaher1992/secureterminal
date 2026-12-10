@@ -146,7 +146,11 @@ under `build\tests\performance\Release\`.
 
 ## Runtime files
 
-Settings, data and logs live in the per-user app directories (`%APPDATA%` / `%LOCALAPPDATA%`).
+Settings, data and logs live in the per-user app directories (`%APPDATA%` / `%LOCALAPPDATA%`); Help > About shows the
+exact folders. Tools > Options edits startup behaviour, default shell and profile (session database) and the
+`settings.ini` preferences (ZMODEM offers and download folder, button bar, terminal log folder, application log level,
+confirmations). Since Phase 11 nothing is written to the Windows registry; preferences that builds before 1.0.0-rc1
+kept there are not carried over.
 `SECURETERMINAL_HOME` puts everything under one folder; `SECURETERMINAL_AGENT_PIPE` points agent authentication at
 another local agent pipe (diagnostics); `SECURETERMINAL_LOG_LEVEL`
 (`trace|debug|info|warning|error|critical`) overrides the log level. Terminal input is never logged by the

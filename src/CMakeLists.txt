@@ -299,6 +299,8 @@ st_apply_compiler_settings(st_sessions)
 add_library(st_app STATIC
     app/AppPaths.cpp
     app/AppPaths.h
+    app/Options.cpp
+    app/Options.h
     app/Settings.cpp
     app/Settings.h)
 target_include_directories(st_app PUBLIC ${ST_SRC_DIR} ${ST_GENERATED_DIR})  # app/Version.h is generated
@@ -342,6 +344,12 @@ add_library(st_ui STATIC
     ui/LogonRunner.cpp
     ui/LogonRunner.h
     ui/MacroRunner.cpp
+    ui/AboutDialog.cpp
+    ui/AboutDialog.h
+    ui/OptionsDialog.cpp
+    ui/OptionsDialog.h
+    ui/Preferences.cpp
+    ui/Preferences.h
     ui/OutputMatcher.cpp
     ui/OutputMatcher.h
     ui/SecretBytes.h
@@ -381,6 +389,17 @@ if(ST_HAVE_SSH)
     target_link_libraries(st_ui PUBLIC st_sftp st_forwarding)
     target_link_libraries(st_ui PUBLIC st_ssh)
     target_compile_definitions(st_ui PUBLIC ST_HAVE_SSH)
+    # The mbedTLS version inside ssh.dll, for Help > About (its headers are installed next to libssh's).
+    get_target_property(_st_ssh_includes ssh INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_dir IN LISTS _st_ssh_includes)
+        if(EXISTS "${_dir}/mbedtls/build_info.h")
+            file(STRINGS "${_dir}/mbedtls/build_info.h" _st_mbed REGEX "#define MBEDTLS_VERSION_STRING ")
+            string(REGEX MATCH "\"([0-9.]+)\"" _st_mbed_match "${_st_mbed}")
+            if(CMAKE_MATCH_1)
+                target_compile_definitions(st_ui PRIVATE ST_MBEDTLS_VERSION="${CMAKE_MATCH_1}")
+            endif()
+        endif()
+    endforeach()
 endif()
 st_apply_compiler_settings(st_ui)
 
@@ -401,6 +420,10 @@ if(ST_HAVE_SSH)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:ssh>" "$<TARGET_FILE_DIR:securet>"
         COMMENT "Copying ssh.dll next to securet")
 endif()
+# The notices travel with the executable (Help > About shows them), in the build tree as in the installation.
+add_custom_command(TARGET securet POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/THIRD-PARTY-NOTICES.txt" "$<TARGET_FILE_DIR:securet>"
+    COMMENT "Copying THIRD-PARTY-NOTICES.txt next to securet")
 
 # Copy Qt runtime DLLs/plugins next to the executable so it runs from the build tree.
 if(WIN32)

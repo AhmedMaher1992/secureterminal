@@ -28,7 +28,6 @@
 #include <QStatusBar>
 #include <QSet>
 #include <QStandardPaths>
-#include <QSettings>
 #include <QTabWidget>
 #include <QTableView>
 #include <QHeaderView>
@@ -64,6 +63,8 @@
 #include "ui/SessionImportDialog.h"
 #include "sessions/Portability.h"
 #include "ui/TerminalDemos.h"
+#include "ui/AboutDialog.h"
+#include "ui/Preferences.h"
 #include "app/Version.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalView.h"
@@ -174,7 +175,17 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
 #endif
     // X/Y/ZMODEM: modal questions for every terminal; ZMODEM auto-detection (offers only) is a remembered choice.
     m_controller->setTransferDialogs(TerminalTransferDialogs::defaults(this));
-    m_controller->setTransferAutoDetect(QSettings().value(QStringLiteral("transfers/zmodemAutoDetect"), true).toBool());
+    // Preferences from settings.ini (Phase 11: these were in the Windows registry before; they are not carried over).
+    {
+        const auto options = m_settings.uiOptions();
+        m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
+        Preferences::instance().setConfirmMultilinePaste(options.confirmMultilinePaste);
+        Preferences::instance().setDownloadFolder(options.downloadFolder);
+        // "Don't ask again" in a paste confirmation changes the preference: stored here.
+        connect(&Preferences::instance(), &Preferences::changed, this, [this] {
+            m_settings.setConfirmMultilinePaste(Preferences::instance().confirmMultilinePaste());
+        });
+    }
 
     m_status = new QLabel(this);
     statusBar()->addPermanentWidget(m_status);
@@ -399,7 +410,7 @@ void MainWindow::buildActions() {
     addAction(ActionId::ToggleButtonBar, [this] {
         if (m_buttonBar == nullptr) return;
         m_buttonBar->setVisible(!m_buttonBar->isVisible());
-        QSettings().setValue(QStringLiteral("buttonBar/visible"), m_buttonBar->isVisible());
+        m_settings.setButtonBarVisible(m_buttonBar->isVisible());
         updateActions();
     });
     m_xferAutoDetect = new QAction(tr("Offer ZMODEM Transfers Automatically"), this);
@@ -407,7 +418,7 @@ void MainWindow::buildActions() {
     m_xferAutoDetect->setChecked(m_controller->transferAutoDetect());
     connect(m_xferAutoDetect, &QAction::toggled, this, [this](bool on) {
         m_controller->setTransferAutoDetect(on);
-        QSettings().setValue(QStringLiteral("transfers/zmodemAutoDetect"), on);
+        m_settings.setZmodemAutoDetect(on);
     });
     addAction(ActionId::ToggleBroadcast, [this] {
         const auto mode = m_controller->broadcastMode();
@@ -648,6 +659,9 @@ bool MainWindow::diagnosticsVisible() const noexcept { return m_demoMenu != null
 
 void MainWindow::buildHelpMenu() {
     // Last in the menu bar (added after the Sessions menu).
+    m_toolsMenu = menuBar()->addMenu(tr("T&ools"));
+    m_optionsAction = m_toolsMenu->addAction(tr("&Options..."), this, &MainWindow::openOptions);
+    m_optionsAction->setMenuRole(QAction::PreferencesRole);
     m_helpMenu = menuBar()->addMenu(tr("&Help"));
     m_helpMenu->addAction(tr("&Keyboard Shortcuts..."), this, [this] { openShortcutEditor(); });
     m_helpMenu->addSeparator();
@@ -656,10 +670,40 @@ void MainWindow::buildHelpMenu() {
 }
 
 void MainWindow::showAbout() {
-    QMessageBox::about(this, tr("About SecureTerminal"),
-                       tr("<b>SecureTerminal %1</b><br>Commit %2<br>Qt %3<br><br>MIT License. Third-party components and their "
-                          "licences: THIRD-PARTY-NOTICES.txt in the installation folder.")
-                           .arg(QStringLiteral(ST_VERSION_FULL), QStringLiteral(ST_BUILD_COMMIT), QString::fromLatin1(qVersion())));
+    AboutDialog about(this);
+    about.exec();
+}
+
+void MainWindow::openOptions() {
+    OptionsDialog dialog(m_settings.uiOptions(), m_manager, this);
+    connect(&dialog, &OptionsDialog::applied, this, &MainWindow::applyOptions);
+    dialog.exec();
+}
+
+void MainWindow::applyOptions(const OptionsDialog::Values& values) {
+    // Stored first, then applied to everything running: nothing waits for a restart.
+    m_settings.setUiOptions(values.ui);
+    m_settings.sync();
+    m_controller->setTransferAutoDetect(values.ui.zmodemAutoDetect);
+    if (m_xferAutoDetect != nullptr) {
+        const QSignalBlocker block(m_xferAutoDetect);
+        m_xferAutoDetect->setChecked(values.ui.zmodemAutoDetect);
+    }
+    Preferences::instance().setDownloadFolder(values.ui.downloadFolder);
+    Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
+    if (m_buttonBar != nullptr) m_buttonBar->setVisible(values.ui.buttonBarVisible);
+    st::log::logger().setLevel(values.ui.logLevel);
+    if (!values.ui.warnBeforeBroadcast) m_broadcastConfirmationShown = false;
+    if (values.app) {
+        // Startup behaviour and the default shell apply to the next start and the next new terminal; the default
+        // profile to the next new terminal (open ones keep theirs). The Sessions > Startup menu shows the same value.
+        if (m_startupActions[0] != nullptr) {
+            const int mode = values.app->restoreWorkspaceAtStartup ? 2 : values.app->openLocalShellAtStartup ? 0 : 1;
+            m_startupActions[static_cast<std::size_t>(mode)]->setChecked(true);
+        }
+    }
+    updateActions();
+    statusBar()->showMessage(tr("Options saved."), 5000);
 }
 
 void MainWindow::connectController() {
@@ -796,11 +840,10 @@ void MainWindow::startLogging(st::terminal::TerminalSession* requestedSession) {
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Start Logging"));
     layout->addWidget(buttons);
 
-    QSettings settings;
-    const QString directory = !profile.logDirectory.empty()
-        ? QString::fromStdString(profile.logDirectory)
-        : settings.value(QStringLiteral("logging/directory"),
-                         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/SecureTerminalLogs")).toString();
+    const QString configured = m_settings.uiOptions().terminalLogFolder;
+    const QString directory = !profile.logDirectory.empty() ? QString::fromStdString(profile.logDirectory)
+                              : !configured.isEmpty()       ? configured
+                                                            : st::app::defaultTerminalLogFolder();
     const QString name = st::terminal::expandLogFileName(QString::fromStdString(profile.logFileTemplate),
                                                          owner != nullptr ? owner->logHost() : QString(),
                                                          m_controller->tabTitle(m_controller->workspace().activeTabId()),
@@ -828,7 +871,7 @@ void MainWindow::startLogging(st::terminal::TerminalSession* requestedSession) {
         QMessageBox::critical(this, tr("Logging failed"), tr("Could not start terminal logging. Check the destination and available disk space."));
         return;
     }
-    settings.setValue(QStringLiteral("logging/directory"), QFileInfo(path).absolutePath());
+    m_settings.setTerminalLogFolder(QFileInfo(path).absolutePath());  // the next log starts in the same folder
     updateActions();
 }
 
@@ -851,8 +894,7 @@ void MainWindow::setBroadcastModeFromUi(BroadcastMode mode) {
         m_controller->setBroadcastMode(mode);
         return;
     }
-    QSettings settings;
-    if (!m_broadcastConfirmationShown && !settings.value(QStringLiteral("broadcast/dontAskAgain"), false).toBool()) {
+    if (!m_broadcastConfirmationShown && m_settings.uiOptions().warnBeforeBroadcast) {
         QMessageBox dialog(QMessageBox::Warning, tr("Broadcast keyboard input"),
                            tr("Keyboard input and pasted text will be sent to multiple terminals. A mistaken command can affect every selected server. Password and verification prompts are detected heuristically and suppress broadcast; detection is not guaranteed."),
                            QMessageBox::Ok | QMessageBox::Cancel, this);
@@ -863,7 +905,7 @@ void MainWindow::setBroadcastModeFromUi(BroadcastMode mode) {
             return;
         }
         m_broadcastConfirmationShown = true;
-        if (dontAsk->isChecked()) settings.setValue(QStringLiteral("broadcast/dontAskAgain"), true);
+        if (dontAsk->isChecked()) m_settings.setWarnBeforeBroadcast(false);
     }
     m_controller->setBroadcastMode(mode);
     m_broadcastActions[static_cast<std::size_t>(mode)]->setChecked(true);
@@ -1140,7 +1182,7 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     m_browser->reload();
     m_buttonBar = new ButtonBar(manager, *m_controller, this);
     addToolBar(Qt::TopToolBarArea, m_buttonBar);
-    m_buttonBar->setVisible(QSettings().value(QStringLiteral("buttonBar/visible"), true).toBool());
+    m_buttonBar->setVisible(m_settings.uiOptions().buttonBarVisible);
     connect(m_buttonBar, &ButtonBar::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
     connect(m_buttonBar, &ButtonBar::editRequested, this, [this](const st::sessions::MacroButton& b) { editButton(b); });
     connect(m_buttonBar, &ButtonBar::newButtonRequested, this, [this] { editButton(st::sessions::MacroButton{}); });
@@ -1148,7 +1190,7 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     restoreState(m_settings.windowState());
 
     auto* menu = new QMenu(tr("&Sessions"), this);
-    menuBar()->insertMenu(m_helpMenu->menuAction(), menu);  // Help stays last
+    menuBar()->insertMenu(m_toolsMenu->menuAction(), menu);  // before Tools and Help
     menu->addAction(m_browserDock->toggleViewAction());
     menu->addSeparator();
     menu->addAction(tr("New &SSH Session..."), this, [this] { m_browser->newSession(st::sessions::Protocol::Ssh); });
@@ -1219,9 +1261,11 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
         bool restore;
     };
     const auto current = manager->applicationSettings();
+    std::size_t index = 0;
     for (const Mode& m : {Mode{"Open a local terminal", true, false}, Mode{"Empty workspace", false, false},
                           Mode{"Restore previous workspace", true, true}}) {
         QAction* a = startup->addAction(tr(m.text));
+        m_startupActions[index++] = a;
         a->setCheckable(true);
         group->addAction(a);
         a->setChecked(current.ok() && current.value().openLocalShellAtStartup == m.local &&

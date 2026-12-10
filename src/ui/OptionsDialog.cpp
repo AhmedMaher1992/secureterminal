@@ -1,0 +1,232 @@
+#include "ui/OptionsDialog.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <utility>
+
+#include "sessions/SessionManager.h"
+
+namespace st::ui {
+
+using sessions::LocalShellKind;
+
+namespace {
+
+enum Startup { LocalShell = 0, Empty = 1, Restore = 2 };
+
+int startupIndex(const sessions::ApplicationSettings& a) {
+    if (a.restoreWorkspaceAtStartup) return Restore;
+    return a.openLocalShellAtStartup ? LocalShell : Empty;
+}
+
+QWidget* folderRow(QWidget* parent, QLineEdit* edit, const QString& title) {
+    auto* row = new QWidget(parent);
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(edit, 1);
+    auto* browse = new QPushButton(OptionsDialog::tr("Browse..."), row);
+    layout->addWidget(browse);
+    QObject::connect(browse, &QPushButton::clicked, row, [row, edit, title] {
+        const QString chosen = QFileDialog::getExistingDirectory(row, title, edit->text());
+        if (!chosen.isEmpty()) edit->setText(QDir::toNativeSeparators(chosen));
+    });
+    return row;
+}
+
+}  // namespace
+
+OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionManager* manager, QWidget* parent)
+    : QDialog(parent), m_manager(manager) {
+    setWindowTitle(tr("Options"));
+    auto* layout = new QVBoxLayout(this);
+
+    auto* startupGroup = new QGroupBox(tr("Startup and new terminals"), this);
+    auto* startupForm = new QFormLayout(startupGroup);
+    m_startup = new QComboBox(startupGroup);
+    m_startup->addItem(tr("Open a local terminal"), LocalShell);
+    m_startup->addItem(tr("Empty workspace"), Empty);
+    m_startup->addItem(tr("Restore previous workspace"), Restore);
+    startupForm->addRow(tr("&When SecureTerminal starts:"), m_startup);
+    m_shell = new QComboBox(startupGroup);
+    m_shell->addItem(tr("Automatic (first available)"), static_cast<int>(LocalShellKind::Default));
+    m_shell->addItem(tr("Command Prompt (cmd)"), static_cast<int>(LocalShellKind::Cmd));
+    m_shell->addItem(tr("Windows PowerShell"), static_cast<int>(LocalShellKind::WindowsPowerShell));
+    m_shell->addItem(tr("PowerShell 7 (pwsh)"), static_cast<int>(LocalShellKind::PowerShell));
+    startupForm->addRow(tr("Default &shell:"), m_shell);
+    m_profile = new QComboBox(startupGroup);
+    startupForm->addRow(tr("Default terminal &profile:"), m_profile);
+    layout->addWidget(startupGroup);
+
+    auto* transferGroup = new QGroupBox(tr("File transfers in the terminal (X/Y/ZMODEM)"), this);
+    auto* transferForm = new QFormLayout(transferGroup);
+    m_zmodem = new QCheckBox(tr("Offer a ZMODEM transfer when sz or rz starts in a pane"), transferGroup);
+    transferForm->addRow(m_zmodem);
+    m_download = new QLineEdit(transferGroup);
+    m_download->setPlaceholderText(tr("(ask, starting in the dialog's usual folder)"));
+    transferForm->addRow(tr("&Download folder:"), folderRow(transferGroup, m_download, tr("Download folder")));
+    transferForm->addRow(new QLabel(tr("Every received file is still confirmed by name before it is written."), transferGroup));
+    layout->addWidget(transferGroup);
+
+    auto* viewGroup = new QGroupBox(tr("Window and logging"), this);
+    auto* viewForm = new QFormLayout(viewGroup);
+    m_buttonBar = new QCheckBox(tr("Show the button bar"), viewGroup);
+    viewForm->addRow(m_buttonBar);
+    m_logFolder = new QLineEdit(viewGroup);
+    m_logFolder->setPlaceholderText(QDir::toNativeSeparators(app::defaultTerminalLogFolder()));
+    viewForm->addRow(tr("Terminal &log folder:"), folderRow(viewGroup, m_logFolder, tr("Terminal log folder")));
+    m_logLevel = new QComboBox(viewGroup);
+    const std::pair<log::Level, QString> levels[] = {{log::Level::Trace, tr("Trace")},     {log::Level::Debug, tr("Debug")},
+                                                     {log::Level::Info, tr("Info")},       {log::Level::Warning, tr("Warning")},
+                                                     {log::Level::Error, tr("Error")},     {log::Level::Critical, tr("Critical")}};
+    for (const auto& [level, name] : levels) m_logLevel->addItem(name, static_cast<int>(level));
+    viewForm->addRow(tr("&Application log level:"), m_logLevel);
+    viewForm->addRow(new QLabel(tr("The application log never contains typed input or secrets; terminal logs can (they record "
+                                   "what the server sends)."),
+                                viewGroup));
+    layout->addWidget(viewGroup);
+
+    auto* confirmGroup = new QGroupBox(tr("Confirmations"), this);
+    auto* confirmLayout = new QVBoxLayout(confirmGroup);
+    m_paste = new QCheckBox(tr("Ask before pasting more than one line"), confirmGroup);
+    m_broadcast = new QCheckBox(tr("Warn before broadcast input is switched on"), confirmGroup);
+    confirmLayout->addWidget(m_paste);
+    confirmLayout->addWidget(m_broadcast);
+    confirmLayout->addWidget(new QLabel(tr("Always asked, not configurable: unknown or changed host keys, sending a saved password "
+                                           "over an unencrypted connection, opening links, receiving files."),
+                                        confirmGroup));
+    for (QLabel* l : findChildren<QLabel*>()) l->setWordWrap(true);
+    layout->addWidget(confirmGroup);
+
+    m_problems = new QLabel(this);
+    m_problems->setObjectName(QStringLiteral("optionsProblems"));
+    m_problems->setWordWrap(true);
+    m_problems->setStyleSheet(QStringLiteral("color: #b00020;"));
+    m_problems->setVisible(false);
+    layout->addWidget(m_problems);
+
+    m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply |
+                                         QDialogButtonBox::RestoreDefaults,
+                                     this);
+    layout->addWidget(m_buttons);
+    connect(m_buttons, &QDialogButtonBox::accepted, this, [this] {
+        if (apply()) accept();
+    });
+    connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(m_buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, this, [this] { (void)apply(); });
+    connect(m_buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [this] { setValues(defaults()); });
+
+    Values initial;
+    initial.ui = current;
+    if (m_manager != nullptr) {
+        if (auto profiles = m_manager->listProfiles(); profiles.ok()) {
+            for (const auto& p : profiles.value()) m_profile->addItem(QString::fromStdString(p.name), QString::fromStdString(p.id));
+        }
+        if (auto a = m_manager->applicationSettings(); a.ok()) {
+            m_loadedApp = a.value();
+            initial.app = m_loadedApp;
+        }
+    }
+    for (QWidget* w : {static_cast<QWidget*>(m_startup), static_cast<QWidget*>(m_shell), static_cast<QWidget*>(m_profile)}) {
+        w->setEnabled(initial.app.has_value());
+    }
+    setValues(initial);
+    for (QCheckBox* c : {m_zmodem, m_buttonBar, m_paste, m_broadcast}) connect(c, &QCheckBox::toggled, this, &OptionsDialog::revalidate);
+    for (QLineEdit* e : {m_download, m_logFolder}) connect(e, &QLineEdit::textChanged, this, &OptionsDialog::revalidate);
+    for (QComboBox* b : {m_startup, m_shell, m_profile, m_logLevel}) {
+        connect(b, &QComboBox::currentIndexChanged, this, &OptionsDialog::revalidate);
+    }
+    revalidate();
+}
+
+OptionsDialog::Values OptionsDialog::defaults() {
+    Values v;
+    v.app = sessions::ApplicationSettings{};
+    return v;
+}
+
+void OptionsDialog::setValues(const Values& v) {
+    m_zmodem->setChecked(v.ui.zmodemAutoDetect);
+    m_download->setText(QDir::toNativeSeparators(v.ui.downloadFolder));
+    m_buttonBar->setChecked(v.ui.buttonBarVisible);
+    m_logFolder->setText(QDir::toNativeSeparators(v.ui.terminalLogFolder));
+    m_logLevel->setCurrentIndex(m_logLevel->findData(static_cast<int>(v.ui.logLevel)));
+    m_paste->setChecked(v.ui.confirmMultilinePaste);
+    m_broadcast->setChecked(v.ui.warnBeforeBroadcast);
+    if (v.app && m_manager != nullptr) {
+        m_startup->setCurrentIndex(startupIndex(*v.app));
+        const int shell = m_shell->findData(static_cast<int>(v.app->defaultLocalShell));
+        m_shell->setCurrentIndex(shell >= 0 ? shell : 0);  // a custom executable stays as it is (not offered here)
+        const int profile = m_profile->findData(QString::fromStdString(v.app->defaultProfileId));
+        if (profile >= 0) m_profile->setCurrentIndex(profile);
+    }
+    revalidate();
+}
+
+OptionsDialog::Values OptionsDialog::values() const {
+    Values v;
+    v.ui.zmodemAutoDetect = m_zmodem->isChecked();
+    v.ui.downloadFolder = QDir::fromNativeSeparators(m_download->text().trimmed());
+    v.ui.buttonBarVisible = m_buttonBar->isChecked();
+    v.ui.terminalLogFolder = QDir::fromNativeSeparators(m_logFolder->text().trimmed());
+    v.ui.logLevel = static_cast<log::Level>(m_logLevel->currentData().toInt());
+    v.ui.confirmMultilinePaste = m_paste->isChecked();
+    v.ui.warnBeforeBroadcast = m_broadcast->isChecked();
+    if (m_manager != nullptr && m_startup->isEnabled()) {
+        sessions::ApplicationSettings a = m_loadedApp;
+        const int startup = m_startup->currentData().toInt();
+        a.openLocalShellAtStartup = startup != Empty;
+        a.restoreWorkspaceAtStartup = startup == Restore;
+        const auto shell = static_cast<LocalShellKind>(m_shell->currentData().toInt());
+        if (!(m_loadedApp.defaultLocalShell == LocalShellKind::Custom && shell == LocalShellKind::Default)) a.defaultLocalShell = shell;
+        if (m_profile->currentIndex() >= 0) a.defaultProfileId = m_profile->currentData().toString().toStdString();
+        v.app = a;
+    }
+    return v;
+}
+
+QStringList OptionsDialog::problems() const {
+    QStringList out = app::validate(values().ui);
+    if (m_manager != nullptr && m_startup->isEnabled() && m_profile->currentIndex() < 0) out << tr("Choose a default terminal profile.");
+    return out;
+}
+
+void OptionsDialog::revalidate() {
+    const QStringList p = problems();
+    m_problems->setText(p.join(QLatin1Char('\n')));
+    m_problems->setVisible(!p.isEmpty());
+    m_buttons->button(QDialogButtonBox::Ok)->setEnabled(p.isEmpty());
+    m_buttons->button(QDialogButtonBox::Apply)->setEnabled(p.isEmpty());
+}
+
+bool OptionsDialog::apply() {
+    m_error.clear();
+    const QStringList p = problems();
+    if (!p.isEmpty()) {
+        m_error = p.join(QLatin1Char(' '));
+        return false;
+    }
+    const Values v = values();
+    if (v.app && m_manager != nullptr && !(*v.app == m_loadedApp)) {
+        if (auto status = m_manager->updateApplicationSettings(*v.app); !status.ok()) {
+            m_error = QString::fromStdString(status.error().message);
+            m_problems->setText(m_error);
+            m_problems->setVisible(true);
+            return false;
+        }
+        m_loadedApp = *v.app;
+    }
+    emit applied(v);  // MainWindow stores the settings.ini part and applies everything at once
+    return true;
+}
+
+}  // namespace st::ui

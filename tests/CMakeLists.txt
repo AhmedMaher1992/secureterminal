@@ -326,3 +326,11 @@ endforeach()
 # Phase 11: the one version number reaches the executable (--version prints it to redirected standard output).
 st_add_wrapped_test(securet_version securet ARGS --version)
 set_tests_properties(securet_version PROPERTIES PASS_REGULAR_EXPRESSION "SecureTerminal ${ST_VERSION_FULL} .commit [0-9a-f]+")
+
+# Phase 11 part 3: Options, About and the settings that moved into settings.ini.
+st_add_test(test_options_ui st_ui st_sessions st_app)
+target_compile_definitions(test_options_ui PRIVATE ST_TEST_NOTICES="${PROJECT_SOURCE_DIR}/THIRD-PARTY-NOTICES.txt")
+set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:offscreen")
+if(ST_HAVE_SSH)
+    set_property(TEST test_options_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+endif()
