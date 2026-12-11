@@ -87,6 +87,10 @@ private slots:
     // Phase 13 (rc2 review 2.5): at a full default history the line index costs about one LineRef (8 bytes) per line.
     // rc2's std::deque<LineRef> cost 30-35 bytes (bench_terminal scenario I); the limit leaves room for heap noise.
     void lineIndexCostsAboutEightBytesPerLine() {
+#if defined(__SANITIZE_ADDRESS__)
+        QSKIP("process memory is not a measure of the index under AddressSanitizer (redzones and the quarantine of freed "
+              "blocks inflate it); measured in the Debug and Release builds");
+#else
         const auto privateBytes = [] {
             PROCESS_MEMORY_COUNTERS_EX pmc{};
             GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof pmc);
@@ -103,6 +107,7 @@ private slots:
         const double index = (total - chunks) / static_cast<double>(kKept);
         qInfo("empty lines: %.1f bytes per line in total, of which the line index %.1f", total / kKept, index);
         QVERIFY2(index <= 12.0, qPrintable(QStringLiteral("line index %1 bytes per line").arg(index)));
+#endif
     }
 
     void appendAndRead() {
