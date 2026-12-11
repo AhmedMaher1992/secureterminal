@@ -81,6 +81,13 @@ a plain-text transcript with optional timestamps and automatic start on connect,
 synchronized (broadcast) input with a secret-prompt guard, favourites/recent sessions. Details, limits and measured
 numbers: [docs/productivity](docs/productivity/).
 
+## Downloads are not signed
+
+Releases (portable ZIP and per-user MSI) are **not code-signed**: SecureTerminal is a non-commercial project. Windows
+SmartScreen shows *Windows protected your PC*; choose **More info** and **Run anyway** after checking the file. Verify
+every download against `SHA256SUMS.txt` from the same release first (`Get-FileHash <file> -Algorithm SHA256` in
+PowerShell). Details: [Getting started](docs/user/getting-started.md) and [SECURITY.md](SECURITY.md).
+
 ## Building on Windows
 
 Requirements: MSVC 19.3x+ (VS 2022 or Build Tools), CMake 3.25+, Ninja, Qt 6.5+ (Core, Gui, Widgets, Test) and,

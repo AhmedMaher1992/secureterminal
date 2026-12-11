@@ -222,7 +222,7 @@ temporary folders under `%TEMP%` created and removed by the tests.
 
 1. LGPL "corresponding source" for distributed binaries (ship the libssh/Qt source archives or a written offer): still
    open from Phase 11.
-2. Code-signing certificate and time-stamp policy; then sign `securet.exe`, `ssh.dll` and the MSI.
+2. Code-signing certificate and time-stamp policy; then sign `securet.exe`, `ssh.dll` and the MSI. *(Withdrawn in Phase 13: the owner decided that SecureTerminal releases are not code-signed; see SECURITY.md.)*
 3. Pin the workflow's actions to commit SHAs and run CI once a remote exists.
 4. Generated keys use libssh's fixed container encryption (aes128-cbc, bcrypt with 16 rounds), weaker than current
    `ssh-keygen` defaults; libssh offers no option. Users can re-encrypt with `ssh-keygen -p -a 100`.
@@ -240,7 +240,8 @@ temporary folders under `%TEMP%` created and removed by the tests.
 
 ## Still needed before 1.0.0 final
 
-* A code-signing certificate and a signed release (open item 2), and the LGPL source decision (open item 1).
+* A code-signing certificate and a signed release (open item 2; withdrawn in Phase 13, releases are not signed), and the
+  LGPL source decision (open item 1).
 * One CI run on a real remote with pinned actions, including the Docker suites.
 * The manual checks listed above, at least a screen reader pass over the main window and the dialogs and one physical
   high-DPI monitor.

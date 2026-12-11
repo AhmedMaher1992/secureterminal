@@ -16,3 +16,5 @@ __pycache__/
 .claude/settings.local.json
 # Generated SSH test keys and captured session data never belong in git
 tests/ssh/docker/keys/
+# bench_productivity writes its report into the current folder
+bench_productivity.md

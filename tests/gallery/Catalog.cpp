@@ -527,6 +527,12 @@ std::vector<Entry> entries() {
             settle(500);  // the message is parsed into the terminal
             return frame;
         });
+    out.back().close = [](Env& env) {  // the next entries expect the earlier tabs in front
+        for (auto* f : env.window().findChildren<st::ui::PaneFrame*>()) {
+            if (f->shellBar()->isVisible()) env.window().controller().closePane(f->paneId());
+        }
+        settle(300);
+    };
     add(QStringLiteral("not-encrypted-strip"), QStringLiteral("Telnet pane with the permanent 'not encrypted' strip"), false, [](Env& env) -> QWidget* {
         env.prepareWorkspace();
         for (auto* f : env.window().findChildren<st::ui::PaneFrame*>()) {

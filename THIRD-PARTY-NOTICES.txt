@@ -10,18 +10,26 @@ HOW THE LGPL TERMS FOR QT AND LIBSSH ARE MET
 * Qt 6.8.3 (LGPL-3.0-only) and libssh 0.11.1 (LGPL-2.1-or-later) are used as separate, dynamically linked
   libraries: Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, the qwindows and qmodernwindowsstyle plugins, and ssh.dll
   sit next to securet.exe in the installation folder. Nothing of them is linked statically into securet.exe.
-* The libraries are unmodified: Qt is the official Qt 6.8.3 build for MSVC 2022 x64; libssh 0.11.1 was built from
-  the unmodified release (libssh-0.11.1.tar.xz, SHA-256
+* Qt is unmodified: the official Qt 6.8.3 binaries for MSVC 2022 x64 (qtbase package 6.8.3-0-202503201308 from
+  download.qt.io), built by The Qt Company from qtbase Git commit c07c2d5a527a644d36e7853d55132ae38921682f (tag
+  v6.8.3), as their SBOM records.
+* libssh 0.11.1 was built from the unmodified release (libssh-0.11.1.tar.xz, SHA-256
   14b7dcc72e91e08151c58b981a7b570ab2663f630e7d2837645d5a9c612c1b79) with mbedTLS 3.6.2 (mbedtls-3.6.2.tar.bz2,
   SHA-256 8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca) by tools/libssh/build-libssh.bat in
-  the SecureTerminal source repository, which documents every option used.
+  the SecureTerminal source repository, which documents every option used. No source file is patched; the build
+  sets MBEDTLS_THREADING_C and MBEDTLS_THREADING_ALT in mbedTLS's configuration header with its own
+  scripts/config.py and adds tools/libssh/threading_alt.h.
 * You may replace these DLLs with your own builds of the same libraries (for example a modified Qt or libssh with
   a compatible interface): the installer and the portable ZIP put them in the installation folder, which you can
-  write to, and SecureTerminal loads them from there. Nothing (signature check, hash, installer repair) prevents
-  that. The complete source of SecureTerminal is available under the MIT License, so the application can also be
-  rebuilt against modified libraries.
-* Source code of the libraries: Qt 6.8.3 from https://download.qt.io/archive/qt/6.8/6.8.3/ (and the Qt Git
-  repositories, tag v6.8.3); libssh 0.11.1 from https://www.libssh.org/files/0.11/ ; mbedTLS 3.6.2 from
+  write to, and SecureTerminal loads them from there. No signature or hash check prevents that (a repair or upgrade
+  of the MSI installs its own files again). The user guide (Getting started) says which files to replace. The
+  complete source of SecureTerminal is available under the MIT License, so the application can also be rebuilt
+  against modified libraries.
+* Corresponding source: every release has SecureTerminal-<version>-third-party-sources.zip next to the installer,
+  with the exact libssh and mbedTLS archives, the build script and a README (no patches). Qt 6.8.3 source:
+  https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtbase-everywhere-src-6.8.3.tar.xz (all modules:
+  https://download.qt.io/archive/qt/6.8/6.8.3/single/qt-everywhere-src-6.8.3.tar.xz) and Git tag v6.8.3 of
+  https://code.qt.io/qt/qtbase.git. libssh 0.11.1: https://www.libssh.org/files/0.11/ ; mbedTLS 3.6.2:
   https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.2 (the hashes above identify the exact archives).
   Whoever distributes SecureTerminal binaries is responsible for making this corresponding source available as
   the LGPL requires (LGPL-2.1 section 6, LGPL-3.0 section 4 with GPL-3.0 section 6).

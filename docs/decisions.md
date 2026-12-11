@@ -193,7 +193,7 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | MSI scope | Dual-purpose package defaulting to per user | A `perUser` package kept `C:\Program Files` and failed without elevation (measured); Windows Installer redirects Program Files only for dual-purpose packages |
 | WiX version | 5.0.2 (MS-RL), installed as a local .NET tool | No licence acceptance step; local tool path keeps the host clean |
 | Reproducibility | `/Brepro` for Release | Two builds of one commit give identical binaries; archive differences are metadata only |
-| Signing | Optional step with a certificate thumbprint | No certificate exists; keys never belong in the repository |
+| Signing | Optional step with a certificate thumbprint | No certificate exists; keys never belong in the repository. Phase 13: the owner decided releases are not code-signed (non-commercial project); the step stays for anyone who signs their own build, and the documents explain unsigned downloads and SHA-256 checks |
 
 # Phase 13 decisions (1.0.0-rc3)
 

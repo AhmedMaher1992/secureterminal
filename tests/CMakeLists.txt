@@ -395,8 +395,14 @@ if(ST_HAVE_SSH)
         ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
         ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
     st_apply_compiler_settings(st_gallery_catalog)
+    # Phase 13 part 3.1: the UI Automation walker (test-only, its own process) and the gallery's --uia mode.
+    add_executable(st_uia_walk uia/uia_walk.cpp)
+    st_apply_compiler_settings(st_uia_walk)
+    target_link_libraries(st_uia_walk PRIVATE ole32 oleaut32 uiautomationcore)
     add_executable(st_gallery gallery/gallery_main.cpp unit/first_show.cpp)
     target_link_libraries(st_gallery PRIVATE st_gallery_catalog)
+    target_compile_definitions(st_gallery PRIVATE ST_UIA_WALK="$<TARGET_FILE:st_uia_walk>")
+    add_dependencies(st_gallery st_uia_walk)
     st_apply_compiler_settings(st_gallery)
 
     get_target_property(_qt_core_p12 Qt6::Core IMPORTED_LOCATION_RELEASE)

@@ -68,6 +68,7 @@ ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDial
     for (int i = 0; i < kCustomPaletteSize; ++i) {
         auto* b = new QPushButton(m_customBox);
         b->setToolTip(tr(kCustomNames[i]));
+        b->setAccessibleName(tr(kCustomNames[i]));  // Phase 13: a colour swatch has no text of its own
         b->setFixedSize(28, 22);
         grid->addWidget(b, i < 4 ? 0 : (i < 12 ? 1 : 2), i < 4 ? i : (i - 4) % 8);
         connect(b, &QPushButton::clicked, this, [this, i] {
@@ -93,6 +94,7 @@ ProfilesDialog::ProfilesDialog(SessionManager& manager, QWidget* parent) : QDial
     appearanceForm->addRow(tr("Name"), m_name);
     appearanceForm->addRow(QString(), m_useDefaultFont);
     appearanceForm->addRow(tr("Font"), m_font);
+    if (m_font->lineEdit() != nullptr) m_font->lineEdit()->setAccessibleName(tr("Font"));  // Phase 13: UI Automation
     appearanceForm->addRow(tr("Size"), m_size);
     appearanceForm->addRow(tr("Colors"), m_scheme);
     appearanceForm->addRow(tr("Custom colors"), m_customBox);

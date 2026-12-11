@@ -46,3 +46,5 @@ Runs the catalogue at 100, 150 and 200 % (`QT_SCALE_FACTOR` = target / the monit
 (`QStyleHints::setColorScheme`; the Windows setting is not changed) and saves a PNG of every entry and every tab page,
 an `index.txt` per run and one contact sheet per entry. The findings of Phase 12 and what was changed are in the Phase 12
 report.
+
+Phase 13: the UI Automation walk of the same windows (names, roles, focus, the terminal's text) is described in [accessibility.md](accessibility.md).

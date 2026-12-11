@@ -181,8 +181,12 @@ SessionBrowser::SessionBrowser(SessionManager& manager, std::vector<st::shell::S
     m_filter = new QLineEdit(this);
     m_filter->setPlaceholderText(tr("Filter sessions..."));
     m_filter->setClearButtonEnabled(true);
+    // Phase 13: names for UI Automation (a placeholder is not a name).
+    m_view->setAccessibleName(tr("Saved sessions"));
+    m_filter->setAccessibleName(tr("Filter sessions"));
     m_scope = new QComboBox(this);
     m_scope->setObjectName(QStringLiteral("sessionScope"));
+    m_scope->setAccessibleName(tr("Sessions shown"));
     m_scope->addItem(tr("All sessions"), QStringLiteral("all"));
     m_scope->addItem(tr("Favorites"), QStringLiteral("favorites"));
     m_scope->addItem(tr("Recent (50)"), QStringLiteral("recent"));

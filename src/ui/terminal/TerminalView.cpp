@@ -1,6 +1,7 @@
 #include "ui/Preferences.h"
 #include "ui/terminal/TerminalView.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QCursor>
 #include <QDesktopServices>
@@ -29,6 +30,7 @@
 #include "ui/ShortcutRegistry.h"
 #include "ui/terminal/KeyMapper.h"
 #include "ui/terminal/PainterRenderer.h"
+#include "ui/terminal/TerminalAccessible.h"
 
 namespace st::ui {
 
@@ -70,6 +72,10 @@ bool isLocalChord(const QKeyEvent& e) {
 
 TerminalView::TerminalView(QWidget* parent)
     : QAbstractScrollArea(parent), m_renderer(std::make_unique<PainterRenderer>()) {
+    TerminalAccessible::install();  // Phase 13: the screen's text for assistive technology
+    m_accessibleTimer.setSingleShot(true);
+    m_accessibleTimer.setInterval(250);
+    connect(&m_accessibleTimer, &QTimer::timeout, this, &TerminalView::notifyAccessibility);
     setFrameShape(QFrame::NoFrame);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
@@ -232,6 +238,87 @@ std::int64_t TerminalView::topLine() const {
         return 0;
     }
     return m_session->terminal().screenTopLine() - m_scrollOffset;
+}
+
+QString TerminalView::visibleText() const {
+    if (m_session == nullptr) return {};
+    const auto& term = m_session->terminal();
+    std::vector<st::term::Cell> scratch;
+    std::string out;
+    const std::int64_t top = topLine();
+    for (int r = 0; r < m_rows; ++r) {
+        const std::int64_t id = top + r;
+        if (r > 0) out += '\n';
+        if (id < term.firstLine() || id >= term.endLine()) continue;
+        bool wrapped = false;
+        const auto cells = term.line(id, scratch, wrapped);
+        const std::size_t start = out.size();
+        for (const st::term::Cell& c : cells) {
+            if (!c.isContinuation()) st::term::appendCellText(out, c, term.clusters());
+        }
+        while (out.size() > start && out.back() == ' ') out.pop_back();
+    }
+    return QString::fromStdString(out);
+}
+
+namespace {
+// Start offset of every visible row in visibleText() (rows are separated by one '\n').
+std::vector<int> rowStarts(const QString& text) {
+    std::vector<int> starts{0};
+    for (int i = 0; i < text.size(); ++i) {
+        if (text[i] == QLatin1Char('\n')) starts.push_back(i + 1);
+    }
+    return starts;
+}
+}  // namespace
+
+int TerminalView::cursorTextOffset() const {
+    if (m_session == nullptr) return 0;
+    const auto& cursor = m_session->terminal().cursor();
+    const int row = cursor.row + m_scrollOffset;
+    if (row < 0 || row >= m_rows) return 0;
+    const QString text = visibleText();
+    const std::vector<int> starts = rowStarts(text);
+    if (row >= static_cast<int>(starts.size())) return static_cast<int>(text.size());
+    const int end = row + 1 < static_cast<int>(starts.size()) ? starts[static_cast<std::size_t>(row) + 1] - 1 : static_cast<int>(text.size());
+    return std::min(starts[static_cast<std::size_t>(row)] + cursor.col, end);
+}
+
+QRect TerminalView::characterRect(int offset) const {
+    const QString text = visibleText();
+    if (offset < 0 || offset > text.size()) return {};
+    const std::vector<int> starts = rowStarts(text);
+    const auto it = std::upper_bound(starts.begin(), starts.end(), offset);
+    const int row = static_cast<int>(it - starts.begin()) - 1;
+    const int col = offset - starts[static_cast<std::size_t>(row)];
+    const CellMetrics& m = m_renderer->metrics();
+    return QRect(qRound(m_padding + col * m.cellWidth), qRound(m_padding + row * m.cellHeight), qRound(m.cellWidth), qRound(m.cellHeight));
+}
+
+int TerminalView::textOffsetAt(const QPoint& viewportPos) const {
+    const CellMetrics& m = m_renderer->metrics();
+    const QString text = visibleText();
+    const std::vector<int> starts = rowStarts(text);
+    const int row = std::clamp(static_cast<int>(std::floor((viewportPos.y() - m_padding) / m.cellHeight)), 0, static_cast<int>(starts.size()) - 1);
+    const int col = std::max(0, static_cast<int>(std::floor((viewportPos.x() - m_padding) / m.cellWidth)));
+    const int end = row + 1 < static_cast<int>(starts.size()) ? starts[static_cast<std::size_t>(row) + 1] - 1 : static_cast<int>(text.size());
+    return std::min(starts[static_cast<std::size_t>(row)] + col, end);
+}
+
+void TerminalView::notifyAccessibility() {
+    if (!QAccessible::isActive()) return;
+    const QString text = visibleText();
+    if (text != m_accessibleText) {
+        QAccessibleTextUpdateEvent update(this, 0, m_accessibleText, text);
+        QAccessible::updateAccessibility(&update);
+        m_accessibleText = text;
+    }
+    const int cursor = cursorTextOffset();
+    if (cursor != m_accessibleCursor) {
+        QAccessibleTextCursorEvent moved(this, cursor);
+        QAccessible::updateAccessibility(&moved);
+        m_accessibleCursor = cursor;
+    }
 }
 
 // ----------------------------------------------------------------- geometry
@@ -408,6 +495,8 @@ void TerminalView::onSessionUpdated() {
     if (m_session == nullptr) {
         return;
     }
+    // Throttled, not debounced: a continuous flood still reports at most every 250 ms (and nothing without a listener).
+    if (QAccessible::isActive() && !m_accessibleTimer.isActive()) m_accessibleTimer.start();
     st::term::Terminal& term = m_session->terminal();
     const std::int64_t prevTop = topLine();
     const std::int64_t screenTop = term.screenTopLine();

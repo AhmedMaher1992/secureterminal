@@ -303,6 +303,7 @@ void SftpBrowser::buildUi() {
     m_refreshButton->setToolTip(tr("Reload the directory (F5)"));
     m_path = new QLineEdit(this);
     m_path->setPlaceholderText(tr("Remote path"));
+    m_path->setAccessibleName(tr("Remote path"));  // Phase 13: UI Automation
     m_reconnect = new QPushButton(tr("Reconnect"), this);
     top->addWidget(m_up);
     top->addWidget(m_home);
@@ -345,6 +346,7 @@ void SftpBrowser::buildUi() {
     m_view->setDefaultDropAction(Qt::CopyAction);
     m_view->viewport()->setAcceptDrops(true);
     m_view->setModel(m_dir);
+    m_view->setAccessibleName(tr("Remote files"));  // Phase 13: UI Automation
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_view->setSortingEnabled(true);
@@ -368,6 +370,7 @@ void SftpBrowser::buildUi() {
     m_view->viewport()->installEventFilter(this);
 
     m_transferView = new QTableView(m_splitter);
+    m_transferView->setAccessibleName(tr("Transfers"));  // Phase 13: UI Automation
     m_transferView->setModel(m_transfers);
     m_transferView->setItemDelegate(new TransferProgressDelegate(m_transferView));
     m_transferView->setSelectionBehavior(QAbstractItemView::SelectRows);

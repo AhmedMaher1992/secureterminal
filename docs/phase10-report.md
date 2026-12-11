@@ -454,6 +454,7 @@ detector offsets).
 5. **CI**: a pipeline that builds Debug, Release, werror and ASan, runs the suite (Docker jobs on a Linux runner or a
    Windows runner with Docker), the fuzz replays and a time-boxed fuzz campaign, and keeps test logs as artifacts.
 6. **Signed release build**: Authenticode signing of the executable, DLLs and installer, a reproducible Release
-   configuration, SBOM and dependency hashes; also the lasting answer to open item 5.
+   configuration, SBOM and dependency hashes; also the lasting answer to open item 5. *(Signing withdrawn in Phase 13:
+   the owner decided that SecureTerminal releases are not code-signed; see SECURITY.md.)*
 7. **User documentation**: a user guide (sessions, SSH, SFTP, forwarding, Telnet/serial, transfers, macros, shortcuts),
    a security notes page for administrators, and release notes.

@@ -224,6 +224,19 @@ private slots:
         const auto mention = [&](const QString& doc, const QString& docName, const QString& text) {
             if (!doc.contains(text)) problems << QStringLiteral("%1 does not mention \"%2\"").arg(docName, text);
         };
+        // 3.2 and 3.3: unsigned downloads, how to check them, and the LGPL sources.
+        const QString start = read(QStringLiteral("docs/user/getting-started.md"));
+        const QString security = read(QStringLiteral("SECURITY.md"));
+        const QString notices = read(QStringLiteral("THIRD-PARTY-NOTICES.txt"));
+        for (const QString& t : {QStringLiteral("not code-signed"), QStringLiteral("**More info**"), QStringLiteral("**Run anyway**"),
+                                 QStringLiteral("SHA256SUMS.txt"), QStringLiteral("Get-FileHash"), QStringLiteral("ssh.dll"),
+                                 QStringLiteral("platforms\\qwindows.dll")}) {
+            mention(start, QStringLiteral("getting-started.md"), t);
+        }
+        mention(security, QStringLiteral("SECURITY.md"), QStringLiteral("not code-signed"));
+        mention(security, QStringLiteral("SECURITY.md"), QStringLiteral("SHA256SUMS.txt"));
+        mention(notices, QStringLiteral("THIRD-PARTY-NOTICES.txt"), QStringLiteral("third-party-sources.zip"));
+        mention(notices, QStringLiteral("THIRD-PARTY-NOTICES.txt"), QStringLiteral("qtbase-everywhere-src-6.8.3.tar.xz"));
         // 2.4: the key container libssh writes, and how to re-encrypt it with more rounds.
         mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("aes128-cbc"));
         mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("ssh-keygen -p -a 100 -f"));

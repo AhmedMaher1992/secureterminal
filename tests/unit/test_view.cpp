@@ -1,3 +1,4 @@
+#include <QAccessible>
 #include <QClipboard>
 #include <QApplication>
 #include <QMessageBox>
@@ -58,6 +59,27 @@ struct Fixture {
 class TestView : public QObject {
     Q_OBJECT
 private slots:
+    // Phase 13 (part 3.1): assistive technology reads the terminal through QAccessible's text interface (UI Automation's
+    // Text pattern on Windows): a name, an editable-text role, the rows on screen and the cursor position.
+    void screenTextIsAccessible() {
+        Fixture f;
+        f.session.feedNow("hello world\r\nsecond line");
+        QAccessibleInterface* iface = QAccessible::queryAccessibleInterface(&f.view);
+        QVERIFY(iface != nullptr);
+        QCOMPARE(iface->role(), QAccessible::EditableText);
+        QCOMPARE(iface->text(QAccessible::Name), QStringLiteral("Terminal"));
+        QAccessibleTextInterface* text = iface->textInterface();
+        QVERIFY2(text != nullptr, "the terminal exposes no text");
+        const QString all = text->text(0, text->characterCount());
+        QVERIFY(all.startsWith(QStringLiteral("hello world\nsecond line")));
+        QCOMPARE(text->cursorPosition(), static_cast<int>(QStringLiteral("hello world\nsecond line").size()));
+        QVERIFY(iface->state().readOnly);
+        // A character's rectangle is on the screen where it is drawn: "s" of "second" starts row 1, column 0.
+        const QRect r = text->characterRect(12);
+        QVERIFY(!r.isNull());
+        QCOMPARE(text->offsetAtPoint(r.center()), 12);
+    }
+
     void gridFollowsViewportSizeAndIsForwardedToTheTransport() {
         Fixture f;
         QVERIFY(f.view.columns() > 40 && f.view.rows() > 10);

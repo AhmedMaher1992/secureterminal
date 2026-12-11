@@ -60,6 +60,8 @@ ShortcutEditorDialog::ShortcutEditorDialog(const ShortcutMap& current, QWidget* 
     m_keyEdit = new QKeySequenceEdit(this);
     m_keyEdit->setMaximumSequenceLength(1);  // single chords only
     m_keyEdit->setToolTip(tr("Press the new key combination for the selected action"));
+    m_keyEdit->setAccessibleName(tr("New shortcut"));  // Phase 13: UI Automation (the field inside is its own element)
+    if (auto* inner = m_keyEdit->findChild<QLineEdit*>()) inner->setAccessibleName(tr("New shortcut"));
     row->addWidget(m_keyEdit, 1);
     m_clear = new QPushButton(tr("Remove Shortcut"), this);
     m_reset = new QPushButton(tr("Reset"), this);

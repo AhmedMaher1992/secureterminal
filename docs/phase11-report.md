@@ -258,7 +258,7 @@ was not touched.
    make no promise on the maintainers' behalf.
 2. Rebuild libssh/mbedTLS with the updated `build-libssh.bat` (CFG and CET) and update `LIBSSH_ROOT`.
 3. Code-signing certificate and a time-stamp policy; then sign `securet.exe`, `ssh.dll` and the MSI with
-   `tools/release.ps1 -CertThumbprint ...`.
+   `tools/release.ps1 -CertThumbprint ...`. *(Withdrawn in Phase 13: the owner decided that SecureTerminal releases are not code-signed; see SECURITY.md.)*
 4. Pin the workflow's actions to commit SHAs and run it once a remote exists; the Docker suites need a runner that can
    run Linux containers (or a Linux job for the server side).
 5. An ordinary regular-expression wait costs 4-11 % of flood throughput (UTF-16 conversion per piece); converting only

@@ -393,7 +393,7 @@ add_library(st_ui STATIC
     ui/terminal/TerminalSearchProvider.cpp
     ui/terminal/TerminalSearchProvider.h
     ui/terminal/TerminalRenderer.h
-    ui/terminal/TerminalView.cpp
+    ui/terminal/TerminalView.cpp ui/terminal/TerminalAccessible.cpp ui/terminal/TerminalAccessible.h
     ui/terminal/TerminalView.h)
 target_include_directories(st_ui PUBLIC ${ST_SRC_DIR})
 target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace st_conn st_xfer Qt6::Widgets)

@@ -100,6 +100,13 @@ public:
     [[nodiscard]] int rows() const noexcept { return m_rows; }
     [[nodiscard]] qint64 paintedFrames() const noexcept { return m_paintedFrames; }
     [[nodiscard]] int scrollOffset() const noexcept { return m_scrollOffset; }
+    /// Phase 13: the rows shown now, top to bottom, joined by '\n', trailing blanks removed (accessibility).
+    [[nodiscard]] QString visibleText() const;
+    /// Phase 13 (accessibility): the cursor's offset in visibleText() (0 when it is not on screen), the rectangle of the
+    /// character at `offset` in viewport coordinates, and the offset of the character at a viewport point.
+    [[nodiscard]] int cursorTextOffset() const;
+    [[nodiscard]] QRect characterRect(int offset) const;
+    [[nodiscard]] int textOffsetAt(const QPoint& viewportPos) const;
 
     // Clipboard and scrolling operations (also bound to keys and the context menu).
     void copySelection();
@@ -215,6 +222,11 @@ private:
     QPoint m_lastClickPos;
     int m_pressedButton = -1;
     qint64 m_paintedFrames = 0;
+    // Phase 13: text-changed notifications for assistive technology, at most every 250 ms, only while one listens.
+    QTimer m_accessibleTimer;
+    QString m_accessibleText;
+    int m_accessibleCursor = -1;
+    void notifyAccessibility();
     bool m_syncing = false;
 };
 

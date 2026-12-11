@@ -347,6 +347,8 @@ void SessionEditorDialog::buildConnectionTab(QTabWidget* tabs) {
     m_serialLfCrLf = new QCheckBox(tr("Treat a received LF as CR LF"), serial);
     cform->addRow(tr("Port"), m_serialPort);
     cform->addRow(tr("Baud rate"), m_serialBaud);
+    m_serialPort->lineEdit()->setAccessibleName(tr("Port"));  // Phase 13: named for UI Automation
+    m_serialBaud->lineEdit()->setAccessibleName(tr("Baud rate"));
     cform->addRow(tr("Data bits"), m_serialDataBits);
     cform->addRow(tr("Parity"), m_serialParity);
     cform->addRow(tr("Stop bits"), m_serialStopBits);

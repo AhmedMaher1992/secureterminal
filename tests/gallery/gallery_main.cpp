@@ -7,9 +7,13 @@
 // The scale comes from the environment (tools/gallery.ps1 sets QT_SCALE_FACTOR so that 100/150/200 % are reached on
 // any monitor); the theme is Qt's colour-scheme request (QStyleHints::setColorScheme), so the user's Windows setting is
 // never changed. Each run writes index.txt (entry, file, size in device-independent and device pixels, problems).
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QProcess>
+#include <QTemporaryFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
@@ -24,6 +28,7 @@
 #include <cstdio>
 
 #include "Catalog.h"
+#include "ui/terminal/TerminalView.h"
 
 namespace {
 
@@ -66,6 +71,60 @@ int sheets(const QString& dir, const QStringList& tags) {
     return 0;
 }
 
+// Phase 13 part 3.1: walks the window of `w` with st_uia_walk (a separate process: UI Automation calls back into this
+// GUI thread, which keeps running its event loop meanwhile) and appends the walker's report. The widgets Qt can give
+// keyboard focus to (visible, enabled, Tab focus) are passed along, in physical screen pixels, to find those UIA cannot
+// reach. For a window with a terminal, the first non-blank row of the first terminal is expected through the Text
+// pattern.
+void uiaWalk(QWidget* w, const QString& name, QTextStream& report) {
+    QWidget* window = w->window();
+    QTemporaryFile list;
+    if (!list.open()) return;
+    {
+        QTextStream out(&list);
+        QList<QWidget*> widgets = window->findChildren<QWidget*>();
+        widgets.prepend(window);
+        for (QWidget* c : widgets) {
+            if (!c->isVisible() || !c->isEnabled() || (c->focusPolicy() & Qt::TabFocus) == 0 || c->window() != window) continue;
+            if (c->width() <= 0 || c->height() <= 0) continue;
+            // A spin box's text field is part of its Spinner element (UIA reaches the spin box itself).
+            if (qobject_cast<QAbstractSpinBox*>(c->parentWidget()) != nullptr) continue;
+            const qreal dpr = c->devicePixelRatioF();
+            const QPoint g = c->mapToGlobal(QPoint(0, 0));
+            out << qRound(g.x() * dpr) << ' ' << qRound(g.y() * dpr) << ' ' << qRound(c->width() * dpr) << ' ' << qRound(c->height() * dpr) << ' '
+                << c->metaObject()->className() << ' ' << (c->objectName().isEmpty() ? QStringLiteral("-") : c->objectName()) << '\n';
+        }
+    }
+    list.close();
+    QStringList args = {QStringLiteral("--hwnd"), QString::number(static_cast<qulonglong>(window->winId()), 16), QStringLiteral("--name"), name,
+                        QStringLiteral("--focusables"), list.fileName()};
+    for (auto* view : window->findChildren<st::ui::TerminalView*>()) {
+        if (!view->isVisible() || view->session() == nullptr) continue;
+        const QString text = view->visibleText();
+        for (const QString& row : text.split(QLatin1Char('\n'))) {
+            const QString t = row.trimmed();
+            if (t.size() >= 4) {
+                args << QStringLiteral("--expect-text") << t.left(40);
+                break;
+            }
+        }
+        break;
+    }
+    QProcess walker;
+    walker.start(QStringLiteral(ST_UIA_WALK), args);
+    walker.waitForStarted(10000);
+    QElapsedTimer t;
+    t.start();
+    while (walker.state() != QProcess::NotRunning && t.elapsed() < 120000) QTest::qWait(20);
+    if (walker.state() != QProcess::NotRunning) {
+        walker.kill();
+        walker.waitForFinished(5000);
+        report << "ERROR " << name << ": the walker did not finish\n";
+    }
+    report << walker.readAllStandardOutput();
+    report.flush();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -103,6 +162,14 @@ int main(int argc, char** argv) {
           << ", colour scheme " << (QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark ? "dark" : "light") << ", screen "
           << QGuiApplication::primaryScreen()->size().width() << "x" << QGuiApplication::primaryScreen()->size().height() << " (logical)\n";
 
+    // Phase 13: --uia <file> walks every visited window with st_uia_walk and writes the reports there.
+    std::unique_ptr<QFile> uiaFile;
+    std::unique_ptr<QTextStream> uia;
+    if (const QString path = value(QStringLiteral("--uia")); !path.isEmpty()) {
+        uiaFile = std::make_unique<QFile>(path);
+        if (!uiaFile->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) return 2;
+        uia = std::make_unique<QTextStream>(uiaFile.get());
+    }
     int failures = 0;
     std::unique_ptr<gallery::Env> env;
     // First-run entries get their own environment; they run first, before the shared one exists.
@@ -122,6 +189,7 @@ int main(int argc, char** argv) {
                 const QPixmap pix = w->grab();
                 pix.save(QDir(out).filePath(e.name + QStringLiteral(".png")));
                 index << e.name << "\t" << w->width() << "x" << w->height() << "\t" << pix.width() << "x" << pix.height() << "\n";
+                if (uia) uiaWalk(w, e.name, *uia);
             });
             if (!problem.isEmpty()) {
                 ++failures;
@@ -150,6 +218,7 @@ int main(int argc, char** argv) {
             }
             index << e.name << "\t" << w->width() << "x" << w->height() << "\t" << pix.width() << "x" << pix.height() << "\t"
                   << w->metaObject()->className() << "\n";
+            if (uia) uiaWalk(w, e.name, *uia);
         });
         if (!problem.isEmpty() || !saved) {
             ++failures;

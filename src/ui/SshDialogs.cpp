@@ -110,6 +110,9 @@ QuickConnectDialog::QuickConnectDialog(QWidget* parent) : QDialog(parent) {
     m_localEcho = new QCheckBox(tr("Local echo"), this);
     form->addRow(tr("Serial port"), m_serialPort);
     form->addRow(tr("Baud rate"), m_serialBaud);
+    // Phase 13: the editable combo boxes' text fields are separate controls for UI Automation; they need the name too.
+    m_serialPort->lineEdit()->setAccessibleName(tr("Serial port"));
+    m_serialBaud->lineEdit()->setAccessibleName(tr("Baud rate"));
     form->addRow(tr("Data/parity/stop"), m_serialFrame);
     form->addRow(tr("Flow control"), m_serialFlow);
     form->addRow(tr("Enter sends"), m_newline);

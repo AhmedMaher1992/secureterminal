@@ -9,7 +9,8 @@
   Run from a shell with the MSVC environment (vcvars64) and QT_ROOT / LIBSSH_ROOT set, as for the CMake presets.
   Outputs go to <BuildDir>\dist:
     SecureTerminal-<version>-win64-portable.zip, SecureTerminal-<version>-x64.msi, SecureTerminal-<version>.cdx.json,
-    SHA256SUMS.txt (the three artifacts), stage-files.sha256 (every file of the install tree), summary.txt.
+    SecureTerminal-<version>-third-party-sources.zip (Phase 13: the libssh/mbedTLS archives, build script, README),
+    SHA256SUMS.txt (the four artifacts), stage-files.sha256 (every file of the install tree), summary.txt.
 
   Signing runs only when -CertThumbprint names a code-signing certificate in the current user's or machine's store:
   securet.exe and ssh.dll are signed before packaging, the MSI after it, all with SHA-256 and an RFC 3161 time stamp
@@ -24,6 +25,8 @@
 .PARAMETER Reuse         Keep an existing build directory (incremental build) instead of starting from an empty one.
 .PARAMETER CertThumbprint SHA-1 thumbprint of the code-signing certificate; signing is skipped when empty.
 .PARAMETER TimestampUrl  RFC 3161 time-stamp server used when signing.
+.PARAMETER DepsArchives  Folder with libssh-0.11.1.tar.xz and mbedtls-3.6.2.tar.bz2 (default %ST_DEPS_ARCHIVES%, else
+                         D:\toolchain\deps\src); they go, hash-checked, into the third-party sources archive.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools\release.ps1
@@ -36,7 +39,9 @@ param(
     [string]$CertThumbprint = '',
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
     [string]$SignTool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe',
-    [string]$WixVersion = '5.0.2'
+    [string]$WixVersion = '5.0.2',
+    # Phase 13: folder with the libssh and mbedTLS release archives that tools\libssh\build-libssh.bat built LIBSSH_ROOT from.
+    [string]$DepsArchives = $(if ($env:ST_DEPS_ARCHIVES) { $env:ST_DEPS_ARCHIVES } else { 'D:\toolchain\deps\src' })
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -166,9 +171,62 @@ $sbomName = "SecureTerminal-$($version.version).cdx.json"
 Run python @('-I', 'tools/sbom/make_sbom.py', '--stage', $stage, '--version-json', (Join-Path $BuildDir 'securet-version.json'),
              '--qt-sbom', $qtSbom, '--out', (Join-Path $dist $sbomName), '--repo', $repo) (Join-Path $logs 'sbom.txt') | Out-Null
 
+Step 'third-party sources (LGPL)'
+# Phase 13: the exact libssh and mbedTLS archives the shipped ssh.dll was built from (checked against the SHA-256 values in
+# build-libssh.bat, which THIRD-PARTY-NOTICES.txt must name too), the build script and its one extra header, and a README
+# that says what the build changes. Qt is shipped unmodified from the official binaries; THIRD-PARTY-NOTICES.txt names
+# its exact version and source.
+$buildScript = Get-Content 'tools/libssh/build-libssh.bat' -Raw
+$notices = Get-Content 'THIRD-PARTY-NOTICES.txt' -Raw
+$srcName = "SecureTerminal-$($version.version)-third-party-sources.zip"
+$srcDir = Join-Path $BuildDir "third-party-sources\SecureTerminal-$($version.version)-third-party-sources"
+if (Test-Path (Split-Path $srcDir -Parent)) { Remove-Item (Split-Path $srcDir -Parent) -Recurse -Force }
+New-Item -ItemType Directory -Force $srcDir | Out-Null
+$archives = @()
+foreach ($pair in @(@('LIBSSH_ARCHIVE', 'LIBSSH_SHA256'), @('MBED_ARCHIVE', 'MBED_SHA256'))) {
+    $name = [regex]::Match($buildScript, "set $($pair[0])=(\S+)").Groups[1].Value
+    $want = [regex]::Match($buildScript, "set $($pair[1])=([0-9a-f]{64})").Groups[1].Value
+    if (-not $name -or -not $want) { throw "build-libssh.bat does not name $($pair[0]) / $($pair[1])" }
+    if ($notices -notmatch $want) { throw "THIRD-PARTY-NOTICES.txt does not name the SHA-256 of $name ($want)" }
+    $file = Join-Path $DepsArchives $name
+    if (-not (Test-Path $file)) { throw "$file not found: pass -DepsArchives (the folder build-libssh.bat built LIBSSH_ROOT from)" }
+    $got = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($got -ne $want) { throw "SHA-256 of $file is $got, expected $want" }
+    Copy-Item $file (Join-Path $srcDir $name)
+    $archives += "$name  SHA-256 $got"
+}
+Copy-Item 'tools/libssh/build-libssh.bat', 'tools/libssh/threading_alt.h' $srcDir
+Copy-Item 'THIRD-PARTY-NOTICES.txt' $srcDir
+@(
+    "Corresponding source for the LGPL libraries in SecureTerminal $($version.version) (commit $($version.commit))",
+    '',
+    'ssh.dll is libssh 0.11.1 (LGPL-2.1-or-later) with mbedTLS 3.6.2 (Apache-2.0) linked statically into it, built by',
+    'build-libssh.bat (in this archive; also tools/libssh in the SecureTerminal source repository) from these unmodified',
+    'release archives:',
+    ''
+) + ($archives | ForEach-Object { "  $_" }) + @(
+    '',
+    'Patches: none. No source file of libssh or mbedTLS is changed. The build changes only mbedTLS''s configuration header',
+    '(include/mbedtls/mbedtls_config.h) with mbedTLS''s own scripts/config.py: "set MBEDTLS_THREADING_C" and',
+    '"set MBEDTLS_THREADING_ALT", and adds threading_alt.h (in this archive) to the include path. Every compiler and',
+    'linker option is in build-libssh.bat. To rebuild, run from an MSVC x64 prompt (it checks and unpacks the archives',
+    'itself and leaves them unchanged):',
+    '  build-libssh.bat <folder with the two archives> <output folder>',
+    'and replace ssh.dll in the SecureTerminal folder with <output folder>\install\bin\ssh.dll.',
+    '',
+    'Qt 6.8.3 (LGPL-3.0-only) is shipped unmodified from the official Qt binaries; THIRD-PARTY-NOTICES.txt names the exact',
+    'version and where its source is published. SecureTerminal itself is MIT-licensed; its source is in the project''s',
+    'public repository.'
+) | Set-Content (Join-Path $srcDir 'README.txt') -Encoding utf8
+$srcZip = Join-Path $dist $srcName
+if (Test-Path $srcZip) { Remove-Item $srcZip -Force }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($srcDir, $srcZip, [IO.Compression.CompressionLevel]::Optimal, $true)
+$log.Add("third-party sources: $srcName ($(($archives) -join '; '))")
+
 Step 'SHA-256'
 . (Join-Path $PSScriptRoot 'sha-list.ps1')  # Write-ShaList, Test-ShaList
-$sums = foreach ($n in $zipName, $msiName, $sbomName) { "{0}  {1}" -f (Get-FileHash (Join-Path $dist $n) -Algorithm SHA256).Hash.ToLowerInvariant(), $n }
+$sums = foreach ($n in $zipName, $msiName, $sbomName, $srcName) { "{0}  {1}" -f (Get-FileHash (Join-Path $dist $n) -Algorithm SHA256).Hash.ToLowerInvariant(), $n }
 Write-ShaList (Join-Path $dist 'SHA256SUMS.txt') $sums
 $stageRoot = (Resolve-Path $stage).Path
 Write-ShaList (Join-Path $dist 'stage-files.sha256') @($stageFiles | Sort-Object FullName | ForEach-Object {
@@ -185,7 +243,7 @@ if ($gnu) {
 } else { $log.Add('GNU sha256sum not found: only the built-in check ran') }
 
 $log.Add("signing: $(if ($signed) { "signed with certificate $CertThumbprint (time stamp $TimestampUrl)" } else { 'UNSIGNED (no -CertThumbprint given)' })")
-foreach ($n in $zipName, $msiName, $sbomName) { $log.Add(("{0,-48} {1,12} bytes" -f $n, (Get-Item (Join-Path $dist $n)).Length)) }
+foreach ($n in $zipName, $msiName, $sbomName, $srcName) { $log.Add(("{0,-48} {1,12} bytes" -f $n, (Get-Item (Join-Path $dist $n)).Length)) }
 $log.Add("done in $([int]((Get-Date) - $started).TotalSeconds) s; outputs in $dist")
 $log | Set-Content (Join-Path $dist 'summary.txt') -Encoding utf8
 $log

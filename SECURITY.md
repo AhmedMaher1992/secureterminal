@@ -53,8 +53,16 @@ are verified on every connection; a changed key is never accepted silently.
 The MSI installs per user without administrator rights; the program runs as the user (manifest: `asInvoker`).
 Release binaries are built with ASLR (high-entropy), DEP, Control Flow Guard and CET shadow-stack compatibility
 (`ssh.dll` and its statically linked mbedTLS are built by `tools/libssh/build-libssh.bat` with Control Flow Guard
-and CET compatibility since 1.0.0-rc2). Release 1.0.0-rc2 is **not Authenticode-signed**: verify downloads with `SHA256SUMS.txt`. The SBOM (`SecureTerminal-<version>.cdx.json`) lists every
-component with its version and hash.
+and CET compatibility since 1.0.0-rc2). The SBOM (`SecureTerminal-<version>.cdx.json`) lists every component with its
+version and hash.
+
+**Releases are not code-signed.** SecureTerminal is a non-commercial project and its ZIP, MSI, `securet.exe` and
+`ssh.dll` carry no Authenticode signature (Qt's and Microsoft's DLLs keep their publishers' signatures). Windows
+SmartScreen shows *Windows protected your PC* and the installer *Unknown publisher*; the user guide's
+[Getting started](docs/user/getting-started.md) page says how to continue. Verify every download against
+`SHA256SUMS.txt` from the same release (`Get-FileHash <file> -Algorithm SHA256` in PowerShell, or
+`sha256sum -c --ignore-missing SHA256SUMS.txt`) before running it. The release script keeps an optional signing step for
+anyone who builds and signs their own release.
 
 Crash records (1.0.0-rc2) stay on the machine: a minidump and a short text record in the log folder; nothing is sent.
 See [Troubleshooting](docs/user/troubleshooting.md) for what they contain.
