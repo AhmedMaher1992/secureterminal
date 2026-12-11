@@ -59,17 +59,24 @@ jobs:
 
       - name: Build libssh with mbedTLS (tools/libssh/build-libssh.bat)
         if: steps.deps-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $deps = Join-Path $env:RUNNER_TEMP 'deps'
           New-Item -ItemType Directory -Force "$deps\src" | Out-Null
-          Invoke-WebRequest "https://www.libssh.org/files/0.11/libssh-$env:LIBSSH_VERSION.tar.xz" -OutFile "$deps\src\libssh.tar.xz"
-          Invoke-WebRequest "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$env:MBEDTLS_VERSION/mbedtls-$env:MBEDTLS_VERSION.tar.bz2" -OutFile "$deps\src\mbedtls.tar.bz2"
-          if ((Get-FileHash "$deps\src\libssh.tar.xz").Hash -ne $env:LIBSSH_SHA256) { throw 'libssh archive hash mismatch' }
-          if ((Get-FileHash "$deps\src\mbedtls.tar.bz2").Hash -ne $env:MBEDTLS_SHA256) { throw 'mbedTLS archive hash mismatch' }
-          tar -xf "$deps\src\libssh.tar.xz" -C "$deps\src"
-          tar -xf "$deps\src\mbedtls.tar.bz2" -C "$deps\src"
-          cmd /c "tools\libssh\build-libssh.bat $deps"
+          # curl with timeouts and retries: the first CI run hung for three hours in Invoke-WebRequest on libssh.org.
+          $curl = @('-fL', '--retry', '5', '--retry-all-errors', '--retry-delay', '10', '--connect-timeout', '30', '--max-time', '600')
+          Write-Host "downloading libssh $env:LIBSSH_VERSION"
+          curl.exe @curl -o "$deps\src\libssh-$env:LIBSSH_VERSION.tar.xz" "https://www.libssh.org/files/0.11/libssh-$env:LIBSSH_VERSION.tar.xz"
+          if ($LASTEXITCODE -ne 0) { throw "libssh download failed ($LASTEXITCODE)" }
+          Write-Host "downloading mbedTLS $env:MBEDTLS_VERSION"
+          curl.exe @curl -o "$deps\src\mbedtls-$env:MBEDTLS_VERSION.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$env:MBEDTLS_VERSION/mbedtls-$env:MBEDTLS_VERSION.tar.bz2"
+          if ($LASTEXITCODE -ne 0) { throw "mbedTLS download failed ($LASTEXITCODE)" }
+          if ((Get-FileHash "$deps\src\libssh-$env:LIBSSH_VERSION.tar.xz").Hash -ne $env:LIBSSH_SHA256) { throw 'libssh archive hash mismatch' }
+          if ((Get-FileHash "$deps\src\mbedtls-$env:MBEDTLS_VERSION.tar.bz2").Hash -ne $env:MBEDTLS_SHA256) { throw 'mbedTLS archive hash mismatch' }
+          # build-libssh.bat <archives> <output>: checks the hashes again, unpacks its own copies under <output>\src and
+          # installs into <output>\install (the cached folder, LIBSSH_ROOT below).
+          cmd /c "tools\libssh\build-libssh.bat ""$deps\src"" ""$deps"""
           if ($LASTEXITCODE -ne 0) { throw 'build-libssh.bat failed' }
 
       - name: Environment for the presets
