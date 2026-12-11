@@ -20,6 +20,8 @@ using st::security::SecureString;
 
 namespace {
 
+// Sentinels, not secrets: invented values the leak scans search for. kKeyBody is not a key (no key decodes from it);
+// it only follows a private-key header so that a leak of "key file contents" would be found.
 constexpr const char* kPassword = "ZXQ-PW-7f3a9c-Tr0ub4dor";
 constexpr const char* kPassphrase = "ZXQ-PP-b81d42-Correct-Horse";
 constexpr const char* kKeyBody = "ZXQKEYBODY0123456789abcdefghijklmnopqrstuvwxyzAAAAB3NzaC1lZDI1NTE5";

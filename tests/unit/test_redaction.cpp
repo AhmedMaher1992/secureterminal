@@ -26,6 +26,7 @@ private slots:
         QVERIFY(out.find("REDACTED") != std::string::npos);
     }
 
+    // The "key" bodies below are a few invented characters, not key material: only the redaction of the block is tested.
     void masksPrivateKeyBlocks() {
         const std::string pem =
             "key follows -----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3Nza\nC1rZXk\n"
