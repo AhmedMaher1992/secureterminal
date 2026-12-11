@@ -6,19 +6,24 @@ Disable explicitly with `-DST_ENABLE_SSH=OFF`.
 
 ## Build libssh (Windows, MSVC)
 
-1. Download and unpack into `DEPS\src`: mbedTLS 3.6.2 (<https://github.com/Mbed-TLS/mbedtls/releases>) and libssh 0.11.1
-   (<https://www.libssh.org/files/0.11/>). Verify the published signatures/hashes.
-2. From a shell with the MSVC environment loaded (CMake, Ninja and Python on PATH):
+1. Download the release archives into one folder, `ARCHIVES`: `mbedtls-3.6.2.tar.bz2`
+   (<https://github.com/Mbed-TLS/mbedtls/releases>) and `libssh-0.11.1.tar.xz` (<https://www.libssh.org/files/0.11/>).
+   Verify the published signatures/hashes. The script checks both archives against the SHA-256 values it contains (the
+   same as in `THIRD-PARTY-NOTICES.txt`) and stops on a mismatch.
+2. From a shell with the MSVC environment loaded (CMake, Ninja, Python and `tar` on PATH):
 
    ```bat
-   tools\libssh\build-libssh.bat DEPS
+   tools\libssh\build-libssh.bat ARCHIVES OUT
    ```
 
-   The script enables `MBEDTLS_THREADING_C` and `MBEDTLS_THREADING_ALT` in the mbedTLS source tree, builds and installs
-   mbedTLS, then builds libssh with `tools\libssh\threading_alt.h` on the include path and `bcrypt.lib` linked, and
-   installs everything to `DEPS\install`.
-3. Point CMake at it: `set LIBSSH_ROOT=DEPS\install` (the presets add it to `CMAKE_PREFIX_PATH`) or pass
-   `-DCMAKE_PREFIX_PATH=DEPS\install`.
+   (defaults: `D:\toolchain\deps\src` and `D:\toolchain\deps-cet`). The script unpacks fresh copies of both archives into
+   `OUT\src` (nothing in `ARCHIVES` is changed), enables `MBEDTLS_THREADING_C` and `MBEDTLS_THREADING_ALT` in that
+   mbedTLS copy, builds and installs mbedTLS, then builds libssh with `tools\libssh\threading_alt.h` on the include path
+   and `bcrypt.lib` linked, and installs everything to `OUT\install`. Both are compiled with Control Flow Guard
+   (`/guard:cf`) and `ssh.dll` is linked `/guard:cf /CETCOMPAT`; `tools\hardening-report.ps1 -Root OUT\install\bin`
+   shows the result.
+3. Point CMake at it: `set LIBSSH_ROOT=OUT\install` (the presets add it to `CMAKE_PREFIX_PATH`) or pass
+   `-DCMAKE_PREFIX_PATH=OUT\install`.
 
 CMake copies `ssh.dll` next to `securet.exe` after the build; tests get its directory on `PATH` through CTest.
 
