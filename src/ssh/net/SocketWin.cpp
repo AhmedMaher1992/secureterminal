@@ -164,6 +164,24 @@ void configureSocket(SOCKET s, const ConnectOptions& o) {
 
 }  // namespace
 
+CloseResult closeSocketChecked(SocketHandle s, int* error) noexcept {
+    // Ask first whether it is still a socket: closing a handle that was closed elsewhere could hit a handle that the
+    // system has meanwhile given to another socket.
+    int type = 0;
+    int length = sizeof type;
+    if (::getsockopt(static_cast<SOCKET>(s), SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &length) != 0) {
+        const int e = WSAGetLastError();
+        if (error != nullptr) *error = e;
+        if (e == WSAENOTSOCK) return CloseResult::NotASocket;
+    }
+    if (::closesocket(static_cast<SOCKET>(s)) != 0) {
+        const int e = WSAGetLastError();
+        if (error != nullptr) *error = e;
+        return e == WSAENOTSOCK ? CloseResult::NotASocket : CloseResult::Failed;
+    }
+    return CloseResult::Closed;
+}
+
 void UniqueSocket::reset(SocketHandle s) noexcept {
     if (m_socket != kInvalidSocket) {
         closesocket(static_cast<SOCKET>(m_socket));

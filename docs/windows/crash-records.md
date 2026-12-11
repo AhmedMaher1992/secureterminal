@@ -22,15 +22,25 @@ events and a helper thread) is prepared at start. The crashing thread only hands
 thread and waits at most 60 s; the helper writes both files (its stack is healthy even after a stack overflow, and the
 main thread has a 64 KiB stack guarantee). A crash during the handling waits for the first record.
 
+Phase 13: the text record also says whether the crashing thread was the main (user-interface) thread or a worker.
+Every thread started after the handler is installed gets a 16 KiB stack guarantee from a TLS callback
+(`DLL_THREAD_ATTACH`); before that, a stack overflow on a worker thread had no stack left for the handler and the
+process ended without a record (found by `test_crash_handler::threadAndStackCrashes(worker-stack-overflow)`). The main
+thread keeps its 64 KiB. Two threads crashing at once give one record (the second waits for the first).
+
 ## The next start
 
 If the newest record is newer than the one last reported (`settings.ini`, `diagnostics/lastCrashRecord`), the
 application logs it and shows a non-modal notice with the folder, the file name, what the files contain and an
 **Open Folder** button. It is reported once.
 
+Only the newest 10 record pairs are kept: at start, `pruneCrashRecords` deletes older ones (a `.txt` with its `.dmp`).
+Only files named exactly `crash-<8 digits>-<6 digits>-<digits>.txt|.dmp` are touched.
+
 ## Testing
 
-`securet --diagnostics --crash-test <kind>` (`access-violation`, `exception`, `abort`, `purecall`) crashes on purpose
+`securet --diagnostics --crash-test <kind>` (`access-violation`, `exception`, `abort`, `purecall`; Phase 13:
+`worker-access-violation`, `stack-overflow`, `worker-stack-overflow`, `two-threads`) crashes on purpose
 200 ms after start. Without `--diagnostics` the switch is ignored and logged. `test_crash_handler` runs the real
 executable for each kind with a marker text on a loopback terminal, checks both files, that the text record contains
 neither the marker nor the home folder nor the user name, that the next start reports the record once, and that the

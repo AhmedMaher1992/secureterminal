@@ -11,7 +11,10 @@
 #include <QtTest>
 #include <functional>
 
+#include <libssh/libssh.h>
+
 #include "common/Logger.h"
+#include "ssh/SshConnection.h"
 #include "ssh_fixture.h"
 
 using namespace st::ssh;
@@ -585,6 +588,47 @@ private slots:
         const int after = handles();
         qInfo("%d connections opened and closed: %d handles before, %d after", kCycles, before, after);
         QVERIFY2(after - before < 10, qPrintable(QStringLiteral("%1 handles more after %2 connections").arg(after - before).arg(kCycles)));
+        QCOMPARE(SshConnection::doubleCloseCount(), 0);  // Phase 13: libssh 0.11.1 never closed one of them itself
+    }
+
+    // Phase 13 (rc2 review 2.3): SshConnection::disconnect closes the socket itself because libssh 0.11.1 does not.
+    // This checks the library directly: after ssh_disconnect() and ssh_free() a socket handed over with SSH_OPTIONS_FD
+    // must still be open. If a future libssh closes it, this fails: then the workaround must go (closing it a second
+    // time could close a handle that was meanwhile reused for another socket). See docs/decisions.md.
+    void libsshLeavesAHandedOverSocketOpen() {
+        SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        QVERIFY(s != INVALID_SOCKET);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(m_main.port());
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        QVERIFY(::connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0);
+        ssh_session session = ssh_new();
+        QVERIFY(session != nullptr);
+        unsigned int port = m_main.port();
+        socket_t fd = s;
+        ssh_options_set(session, SSH_OPTIONS_HOST, "127.0.0.1");
+        ssh_options_set(session, SSH_OPTIONS_PORT, &port);
+        ssh_options_set(session, SSH_OPTIONS_USER, "tester");
+        ssh_options_set(session, SSH_OPTIONS_FD, &fd);
+        const int connected = ssh_connect(session);
+        const auto isOpen = [s] {
+            int type = 0;
+            int len = sizeof type;
+            return ::getsockopt(s, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &len) == 0;
+        };
+        const bool afterConnect = isOpen();
+        ssh_disconnect(session);
+        const bool afterDisconnect = isOpen();
+        ssh_free(session);
+        const bool afterFree = isOpen();
+        if (afterFree) ::closesocket(s);
+        qInfo("libssh %s: socket open after connect %d, after ssh_disconnect %d, after ssh_free %d", ssh_version(0), afterConnect,
+              afterDisconnect, afterFree);
+        QCOMPARE(connected, SSH_OK);
+        QVERIFY(afterConnect);
+        QVERIFY2(afterDisconnect && afterFree,
+                 "libssh now closes a socket handed over with SSH_OPTIONS_FD: remove the close in SshConnection::disconnect");
     }
 
     void destroyingDuringConnectDoesNotHang() {

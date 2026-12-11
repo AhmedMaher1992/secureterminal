@@ -188,6 +188,8 @@ bool SshConnection::isConnected() const noexcept { return m_session != nullptr &
 
 bool SshConnection::sendKeepalive() noexcept { return m_session != nullptr && ssh_send_ignore(m_session, "keepalive") == SSH_OK; }
 
+std::atomic<int> SshConnection::s_doubleCloses{0};
+
 void SshConnection::disconnect() noexcept {
     m_waiter.detach();
     m_newAgentChannels.clear();  // freed with the session
@@ -199,10 +201,21 @@ void SshConnection::disconnect() noexcept {
             // politely closed connection leaked (Phase 12 soak test). While the session is alive libssh has not closed
             // the descriptor (its own close-on-write-error path clears `alive` first), so it is closed here exactly once.
             // When the session is no longer alive, ssh_free() still closes it, as before.
+            // Phase 13: the close is checked. If a future libssh closes the descriptor itself, it is no longer a socket
+            // here: nothing is closed twice and a warning (without data) is logged; test_ssh_integration's
+            // libsshLeavesAHandedOverSocketOpen fails for such a libssh. See docs/decisions.md (Phase 13).
             const socket_t fd = ssh_get_fd(m_session);
             ssh_disconnect(m_session);
             if (fd != SSH_INVALID_SOCKET) {
-                net::UniqueSocket owned(static_cast<net::SocketHandle>(fd));  // closes it
+                int error = 0;
+                switch (net::closeSocketChecked(static_cast<net::SocketHandle>(fd), &error)) {
+                    case net::CloseResult::Closed: break;
+                    case net::CloseResult::NotASocket:
+                        s_doubleCloses.fetch_add(1);
+                        ST_WARN("ssh", "the SSH socket was already closed after ssh_disconnect (libssh closes it itself now?)");
+                        break;
+                    case net::CloseResult::Failed: ST_WARN("ssh", "closing the SSH socket failed (error {})", error); break;
+                }
             }
         }
         ssh_free(m_session);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -31,10 +32,17 @@ struct CrashHandlerConfig {
 bool installCrashHandler(const CrashHandlerConfig& config);
 
 /// What a test or the diagnostics switch can provoke (only with --diagnostics in the application).
-enum class CrashKind { AccessViolation, CppException, Abort, PureCall };
+/// Phase 13: an access violation on a worker thread, a stack overflow on the main or a worker thread, and two worker
+/// threads crashing at the same moment.
+enum class CrashKind { AccessViolation, CppException, Abort, PureCall, WorkerAccessViolation, StackOverflow, WorkerStackOverflow, TwoThreads };
 [[noreturn]] void crashForTesting(CrashKind kind);
 
 /// Crash records in `directory` (the .txt files, newest last by name).
 [[nodiscard]] std::vector<std::wstring> crashRecords(const std::wstring& directory);
+
+/// Phase 13: keeps the newest `keep` records (by name, which sorts by time) and deletes older ones, each with its
+/// .dmp. Only files named exactly crash-<8 digits>-<6 digits>-<digits>.txt / .dmp are touched. Returns how many files
+/// were deleted.
+int pruneCrashRecords(const std::wstring& directory, std::size_t keep = 10);
 
 }  // namespace st::platform::win

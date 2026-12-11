@@ -4,9 +4,12 @@
 #include <QPointer>
 #include <QWidget>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "workspace/WorkspaceModel.h"
 
+class QComboBox;
 class QLabel;
 class QPushButton;
 class QTabWidget;
@@ -53,10 +56,16 @@ public:
     /// "Recording" indicator while typed input of this pane is captured into a macro.
     void setRecording(bool recording);
     [[nodiscard]] QWidget* recordBar() const noexcept { return m_recordBar; }
+    /// Phase 13: the bar offered when a local shell could not be started (shells as display name and spec).
+    void setShellChoices(const std::vector<std::pair<QString, QString>>& choices, bool show);
+    [[nodiscard]] QWidget* shellBar() const noexcept { return m_shellBar; }
+    [[nodiscard]] QComboBox* shellChoice() const noexcept { return m_shellChoice; }
+    [[nodiscard]] QPushButton* shellStart() const noexcept { return m_shellStart; }
     void setActive(bool active, bool showBorder);
 
 signals:
     void stopRecordingRequested();
+    void shellChosen(const QString& spec);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -74,6 +83,9 @@ private:
     QPointer<LogonRunner> m_logonRunner;
     QMetaObject::Connection m_logonConnection;
     void refreshLogon();
+    QWidget* m_shellBar = nullptr;
+    QComboBox* m_shellChoice = nullptr;
+    QPushButton* m_shellStart = nullptr;
     QWidget* m_macroBar = nullptr;
     QLabel* m_macroText = nullptr;
     QPushButton* m_macroCancel = nullptr;
@@ -113,6 +125,7 @@ protected:
 
 private:
     void onTabAdded(st::workspace::TabId tab);
+    void onShellChosen(const QString& spec);
     void onTabRemoved(st::workspace::TabId tab);
     void rebuild(st::workspace::TabId tab);
     void updateAppearance(st::workspace::TabId tab);

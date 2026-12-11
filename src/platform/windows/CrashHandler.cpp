@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <exception>
 #include <iterator>
 #include <stdexcept>
@@ -41,6 +42,7 @@ struct State {
     // Filled by the crashing thread before `request` is set.
     EXCEPTION_POINTERS* pointers = nullptr;
     DWORD threadId = 0;
+    DWORD mainThreadId = 0;  // the thread that installed the handler (the GUI thread)
     const char* kind = "";
     volatile LONG entered = 0;
     bool installed = false;
@@ -133,6 +135,7 @@ void writeRecord() {
     std::snprintf(line, sizeof line, "time (UTC): %04u-%02u-%02u %02u:%02u:%02u\r\nprocess id: %lu\r\nthread id: %lu\r\n", t.wYear, t.wMonth,
                   t.wDay, t.wHour, t.wMinute, t.wSecond, static_cast<unsigned long>(pid), static_cast<unsigned long>(g.threadId));
     put(text, line);
+    put(text, g.threadId == g.mainThreadId ? "thread: main (user interface)\r\n" : "thread: worker\r\n");
     std::snprintf(line, sizeof line, "kind: %s\r\nexception code: 0x%08lX (%s)\r\naddress: %s\r\n", g.kind, static_cast<unsigned long>(code),
                   describeCode(code), where);
     put(text, line);
@@ -198,7 +201,27 @@ void onInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned
 }
 void onAbort(int) { recordAndExit(kCodeAbort, "abort()"); }
 
+// Phase 13: a thread whose stack overflows has almost no stack left for the handler; without a guarantee the
+// exception dispatch overflows again and Windows ends the process with no record (measured: a worker-thread stack
+// overflow left nothing). The main thread gets 64 KiB at install; every thread started afterwards gets 16 KiB through
+// this TLS callback, which Windows runs on each new thread (DLL_THREAD_ATTACH) before its start routine.
+constexpr ULONG kWorkerGuarantee = 16 * 1024;
+volatile LONG g_guaranteeThreads = 0;  // set once the handler is installed
+
+void NTAPI threadStarted(PVOID, DWORD reason, PVOID) {
+    if (reason == DLL_THREAD_ATTACH && g_guaranteeThreads != 0) {
+        ULONG guarantee = kWorkerGuarantee;
+        SetThreadStackGuarantee(&guarantee);
+    }
+}
+
 }  // namespace
+
+// The TLS callback table entry (the linker includes `_tls_used` and the symbol below, so neither is discarded).
+#pragma comment(linker, "/INCLUDE:_tls_used")
+#pragma comment(linker, "/INCLUDE:st_crash_tls_callback")
+#pragma section(".CRT$XLB", long, read)
+extern "C" __declspec(allocate(".CRT$XLB")) const PIMAGE_TLS_CALLBACK st_crash_tls_callback = &threadStarted;
 
 bool installCrashHandler(const CrashHandlerConfig& config) {
     if (g.installed) return g.result;
@@ -214,10 +237,12 @@ bool installCrashHandler(const CrashHandlerConfig& config) {
     g.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (g.writeDump == nullptr || g.request == nullptr || g.done == nullptr) return false;
+    g.mainThreadId = GetCurrentThreadId();
     g.thread = CreateThread(nullptr, 256 * 1024, &helperThread, nullptr, 0, nullptr);
     if (g.thread == nullptr) return false;
     ULONG guarantee = 64 * 1024;  // room for the handler after a stack overflow on this (the main) thread
     SetThreadStackGuarantee(&guarantee);
+    InterlockedExchange(&g_guaranteeThreads, 1);  // threads started from now on (see threadStarted)
     SetUnhandledExceptionFilter(&unhandledFilter);
     std::set_terminate(&onTerminate);
     _set_purecall_handler(&onPureCall);
@@ -244,6 +269,34 @@ struct PureDerived : PureBase {
 
 [[noreturn]] void throwUncaught() { throw std::runtime_error("diagnostics: unhandled exception"); }
 
+#pragma warning(push)
+#pragma warning(disable : 4717)  // recursive on all control paths: that is the point
+__declspec(noinline) int recurse(volatile char* previous) {
+    volatile char frame[4096];
+    frame[0] = previous != nullptr ? previous[0] : 1;
+    return recurse(frame) + frame[0];
+}
+#pragma warning(pop)
+
+void nullWrite() {
+    volatile int* p = nullptr;
+    *p = 1;
+}
+
+/// Runs `fn` on a new thread (1 MiB stack) and never returns.
+[[noreturn]] void onWorker(LPTHREAD_START_ROUTINE fn, int threads) {
+    for (int i = 0; i < threads; ++i) CloseHandle(CreateThread(nullptr, 1024 * 1024, fn, nullptr, 0, nullptr));
+    for (;;) Sleep(INFINITE);
+}
+
+HANDLE g_go = nullptr;  // TwoThreads: released together
+DWORD WINAPI workerNullWrite(LPVOID) {
+    if (g_go != nullptr) WaitForSingleObject(g_go, INFINITE);
+    nullWrite();
+    return 0;
+}
+DWORD WINAPI workerRecurse(LPVOID) { return static_cast<DWORD>(recurse(nullptr)); }
+
 }  // namespace
 
 void crashForTesting(CrashKind kind) {
@@ -260,8 +313,58 @@ void crashForTesting(CrashKind kind) {
             (void)d;
             break;
         }
+        case CrashKind::WorkerAccessViolation: onWorker(&workerNullWrite, 1);
+        case CrashKind::StackOverflow: (void)recurse(nullptr); break;
+        case CrashKind::WorkerStackOverflow: onWorker(&workerRecurse, 1);
+        case CrashKind::TwoThreads: {
+            g_go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            CloseHandle(CreateThread(nullptr, 1024 * 1024, &workerNullWrite, nullptr, 0, nullptr));
+            CloseHandle(CreateThread(nullptr, 1024 * 1024, &workerNullWrite, nullptr, 0, nullptr));
+            Sleep(100);  // both are waiting
+            SetEvent(g_go);
+            for (;;) Sleep(INFINITE);
+        }
     }
     std::abort();
+}
+
+namespace {
+/// crash-<8 digits>-<6 digits>-<digits>.<ext>: the stem if `name` is a record file with extension `ext`.
+bool isRecordName(const std::wstring& name, const wchar_t* ext, std::wstring* stem) {
+    const std::wstring dotExt = std::wstring(L".") + ext;
+    if (name.size() <= 6 + 8 + 1 + 6 + 1 + dotExt.size() || name.compare(0, 6, L"crash-") != 0) return false;
+    if (_wcsicmp(name.c_str() + name.size() - dotExt.size(), dotExt.c_str()) != 0) return false;
+    const std::wstring s = name.substr(0, name.size() - dotExt.size());
+    for (std::size_t i = 6; i < 14; ++i) if (!iswdigit(s[i])) return false;
+    if (s[14] != L'-') return false;
+    for (std::size_t i = 15; i < 21; ++i) if (!iswdigit(s[i])) return false;
+    if (s[21] != L'-' || s.size() < 23) return false;
+    for (std::size_t i = 22; i < s.size(); ++i) if (!iswdigit(s[i])) return false;
+    if (stem != nullptr) *stem = s;
+    return true;
+}
+}  // namespace
+
+int pruneCrashRecords(const std::wstring& directory, std::size_t keep) {
+    std::vector<std::wstring> stems;
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((directory + L"\\crash-*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) continue;
+        std::wstring stem;
+        if (isRecordName(data.cFileName, L"txt", &stem) || isRecordName(data.cFileName, L"dmp", &stem)) stems.push_back(stem);
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    std::sort(stems.begin(), stems.end());
+    stems.erase(std::unique(stems.begin(), stems.end()), stems.end());
+    int deleted = 0;
+    for (std::size_t i = 0; i + keep < stems.size(); ++i) {
+        for (const wchar_t* ext : {L".txt", L".dmp"}) {
+            if (DeleteFileW((directory + L"\\" + stems[i] + ext).c_str())) ++deleted;
+        }
+    }
+    return deleted;
 }
 
 std::vector<std::wstring> crashRecords(const std::wstring& directory) {

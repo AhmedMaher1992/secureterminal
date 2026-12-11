@@ -194,3 +194,13 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | WiX version | 5.0.2 (MS-RL), installed as a local .NET tool | No licence acceptance step; local tool path keeps the host clean |
 | Reproducibility | `/Brepro` for Release | Two builds of one commit give identical binaries; archive differences are metadata only |
 | Signing | Optional step with a certificate thumbprint | No certificate exists; keys never belong in the repository |
+
+# Phase 13 decisions (1.0.0-rc3)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Closing the socket after `ssh_disconnect` | `SshConnection::disconnect` keeps closing the socket itself, now through `net::closeSocketChecked`: it first asks Windows whether the handle is still a socket (`getsockopt SO_TYPE`); if not (`WSAENOTSOCK`), nothing is closed, a warning without data is logged and `SshConnection::doubleCloseCount()` goes up | libssh **0.11.1** (the version built and shipped) never closes a descriptor handed over with `SSH_OPTIONS_FD`, neither in `ssh_disconnect` nor in `ssh_free`, so one socket leaked per closed connection (Phase 12 soak). `test_ssh_integration::libsshLeavesAHandedOverSocketOpen` checks exactly that on the library and fails when a future libssh closes it; then the close here must be removed, because a second close could hit a handle that was meanwhile given to another socket (the check narrows that window but cannot close it) |
+| Generated key container | Keep libssh's (aes128-cbc, bcrypt 16 rounds); say so in the dialog and the guide with `ssh-keygen -p -a 100 -f <file>` | Writing our own OpenSSH key container would be new cryptographic code; re-encryption with OpenSSH is one command and was verified to keep working with SecureTerminal ([ssh/keys.md](ssh/keys.md)) |
+| Unsaved remote edits | Never deleted without a decision: a question at close, a manifest for the next start | rc2 deleted changes that were not uploaded when the browser closed ([sftp/remote-editing.md](sftp/remote-editing.md)) |
+| First tab without a shell | A failed local-shell pane with the error and a shell chooser; the loopback demo only on request | rc2 showed a canned "$ echo hello" that looked like a working shell |
+

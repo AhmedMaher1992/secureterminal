@@ -27,6 +27,19 @@ From the command line: `securet ssh://user@host --ssh-key %USERPROFILE%\.ssh\id_
 
 Afterwards the dialog shows the key's fingerprint and the public key line, each with a Copy button.
 
+**How the key file is encrypted.** SecureTerminal uses libssh to write the key, and libssh always encrypts it with
+**aes128-cbc** and the bcrypt key derivation with **16 rounds**; it cannot be told to use more. That is the same file
+format OpenSSH reads, but the current `ssh-keygen` default is stronger (aes256-ctr), and more rounds make guessing your
+passphrase slower if someone gets a copy of the file. To re-encrypt the key with OpenSSH (Windows includes it), run in
+a terminal, with the path the dialog showed:
+
+```
+ssh-keygen -p -a 100 -f %USERPROFILE%\.ssh\id_ed25519
+```
+
+It asks for the old passphrase and a new one (you can enter the same one again). SecureTerminal logs in with the
+re-encrypted key as before (tested). The dialog shows this command with the key's path.
+
 ## Putting the public key on a server
 
 * In the key dialog, pick a saved SSH session under **Saved session** and click **Install on Server...**, or

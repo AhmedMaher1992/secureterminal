@@ -101,6 +101,9 @@ public:
     // Convenience launchers (each is one controller call; placement is a new tab).
     // spec is "cmd", "powershell", "pwsh" or a path; empty opens the configured default shell.
     bool openLocalShell(const QString& spec, const QString& workingDirectory = {});
+    /// Phase 13: the first tab at start. When the shell cannot be found the tab still opens and shows the error with a
+    /// choice of other shells (the loopback demo is diagnostics-only).
+    void openFirstLocalShell(const QString& spec, const QString& workingDirectory = {});
     void openLoopbackDemo();
     bool openSsh(const st::ssh::SshSessionConfig& config);
     bool openSavedSession(const QString& sessionId, Placement placement = Placement::NewTab);

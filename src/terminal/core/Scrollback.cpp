@@ -53,11 +53,12 @@ char32_t decodeUtf8(const std::uint8_t*& p) noexcept {
 }  // namespace
 
 Scrollback::Scrollback(ClusterTable& clusters, std::size_t maxLines)
-    : m_clusters(clusters), m_maxLines(maxLines) {}
+    : m_clusters(clusters), m_maxLines(maxLines) {
+    m_lines.setLimit(maxLines);
+}
 
 std::size_t Scrollback::memoryBytes() const noexcept {
-    return m_chunks.size() * kChunkBytes + m_lines.size() * sizeof(LineRef) +
-           (m_spare ? kChunkBytes : 0);
+    return m_chunks.size() * kChunkBytes + m_lines.bytes() + (m_spare ? kChunkBytes : 0);
 }
 
 void Scrollback::setMaxLines(std::size_t maxLines) {
@@ -65,9 +66,51 @@ void Scrollback::setMaxLines(std::size_t maxLines) {
     while (m_lines.size() > m_maxLines) {
         evictFront();
     }
+    m_lines.setLimit(m_maxLines);
+}
+
+void Scrollback::LineIndex::push_back(const LineRef& ref) {
+    const std::size_t j = m_head + m_size;
+    const std::size_t block = blockOf(j);
+    if (block == m_blocks.size()) {
+        m_blocks.push_back(m_spare ? std::move(m_spare) : std::make_unique_for_overwrite<LineRef[]>(m_blockLines));
+    }
+    m_blocks[block][j - block * m_blockLines] = ref;
+    ++m_size;
+}
+
+void Scrollback::LineIndex::pop_front() {
+    --m_size;
+    if (++m_head == m_blockLines) {
+        m_head = 0;
+        if (m_blocks.size() > 1) {
+            m_spare = std::move(m_blocks.front());  // reused for the next block at the back
+            m_blocks.pop_front();
+        }
+    }
+}
+
+void Scrollback::LineIndex::pop_back() {
+    --m_size;
+    const std::size_t used = (m_head + m_size + m_blockLines - 1) / m_blockLines;  // blocks still holding lines
+    while (m_blocks.size() > std::max<std::size_t>(used, 1)) {
+        m_spare = std::move(m_blocks.back());
+        m_blocks.pop_back();
+    }
+}
+
+void Scrollback::LineIndex::setLimit(std::size_t maxLines) {
+    const std::size_t lines = maxLines >= kMaxBlockLines - 1 ? kMaxBlockLines : maxLines + 1;
+    if (lines == m_blockLines) return;
+    LineIndex fresh;
+    fresh.m_blockLines = lines;
+    for (std::size_t i = 0; i < m_size; ++i) fresh.push_back((*this)[i]);
+    *this = std::move(fresh);
 }
 
 Scrollback::Chunk Scrollback::newChunk() {
+    // The chunk freed by the last eviction is reused (one spare): without it every new chunk was a fresh heap block
+    // with fresh pages, and a scrolling flood with a 10,000-line history ran 6-8 % slower (Phase 13, measured).
     Chunk c;
     if (m_spare) {
         c.data = std::move(m_spare);
@@ -214,7 +257,8 @@ std::size_t Scrollback::recordSize(const std::uint8_t* record) noexcept {
 }
 
 void Scrollback::collectLinkIds(std::vector<bool>& used) const {
-    for (const LineRef& ref : m_lines) {
+    for (std::size_t line = 0; line < m_lines.size(); ++line) {
+        const LineRef& ref = m_lines[line];
         const std::uint8_t* record = m_chunks[ref.chunk - m_firstChunkSeq].data.get() + ref.offset;
         if ((record[6] & kFlagLinks) == 0) {
             continue;

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <random>
@@ -445,6 +446,39 @@ void scenarioF(bool quick) {
     std::printf("    sizeof(Cell) = %zu bytes\n", sizeof(Cell));
 }
 
+// Phase 13 (rc2 review 2.5): what one history line costs once the default 100,000-line history is full. Private
+// bytes of the process before and after filling a fresh Scrollback with 300,000 lines (the last 100,000 kept), divided
+// by the lines kept; the chunk bytes are known, so the rest is the line index (LineRef + its container overhead).
+double privateMB() {
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+    return static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
+}
+
+void scenarioI(const std::string& shape) {
+    // One fill per process (a second fill in the same process reuses the heap the first one freed).
+    const bool empty = shape == "empty";
+    std::printf("\n[I] History memory per line at a full default history (100,000 lines kept), %s lines\n", empty ? "empty" : "80-column ASCII");
+    const std::size_t kept = 100000;
+    const int pushed = 300000;  // the history turns over twice
+    TerminalHarness src(80, 24, 0);
+    src.feed("\x1b[2J\x1b[Hthe quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklm");
+    const std::vector<Cell> cells = empty ? std::vector<Cell>(80, Cell{})
+                                          : std::vector<Cell>(src.term().screen().row(0).cells.begin(), src.term().screen().row(0).cells.end());
+    ClusterTable clusters;
+    const double before = privateMB();
+    auto history = std::make_unique<Scrollback>(clusters, kept);
+    Timer timer;
+    for (int i = 0; i < pushed; ++i) history->push(cells, false);
+    const double seconds = timer.wallSeconds();
+    const double total = (privateMB() - before) * 1024.0 * 1024.0;
+    const double index = static_cast<double>(history->indexBytes());
+    const double text = static_cast<double>(history->memoryBytes()) - index;
+    std::printf("    %zu lines kept: %.1f bytes/line in total (process private bytes); text chunks %.1f (accounted); line index %.1f "
+                "accounted, %.1f measured (total minus text); push %.1f M lines/s\n",
+                history->size(), total / kept, text / kept, index / kept, (total - text) / kept, pushed / seconds / 1e6);
+}
+
 void scenarioG() {
     std::printf("\n[G] Resize cost with a full screen and 100k-line history\n");
     Terminal t({200, 60, 100000});
@@ -465,11 +499,14 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     bool quick = false;
     std::string only;
+    std::string shape = "ascii";  // scenario I (only with --only=I): ascii or empty
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--quick") == 0) {
             quick = true;
         } else if (std::strncmp(argv[i], "--only=", 7) == 0) {
             only = argv[i] + 7;
+        } else if (std::strncmp(argv[i], "--shape=", 8) == 0) {
+            shape = argv[i] + 8;
         }
     }
     std::printf("SecureTerminal engine benchmarks%s\n", quick ? " (quick mode: reduced sizes)" : "");
@@ -483,6 +520,7 @@ int main(int argc, char** argv) {
     if (enabled(only, 'F')) scenarioF(quick);
     if (enabled(only, 'G')) scenarioG();
     if (enabled(only, 'H')) scenarioH(quick);
+    if (only == "I") scenarioI(shape);
     std::printf("\npeak working set: %.0f MB, main-thread cpu time: %.1f s\n", peakWorkingSetMB(), cpuSeconds());
     return 0;
 }

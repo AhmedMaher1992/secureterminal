@@ -31,13 +31,18 @@ or size in **Sessions > Terminal Profiles...**.
 **Tools > Options...** to *Debug* and look at `securet.log`. If the session database cannot be opened, SecureTerminal
 starts without saved sessions and leaves the file untouched.
 
+**The first tab says the shell could not be started.** The shell chosen with `--shell` or under *Default shell* in
+**Tools > Options...** was not found (`--shell cmd.exe`, `powershell.exe` and `pwsh.exe` mean the same as `cmd`,
+`powershell` and `pwsh`). The tab shows the message and a bar above it: pick another shell and click **Start**, or
+click **Other Program...** to choose an `.exe`.
+
 **SecureTerminal closed unexpectedly (crash).** It writes two files into the log folder: `crash-<date>-<number>.txt`,
 a short record (version, time, the kind of error and where it happened), and `crash-<date>-<number>.dmp`, a memory
 snapshot of the program's threads for the developers. Nothing is sent anywhere. At the next start SecureTerminal tells
 you once where they are and offers to open the folder. The text record never contains terminal content, passwords or
 folder names. The `.dmp` file can contain fragments of what the program was handling at that moment (for example a
 line of terminal output), so look at what you share; the `.txt` file alone already helps. You can delete both files at
-any time.
+any time. Only the newest 10 pairs are kept; older ones are deleted at start.
 
 **Something is shown that you did not expect.** **Help > About SecureTerminal** shows the exact version and build.
 Report problems with that text and the relevant part of `securet.log` (it contains no passwords or typed input).

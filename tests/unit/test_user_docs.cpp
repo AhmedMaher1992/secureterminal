@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTemporaryDir>
@@ -23,6 +24,7 @@
 #ifdef ST_HAVE_SSH
 #include "ui/KeyGenDialog.h"
 #include "ui/SftpBrowser.h"
+#include "ui/UnsavedEdits.h"
 #endif
 #include "ui/ShortcutRegistry.h"
 
@@ -207,6 +209,41 @@ private slots:
                 problems << QStringLiteral("%1 does not link %2").arg(QString::fromLatin1(p.from), QString::fromLatin1(p.page));
             }
         }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
+    }
+
+    // Phase 13: what the rc2 review changed is in the guide with the words the program uses.
+    void phase13ChangesAreDocumented() {
+        const auto read = [](const QString& rel) {
+            QFile f(QStringLiteral(ST_DOCS_DIR "/") + rel);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).simplified() : QString();
+        };
+        const QString keys = read(QStringLiteral("docs/user/ssh-keys-agent.md"));
+        const QString sftp = read(QStringLiteral("docs/user/sftp.md"));
+        QStringList problems;
+        const auto mention = [&](const QString& doc, const QString& docName, const QString& text) {
+            if (!doc.contains(text)) problems << QStringLiteral("%1 does not mention \"%2\"").arg(docName, text);
+        };
+        // 2.4: the key container libssh writes, and how to re-encrypt it with more rounds.
+        mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("aes128-cbc"));
+        mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("ssh-keygen -p -a 100 -f"));
+#ifdef ST_HAVE_SSH
+        // 1.2: the question about edited files that were not uploaded, with the buttons the box shows.
+        QMessageBox* box = st::ui::askAboutUnsavedEdits(nullptr, {}, QString(), [](const st::ui::UnsavedEditsAnswer&) {});
+        for (const auto* b : box->buttons()) {
+            const QString t = clean(b->text());
+            if (t == QStringLiteral("Cancel")) continue;
+            mention(sftp, QStringLiteral("sftp.md"), QStringLiteral("**%1**").arg(t));
+        }
+        box->setAttribute(Qt::WA_DeleteOnClose, false);
+        box->close();
+        delete box;
+        QMessageBox* offer = st::ui::offerRecoveredEdits(nullptr, {{QString(), QString(), QString(), QStringLiteral("x.txt"), false}});
+        for (const auto* b : offer->buttons()) mention(sftp, QStringLiteral("sftp.md"), QStringLiteral("**%1**").arg(clean(b->text())));
+        offer->setAttribute(Qt::WA_DeleteOnClose, false);
+        offer->close();
+        delete offer;
+#endif
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
     }
 

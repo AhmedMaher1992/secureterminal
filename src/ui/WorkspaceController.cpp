@@ -343,17 +343,18 @@ std::optional<PaneId> WorkspaceController::openSaved(const QString& sessionId, P
     return id;
 }
 
-std::optional<PaneId> WorkspaceController::openLocal(const QString& spec, Placement placement, const QString& workingDirectory) {
+std::optional<PaneId> WorkspaceController::openLocal(const QString& spec, Placement placement, const QString& workingDirectory,
+                                                     bool keepFailedPane) {
     const auto shell = resolveShell(spec);
     if (!shell) {
         emit errorOccurred(tr("Shell '%1' is not installed or could not be found.").arg(spec.isEmpty() ? tr("(default)") : spec));
         ST_WARN("workspace", "requested shell not found");
-        return std::nullopt;
+        if (!keepFailedPane) return std::nullopt;
     }
     Pane seed;
     seed.kind = PaneKind::LocalShell;
     seed.localSpec = toStd(spec.trimmed());
-    seed.title = QString::fromStdWString(shell->displayName).toStdString();
+    seed.title = shell ? QString::fromStdWString(shell->displayName).toStdString() : tr("No shell").toStdString();
     Origin origin;
     origin.workingDirectory = workingDirectory;
     const auto id = place(std::move(seed), placement, std::move(origin));
@@ -477,8 +478,52 @@ std::optional<PaneId> WorkspaceController::splitActivePane(SplitDirection direct
 
 // -------------------------------------------------------------- launching
 
+std::vector<std::pair<QString, QString>> WorkspaceController::shellChoices() const {
+    std::vector<std::pair<QString, QString>> out;
+    for (const auto& s : m_shells) {
+        QString spec;
+        switch (s.type) {
+            case st::shell::ShellType::Cmd: spec = QStringLiteral("cmd"); break;
+            case st::shell::ShellType::WindowsPowerShell: spec = QStringLiteral("powershell"); break;
+            case st::shell::ShellType::PowerShell: spec = QStringLiteral("pwsh"); break;
+            default: spec = QString::fromStdWString(s.executablePath); break;
+        }
+        out.emplace_back(QString::fromStdWString(s.displayName), spec);
+    }
+    return out;
+}
+
+bool WorkspaceController::offersShellChoice(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    return p != nullptr && p->kind == PaneKind::LocalShell && p->status == PaneStatus::Failed && !m_shuttingDown;
+}
+
+bool WorkspaceController::switchShell(PaneId pane, const QString& spec) {
+    Pane* p = m_ws.pane(pane);
+    if (p == nullptr || p->kind != PaneKind::LocalShell || terminal(pane) == nullptr || m_shuttingDown) return false;
+    const auto shell = resolveShell(spec);
+    if (!shell) {
+        emit errorOccurred(tr("Shell '%1' is not installed or could not be found.").arg(spec));
+        return false;
+    }
+    ST_INFO("workspace", "pane {}: starting another shell after a failure", pane);
+    const TabId tab = p->tab;
+    p->localSpec = toStd(spec.trimmed());
+    p->title = QString::fromStdWString(shell->displayName).toStdString();
+    destroyTerminal(pane);
+    p->status = PaneStatus::Idle;
+    createTerminalFor(pane);
+    emit layoutChanged(tab);
+    emit tabAppearanceChanged(tab);
+    if (m_ws.activePane() == pane) emit activePaneChanged(tab, pane);
+    launch(pane);
+    return true;
+}
+
 std::optional<st::shell::ShellInfo> WorkspaceController::resolveShell(const QString& spec) const {
-    const QString key = spec.trimmed().toLower();
+    QString key = spec.trimmed().toLower();
+    // Phase 13: "cmd.exe", "powershell.exe" and "pwsh.exe" are the short names, not paths relative to the current folder.
+    if (key == QStringLiteral("cmd.exe") || key == QStringLiteral("powershell.exe") || key == QStringLiteral("pwsh.exe")) key.chop(4);
     if (key.isEmpty()) {
         if (m_manager != nullptr) {
             if (auto s = m_manager->applicationSettings(); s.ok()) {

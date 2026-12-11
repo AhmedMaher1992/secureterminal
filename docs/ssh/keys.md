@@ -78,7 +78,7 @@ Windows' own `ssh-keygen` reads the generated (user-only) key file too (`test_ke
 | An existing key is destroyed | `CREATE_NEW`; existing key or `.pub` refused in the dialog; failed `.pub` removes only the file this call created |
 | Unencrypted key by accident | Explicit checkbox plus a warning that defaults to No |
 | Passphrase leaks to disk or logs | Never stored by the generator; SecureString; fields cleared; `KeyGen.cpp`, `AuthorizedKeys.cpp`, `KeyGenDialog.cpp` and `SftpService::installPublicKey` write no log lines at all |
-| Weak encryption of the key container | bcrypt KDF with 16 rounds and aes128-cbc (libssh's fixed choice); a strong passphrase is what protects the file. Open item: re-export with more rounds when libssh offers it |
+| Weak encryption of the key container | bcrypt KDF with 16 rounds and aes128-cbc (libssh's fixed choice); a strong passphrase is what protects the file. The dialog and the guide give `ssh-keygen -p -a 100 -f <file>` (Phase 13) |
 | authorized_keys is truncated or rewritten | Append-only (`O_APPEND`, no `O_TRUNC`), exclusive create, post-write comparison of every old byte |
 | A duplicate line | Type+blob match on every non-comment line, regardless of options and comment |
 | A pasted or chosen file injects extra lines or options | Strict single-line parser: no options, no control characters, the blob's embedded type must match |
@@ -88,6 +88,10 @@ Windows' own `ssh-keygen` reads the generated (user-only) key file too (`test_ke
 
 ## Open items
 
-- libssh 0.11.1 encrypts exported keys with aes128-cbc and 16 bcrypt rounds and cannot be told otherwise. OpenSSH's
-  `ssh-keygen -p -a 100` can re-encrypt the file with more rounds if a user wants it.
+- Decision (Phase 13): libssh 0.11.1's container is kept (aes128-cbc, bcrypt with 16 rounds; libssh has no option
+  for either), and no container of our own is written: a second implementation of the OpenSSH key format and its KDF
+  would be new security-critical code for a gain the user can get with one command. The dialog's result and the user
+  guide say what the container is and give `ssh-keygen -p -a 100 -f <file>`. `test_keys_docker::reencryptedKeyStillLogsIn`
+  re-encrypts a generated key with Windows' `ssh-keygen -p -a 100` (result: aes256-ctr, bcrypt, 100 rounds) and logs in
+  with it from SecureTerminal against the OpenSSH container; the old passphrase no longer works.
 - ECDSA and security-key (sk-*) generation are not offered.

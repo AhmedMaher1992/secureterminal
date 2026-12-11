@@ -2,6 +2,7 @@
 // The server's own ssh-keygen must read every generated key (and must not read an encrypted one without the
 // passphrase); installing appends exactly one line and keeps every existing byte; login with the new key works.
 // Skips itself when Docker is not running.
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -92,6 +93,42 @@ class TestKeysDocker : public QObject {
     std::optional<SftpOperationResult> install(Rig& rig, const std::string& line) {
         return rig.result(rig.service->installPublicKey(line), 60000);
     }
+    /// "<cipher> <kdf> <rounds>" of an OpenSSH private key file (the header fields are not encrypted).
+    static QString container(const QString& path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        QByteArray b64;
+        for (const QByteArray& line : f.readAll().split('\n')) {
+            if (!line.startsWith("-----")) b64 += line.trimmed();
+        }
+        const QByteArray blob = QByteArray::fromBase64(b64);
+        int pos = static_cast<int>(qstrlen("openssh-key-v1")) + 1;
+        const auto u32 = [&](int at) {
+            return at + 4 <= blob.size() ? (static_cast<quint32>(static_cast<uchar>(blob[at])) << 24) | (static_cast<quint32>(static_cast<uchar>(blob[at + 1])) << 16) |
+                                               (static_cast<quint32>(static_cast<uchar>(blob[at + 2])) << 8) | static_cast<quint32>(static_cast<uchar>(blob[at + 3]))
+                                         : 0u;
+        };
+        const auto str = [&](QByteArray& out) {
+            const quint32 n = u32(pos);
+            out = blob.mid(pos + 4, static_cast<int>(n));
+            pos += 4 + static_cast<int>(n);
+        };
+        QByteArray cipher, kdf, options;
+        str(cipher);
+        str(kdf);
+        str(options);
+        quint32 rounds = 0;
+        if (options.size() >= 8) {
+            const quint32 saltLen = (static_cast<quint32>(static_cast<uchar>(options[0])) << 24) | (static_cast<quint32>(static_cast<uchar>(options[1])) << 16) |
+                                    (static_cast<quint32>(static_cast<uchar>(options[2])) << 8) | static_cast<quint32>(static_cast<uchar>(options[3]));
+            const int at = 4 + static_cast<int>(saltLen);
+            if (at + 4 <= options.size()) {
+                rounds = (static_cast<quint32>(static_cast<uchar>(options[at])) << 24) | (static_cast<quint32>(static_cast<uchar>(options[at + 1])) << 16) |
+                         (static_cast<quint32>(static_cast<uchar>(options[at + 2])) << 8) | static_cast<quint32>(static_cast<uchar>(options[at + 3]));
+            }
+        }
+        return QStringLiteral("%1 %2 %3").arg(QString::fromLatin1(cipher), QString::fromLatin1(kdf)).arg(rounds);
+    }
     bool canLogIn(const QString& privatePath, const char* passphrase) {
         Rig rig(config(privatePath), std::make_shared<st::security::InMemoryHostKeyStore>(), interaction(passphrase));
         return rig.ready(60000);
@@ -175,6 +212,29 @@ private slots:
         QVERIFY(!canLogIn(m.privatePath, "not the passphrase"));
         QVERIFY(canLogIn(m_key->privatePath, nullptr));  // the existing key still works
         QCOMPARE(m_server.exec(QStringLiteral("stat -c %a '%1'").arg(authorizedKeys())).out.trimmed(), QByteArray("600"));
+    }
+
+    // Phase 13 (rc2 review 2.4): libssh's container (aes128-cbc, bcrypt 16 rounds) is kept; the user guide tells users
+    // to run `ssh-keygen -p -a 100 -f <file>`. A key re-encrypted that way still logs in from SecureTerminal.
+    void reencryptedKeyStillLogsIn() {
+        const QString keygen = keygenPath();
+        if (keygen.isEmpty()) QSKIP("ssh-keygen (Windows OpenSSH) not found");
+        const Made m = makeKey(KeyAlgorithm::Ed25519, kPass);
+        Rig rig(config(m_key->privatePath), std::make_shared<st::security::InMemoryHostKeyStore>(), interaction());
+        QVERIFY(rig.ready(60000));
+        const auto r = install(rig, m.publicLine);
+        QVERIFY(r && !r->error);
+        QCOMPARE(container(m.privatePath), QStringLiteral("aes128-cbc bcrypt 16"));
+        QProcess p;
+        p.start(keygen, {QStringLiteral("-p"), QStringLiteral("-a"), QStringLiteral("100"), QStringLiteral("-f"), QDir::toNativeSeparators(m.privatePath),
+                         QStringLiteral("-P"), QString::fromLatin1(kPass), QStringLiteral("-N"), QStringLiteral("New-Passphrase 100")});
+        QVERIFY(p.waitForFinished(60000));
+        QVERIFY2(p.exitCode() == 0, (p.readAllStandardError() + p.readAllStandardOutput()).constData());
+        const QString after = container(m.privatePath);
+        qInfo("after ssh-keygen -p -a 100: %s", qPrintable(after));
+        QVERIFY(after.endsWith(QStringLiteral(" bcrypt 100")));
+        QVERIFY(canLogIn(m.privatePath, "New-Passphrase 100"));
+        QVERIFY(!canLogIn(m.privatePath, kPass));
     }
 
     void keepsAFileWithoutFinalNewlineIntact() {

@@ -172,6 +172,19 @@ private slots:
         QVERIFY(!moved.valid());
         UniqueSocket owner(released);  // closes on destruction
     }
+    // Phase 13 (rc2 review 2.3): a second close of the same socket is detected instead of hitting whatever handle the
+    // system may have given out meanwhile.
+    void closeSocketCheckedDetectsADoubleClose() {
+        WSADATA d;
+        WSAStartup(MAKEWORD(2, 2), &d);
+        const SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        QVERIFY(s != INVALID_SOCKET);
+        int error = 0;
+        QCOMPARE(closeSocketChecked(static_cast<SocketHandle>(s), &error), CloseResult::Closed);
+        QCOMPARE(closeSocketChecked(static_cast<SocketHandle>(s), &error), CloseResult::NotASocket);
+        QCOMPARE(error, WSAENOTSOCK);
+    }
+
     void waiterWakesAndTimesOut() {
         SocketWaiter w;
         QElapsedTimer t;

@@ -5,6 +5,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QElapsedTimer>
+#include <QLabel>
 #include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -238,6 +239,14 @@ private slots:
         QVERIFY2(isUserOnlyFile(path.toStdWString(), &why), why.c_str());
         QCOMPARE(readAll(path + QStringLiteral(".pub")), dialog.publicKey().toUtf8() + "\n");
         QVERIFY(readAll(path).startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"));
+        // Phase 13 (rc2 review 2.4): the result says how the key file is encrypted and how to strengthen it.
+        {
+            QString shown;
+            for (const auto* l : dialog.findChildren<QLabel*>()) shown += l->text() + QLatin1Char('\n');
+            for (const char* needed : {"aes128-cbc", "bcrypt", "16 rounds", "ssh-keygen -p -a 100 -f"}) {
+                QVERIFY2(shown.contains(QLatin1String(needed)), qPrintable(QStringLiteral("the result does not say \"%1\":\n%2").arg(QLatin1String(needed), shown)));
+            }
+        }
         QCOMPARE(privateKeyTextIsEncrypted(readAll(path).toStdString()), std::optional<bool>(true));
         QVERIFY(dialog.publicKey().endsWith(QStringLiteral(" dialog@test")));
         QVERIFY(dialog.fingerprint().startsWith(QStringLiteral("SHA256:")));

@@ -7,7 +7,9 @@
 //   * terminal text keeps a configurable padding from the pane's edges (Options > Terminal padding), and mouse
 //     positions map to the right cells with it;
 //   * the terminal's scroll bar takes the terminal's colours instead of a light platform strip.
+#include <QComboBox>
 #include <QDialog>
+#include <QPushButton>
 #include <QLabel>
 #include <QScreen>
 #include <QVBoxLayout>
@@ -31,6 +33,7 @@
 #include "ui/Preferences.h"
 #include "ui/SessionBrowser.h"
 #include "ui/WorkspaceController.h"
+#include "ui/ActiveTerminal.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalPalette.h"
 #include "ui/terminal/TerminalView.h"
@@ -63,6 +66,21 @@ bool menuPathExists(QMenuBar* bar, const QString& path) {
 }
 
 }  // namespace
+
+// Phase 13: the visible text of a pane's terminal.
+QString paneText(MainWindow& w, st::workspace::PaneId pane) {
+    const auto* t = w.controller().terminal(pane);
+    if (t == nullptr) return {};
+    const st::term::Terminal& term = t->session()->terminal();
+    std::string out;
+    for (int r = 0; r < term.rows(); ++r) {
+        for (const st::term::Cell& c : term.screen().row(r).cells) {
+            if (!c.isContinuation()) st::term::appendCellText(out, c, term.clusters());
+        }
+        // rows are joined without a separator: a wrapped message continues on the next row
+    }
+    return QString::fromStdString(out);
+}
 
 class FirstRunUiTest : public QObject {
     Q_OBJECT
@@ -258,6 +276,37 @@ private slots:
         const QString light = view.verticalScrollBar()->styleSheet();
         QVERIFY(light.contains(QColor::fromRgba(TerminalPalette::light().background).name()));
         QVERIFY(dark != light);
+    }
+
+    // Phase 13 (rc2 review 2.1): a first tab whose shell cannot be started shows the error and offers the shells that
+    // exist; picking one starts it in the same pane.
+    void failedShellOffersOtherShells() {
+        auto m = manager();
+        st::app::Settings settings(m_dir.filePath(QStringLiteral("shell.ini")));
+        MainWindow w(settings);
+        w.setSessionManager(m.get());
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        w.openFirstLocalShell(QStringLiteral("C:\\does\\not\\exist\\shell.exe"));
+        QCOMPARE(w.controller().workspace().tabs().size(), std::size_t{1});
+        const auto frame = [&w]() -> st::ui::PaneFrame* {
+            const auto frames = w.findChildren<st::ui::PaneFrame*>();
+            return frames.size() == 1 ? frames.first() : nullptr;
+        };
+        QTRY_VERIFY(frame() != nullptr && frame()->shellBar()->isVisible());
+        const st::workspace::PaneId pane = frame()->paneId();
+        QCOMPARE(w.controller().workspace().pane(pane)->status, st::workspace::PaneStatus::Failed);
+        QTRY_VERIFY2(paneText(w, pane).contains(QStringLiteral("not installed or could not be found")), qPrintable(paneText(w, pane).simplified()));
+        QVERIFY(!paneText(w, pane).contains(QStringLiteral("echo hello")));
+        const int cmd = frame()->shellChoice()->findData(QStringLiteral("cmd"));
+        QVERIFY2(cmd >= 0, "cmd is not offered");
+        frame()->shellChoice()->setCurrentIndex(cmd);
+        frame()->shellStart()->click();
+        QTRY_VERIFY_WITH_TIMEOUT(w.controller().workspace().pane(pane)->status != st::workspace::PaneStatus::Failed &&
+                                     w.controller().workspace().pane(pane)->status != st::workspace::PaneStatus::Idle, 15000);
+        QTRY_VERIFY(frame() != nullptr && !frame()->shellBar()->isVisible());
+        QCOMPARE(QString::fromStdString(w.controller().workspace().pane(pane)->localSpec), QStringLiteral("cmd"));
+        w.close();
     }
 };
 

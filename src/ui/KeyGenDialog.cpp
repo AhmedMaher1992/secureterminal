@@ -353,10 +353,17 @@ void KeyGenDialog::finish(Outcome& outcome) {
     m_fingerprint = outcome.fingerprint;
     m_writtenPath = QString::fromStdWString(outcome.privatePath);
     m_status->setText(tr("Key created."));
-    m_files->setText(tr("Private key: %1 (OpenSSH format, %2; only your account can open it)\nPublic key: %3")
-                         .arg(m_writtenPath,
-                              outcome.encrypted ? tr("encrypted with your passphrase") : tr("NOT encrypted"),
-                              QString::fromStdWString(outcome.publicPath)));
+    QString files = tr("Private key: %1 (OpenSSH format, %2; only your account can open it)\nPublic key: %3")
+                        .arg(m_writtenPath,
+                             outcome.encrypted ? tr("encrypted with your passphrase") : tr("NOT encrypted"),
+                             QString::fromStdWString(outcome.publicPath));
+    if (outcome.encrypted) {
+        // Phase 13: libssh's fixed container is kept; say what it is and how to strengthen it (docs/ssh/keys.md).
+        files += tr("\nThe key file is encrypted the way libssh writes it: aes128-cbc with bcrypt, 16 rounds. To make guessing "
+                    "the passphrase slower, re-encrypt it with OpenSSH (it then uses aes256-ctr):\nssh-keygen -p -a 100 -f \"%1\"")
+                     .arg(m_writtenPath);
+    }
+    m_files->setText(files);
     m_fingerprintEdit->setText(m_fingerprint);
     m_publicEdit->setPlainText(m_publicKey);
     m_result->setVisible(true);

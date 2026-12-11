@@ -49,6 +49,11 @@ private:
     SocketHandle m_socket = kInvalidSocket;
 };
 
+/// Phase 13: closes a socket and says what happened. NotASocket means the handle was no longer a socket (someone
+/// closed it already); nothing is closed then. Used where another library might also close the handle.
+enum class CloseResult { Closed, NotASocket, Failed };
+[[nodiscard]] CloseResult closeSocketChecked(SocketHandle s, int* error = nullptr) noexcept;
+
 struct ConnectOptions {
     std::string host;  // name or IPv4/IPv6 literal (no brackets)
     std::uint16_t port = 22;

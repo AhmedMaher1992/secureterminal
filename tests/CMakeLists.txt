@@ -430,6 +430,11 @@ if(WIN32)
     target_compile_definitions(test_crash_handler PRIVATE ST_SECURET_EXE="$<TARGET_FILE:securet>" ST_QT_PLUGINS="${_qt_plugins_crash}")
     add_dependencies(test_crash_handler securet)
     set_tests_properties(test_crash_handler PROPERTIES TIMEOUT 600)
+    # Phase 13: the first tab when its shell cannot be started, and shell names with ".exe" (runs securet.exe).
+    st_add_test(test_startup)
+    target_compile_definitions(test_startup PRIVATE ST_SECURET_EXE="$<TARGET_FILE:securet>" ST_QT_PLUGINS="${_qt_plugins_crash}")
+    add_dependencies(test_startup securet)
+    set_tests_properties(test_startup PROPERTIES TIMEOUT 600)
 endif()
 
 # Phase 12 part 3.2: soak tool (60 minutes, 12 panes, Docker; not a CTest entry).

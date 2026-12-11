@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -119,6 +121,8 @@ public:
     /// request of openTerminalChannel was accepted; at most kMaxAgentChannels open at once).
     [[nodiscard]] std::vector<std::unique_ptr<SshChannel>> takeAgentChannels();
     static constexpr std::size_t kMaxAgentChannels = 16;
+    /// Phase 13: how often disconnect() found the socket already closed after ssh_disconnect (0 with libssh 0.11.1).
+    [[nodiscard]] static int doubleCloseCount() noexcept { return s_doubleCloses.load(); }
     /// A channel returned by takeAgentChannels() was closed (frees a slot).
     void agentChannelClosed() noexcept;
 
@@ -158,6 +162,7 @@ public:
     void disconnect() noexcept;
 
 private:
+    static std::atomic<int> s_doubleCloses;
     friend class SshChannel;
     struct WaitState {
         bool timedOut = false;

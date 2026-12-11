@@ -1,6 +1,9 @@
 #include "ui/WorkspaceView.h"
 
 #include <QApplication>
+#include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
 #include <QEvent>
 #include <QIcon>
 #include <QHBoxLayout>
@@ -104,6 +107,41 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     connect(recordStop, &QPushButton::clicked, this, &PaneFrame::stopRecordingRequested);
     m_recordBar->hide();
     layout->addWidget(m_recordBar);
+    // Phase 13: a local shell that could not be started; another one can be picked here.
+    m_shellBar = new QWidget(this);
+    m_shellBar->setObjectName(QStringLiteral("shellBar"));
+    auto* shellLayout = new QHBoxLayout(m_shellBar);
+    shellLayout->setContentsMargins(6, 2, 6, 2);
+    auto* shellText = new QLabel(tr("The shell could not be started. Start &another shell:"), m_shellBar);
+    m_shellChoice = new QComboBox(m_shellBar);
+    m_shellChoice->setObjectName(QStringLiteral("shellChoice"));
+    m_shellChoice->setAccessibleName(tr("Shell to start"));
+    shellText->setBuddy(m_shellChoice);
+    m_shellStart = new QPushButton(tr("&Start"), m_shellBar);
+    m_shellStart->setObjectName(QStringLiteral("shellStart"));
+    auto* shellOther = new QPushButton(tr("&Other Program..."), m_shellBar);
+    shellOther->setObjectName(QStringLiteral("shellOther"));
+    shellLayout->addWidget(shellText);
+    shellLayout->addWidget(m_shellChoice, 1);
+    shellLayout->addWidget(m_shellStart);
+    shellLayout->addWidget(shellOther);
+    connect(m_shellStart, &QPushButton::clicked, this, [this] {
+        const QString spec = m_shellChoice->currentData().toString();
+        if (!spec.isEmpty()) emit shellChosen(spec);
+    });
+    connect(shellOther, &QPushButton::clicked, this, [this] {
+        const QString program = QFileDialog::getOpenFileName(this, tr("Shell Program"), QString(), tr("Programs (*.exe)"));
+        if (!program.isEmpty()) emit shellChosen(QDir::toNativeSeparators(program));
+    });
+    m_shellBar->hide();
+    layout->insertWidget(0, m_shellBar);
+}
+
+void PaneFrame::setShellChoices(const std::vector<std::pair<QString, QString>>& choices, bool show) {
+    m_shellChoice->clear();
+    for (const auto& [name, spec] : choices) m_shellChoice->addItem(name, spec);
+    m_shellStart->setEnabled(m_shellChoice->count() > 0);
+    m_shellBar->setVisible(show);
 }
 
 void PaneFrame::setMacroRunner(MacroRunner* runner) {
@@ -292,6 +330,9 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
             f->setReconnectScheduler(m_controller.reconnectScheduler(pane));
         }
     });
+    connect(&m_controller, &WorkspaceController::paneStatusChanged, this, [this](PaneId pane, PaneStatus) {
+        if (PaneFrame* f = frameFor(pane)) f->setShellChoices(m_controller.shellChoices(), m_controller.offersShellChoice(pane));
+    });
     connect(&m_controller, &WorkspaceController::tabAppearanceChanged, this, &WorkspaceView::updateAppearance);
     connect(&m_controller, &WorkspaceController::tabMoved, this, [this](TabId tab, int index) {
         const int from = m_tabs->indexOf(pageFor(tab));
@@ -408,7 +449,9 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         frame->setLogonRunner(m_controller.logonRunner(node.pane));
         frame->setMacroRunner(m_controller.macroRunner(node.pane));
         frame->setRecording(m_controller.recordingPane() == node.pane);
-        connect(frame, &PaneFrame::stopRecordingRequested, this, &WorkspaceView::stopRecordingRequested);
+        frame->setShellChoices(m_controller.shellChoices(), m_controller.offersShellChoice(node.pane));
+        connect(frame, &PaneFrame::stopRecordingRequested, this, &WorkspaceView::stopRecordingRequested, Qt::UniqueConnection);
+        connect(frame, &PaneFrame::shellChosen, this, &WorkspaceView::onShellChosen, Qt::UniqueConnection);
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
             frame->setCleartext(t->unencrypted(), t->securityNote());
@@ -510,4 +553,14 @@ void WorkspaceView::updateAppearance(TabId tab) {
     m_tabs->setTabToolTip(i, QStringLiteral("%1 \u2014 %2").arg(title, QString::fromLatin1(toString(status))));
 }
 
+}  // namespace st::ui
+
+namespace st::ui {
+void WorkspaceView::onShellChosen(const QString& spec) {
+    auto* frame = qobject_cast<PaneFrame*>(sender());
+    if (frame == nullptr) return;
+    const PaneId pane = frame->paneId();
+    // Deferred: switching the shell replaces the frame's terminal view and rebuilds the layout.
+    QMetaObject::invokeMethod(this, [this, pane, spec] { (void)m_controller.switchShell(pane, spec); }, Qt::QueuedConnection);
+}
 }  // namespace st::ui

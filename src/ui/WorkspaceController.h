@@ -109,8 +109,16 @@ public:
 
     // ---- launching. Return the pane id, or nullopt (with errorOccurred) when nothing could be created.
     std::optional<st::workspace::PaneId> openSaved(const QString& sessionId, Placement placement = Placement::NewTab);
+    /// `keepFailedPane` (Phase 13, the first tab): when the shell cannot be found, the pane is created anyway and shows
+    /// the error with a choice of other shells (switchShell) instead of returning nullopt.
     std::optional<st::workspace::PaneId> openLocal(const QString& spec, Placement placement = Placement::NewTab,
-                                                   const QString& workingDirectory = {});
+                                                   const QString& workingDirectory = {}, bool keepFailedPane = false);
+    /// Phase 13: the shells that can be offered in place of one that failed: (display name, spec) pairs.
+    [[nodiscard]] std::vector<std::pair<QString, QString>> shellChoices() const;
+    /// Phase 13: a local-shell pane whose shell could not be started offers other shells.
+    [[nodiscard]] bool offersShellChoice(st::workspace::PaneId pane) const;
+    /// Phase 13: starts `spec` (a short name or a program path) in place of a local shell that failed, in the same pane.
+    bool switchShell(st::workspace::PaneId pane, const QString& spec);
     std::optional<st::workspace::PaneId> openSsh(const st::ssh::SshSessionConfig& config, Placement placement = Placement::NewTab);
     std::optional<st::workspace::PaneId> openLoopback(Placement placement = Placement::NewTab);
     /// Quick Connect for the Phase 10 protocols (unsaved; nothing is stored, no secrets).

@@ -513,6 +513,20 @@ std::vector<Entry> entries() {
         env.prepareWorkspace();
         return env.window().buttonBar();
     });
+    // Phase 13: the first tab when its shell cannot be started (error and shell chooser instead of the demo).
+    add(QStringLiteral("shell-not-found"), QStringLiteral("A local shell that could not be started: the message and another shell to pick"), false,
+        [](Env& env) -> QWidget* {
+            env.window().openFirstLocalShell(QStringLiteral("C:\\Tools\\missing-shell.exe"));
+            st::ui::PaneFrame* frame = nullptr;
+            waitFor([&] {
+                for (auto* f : env.window().findChildren<st::ui::PaneFrame*>()) {
+                    if (f->shellBar()->isVisible()) frame = f;
+                }
+                return frame != nullptr;
+            }, 10000);
+            settle(500);  // the message is parsed into the terminal
+            return frame;
+        });
     add(QStringLiteral("not-encrypted-strip"), QStringLiteral("Telnet pane with the permanent 'not encrypted' strip"), false, [](Env& env) -> QWidget* {
         env.prepareWorkspace();
         for (auto* f : env.window().findChildren<st::ui::PaneFrame*>()) {

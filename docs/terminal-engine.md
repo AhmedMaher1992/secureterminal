@@ -43,13 +43,24 @@ Two designs were considered and measured (benchmark F in [performance.md](perfor
 
 The live screen is tiny (80x24x16 B = 30 KB), so its cell size is irrelevant to memory; direct
 colors keep the hot path simple. Memory only matters for history, so history uses its own format: UTF-8
-text plus sparse style runs, trailing blanks trimmed, in 256 KB chunks. Measured: **84 B per line**
+text plus sparse style runs, trailing blanks trimmed, in 256 KB chunks (128 KiB since Phase 13). Measured: **84 B per line**
 (15x smaller than design 1), 80 MB for 1,000,000 lines, with push throughput higher than design 1.
 
 Packed line layout: `u16 cells | u16 textBytes | u16 runs | u8 flags | u8 pad | text | runs[12 B each]`.
 A line in the default style stores no runs. Lines live back to back in chunks; eviction frees whole chunks
 as they empty (one spare chunk is kept to avoid allocator churn). Appending is O(line length), reading a line
 by index is O(1) plus decode (~0.25 us), and there is no per-line heap allocation.
+
+**Phase 13 (history memory).** Measured with `bench_terminal --only=I` (Release, one fill per process, a full default
+history of 100,000 lines after 300,000 pushes): rc2 cost 121.2-121.9 bytes per 80-column ASCII line and 41.0-41.9 per
+empty line, of which 28-30 bytes were the line index, a `std::deque<LineRef>` (MSVC allocates one heap block per two
+8-byte elements plus a map entry). The index is now a ring of fixed blocks of 4,094 `LineRef`s (32,752 bytes: with the
+Windows heap's 16-byte header exactly 32 KiB, which the heap stores without overhead; 8 KiB and 16 KiB blocks cost 36 %
+more, measured), recycled through one spare block; a history with a smaller limit uses blocks of limit + 1 lines. Text
+chunks are 128 KiB less 16 bytes (a 256 KiB request cost 2 % more; the spare chunk now costs 1.3 instead of 2.6 bytes per
+line; the widest line the engine holds, 4,096 columns with a style and a link on every cell, is about 81 KB). After:
+99.0-99.3 bytes per ASCII line, 18.8 per empty line, index 8.3-8.9 measured (8.5 accounted). Scrolling, history decode,
+resize reflow, search and the flood benchmark are not slower (interleaved runs; numbers in docs/phase13-report.md).
 
 ## Stable line ids
 

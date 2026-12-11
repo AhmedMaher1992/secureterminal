@@ -43,6 +43,68 @@ std::string textOf(const std::vector<Cell>& cells, const ClusterTable& clusters)
 class TestScrollback : public QObject {
     Q_OBJECT
 private slots:
+    // Phase 13 (rc2 review 2.5): the line index keeps order across its wrap-around, through evictions, popBack, a lower
+    // and a higher line limit, and clear.
+    void lineIndexKeepsOrderAcrossWrapAndLimitChanges() {
+        ClusterTable clusters;
+        Scrollback sb(clusters, 1500);
+        const auto text = [&](std::size_t i) {
+            std::vector<Cell> out;
+            bool w = false;
+            return sb.read(i, out, w) ? textOf(out, clusters) : std::string("<none>");
+        };
+        for (int i = 0; i < 5000; ++i) sb.push(makeLine("line " + std::to_string(i)), i % 3 == 0);
+        QCOMPARE(sb.size(), std::size_t{1500});
+        QCOMPARE(sb.evicted(), std::uint64_t{3500});
+        QCOMPARE(text(0), std::string("line 3500"));
+        QCOMPARE(text(1499), std::string("line 4999"));
+        std::vector<Cell> out;
+        bool wrapped = false;
+        QVERIFY(sb.popBack(out, wrapped));
+        QCOMPARE(textOf(out, clusters), std::string("line 4999"));
+        QCOMPARE(wrapped, 4999 % 3 == 0);
+        sb.push(makeLine("again"), false);
+        QCOMPARE(text(1499), std::string("again"));
+        sb.setMaxLines(100);  // lower: the oldest go, order stays
+        QCOMPARE(sb.size(), std::size_t{100});
+        QCOMPARE(text(0), std::string("line 4900"));
+        QCOMPARE(text(99), std::string("again"));
+        sb.setMaxLines(3000);  // higher: grows again
+        for (int i = 0; i < 2000; ++i) sb.push(makeLine("more " + std::to_string(i)), false);
+        QCOMPARE(sb.size(), std::size_t{2100});
+        QCOMPARE(text(0), std::string("line 4900"));
+        QCOMPARE(text(2099), std::string("more 1999"));
+        for (std::size_t i = 1; i < sb.size(); ++i) {
+            if (i < 100) continue;
+            QCOMPARE(text(i), "more " + std::to_string(i - 100));
+        }
+        sb.clear();
+        QCOMPARE(sb.size(), std::size_t{0});
+        sb.push(makeLine("after clear"), false);
+        QCOMPARE(text(0), std::string("after clear"));
+    }
+
+    // Phase 13 (rc2 review 2.5): at a full default history the line index costs about one LineRef (8 bytes) per line.
+    // rc2's std::deque<LineRef> cost 30-35 bytes (bench_terminal scenario I); the limit leaves room for heap noise.
+    void lineIndexCostsAboutEightBytesPerLine() {
+        const auto privateBytes = [] {
+            PROCESS_MEMORY_COUNTERS_EX pmc{};
+            GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof pmc);
+            return static_cast<double>(pmc.PrivateUsage);
+        };
+        constexpr std::size_t kKept = 100000;
+        ClusterTable clusters;
+        const std::vector<Cell> empty(80);
+        const double before = privateBytes();
+        auto sb = std::make_unique<Scrollback>(clusters, kKept);
+        for (std::size_t i = 0; i < 3 * kKept; ++i) sb->push(empty, false);
+        const double total = privateBytes() - before;
+        const double chunks = static_cast<double>(sb->memoryBytes()) - 8.0 * static_cast<double>(kKept + 1);
+        const double index = (total - chunks) / static_cast<double>(kKept);
+        qInfo("empty lines: %.1f bytes per line in total, of which the line index %.1f", total / kKept, index);
+        QVERIFY2(index <= 12.0, qPrintable(QStringLiteral("line index %1 bytes per line").arg(index)));
+    }
+
     void appendAndRead() {
         ClusterTable clusters;
         Scrollback sb(clusters, 100);

@@ -1141,6 +1141,10 @@ bool MainWindow::openLocalShell(const QString& spec, const QString& workingDirec
     return m_controller->openLocal(spec, Placement::NewTab, workingDirectory).has_value();
 }
 
+void MainWindow::openFirstLocalShell(const QString& spec, const QString& workingDirectory) {
+    (void)m_controller->openLocal(spec, Placement::NewTab, workingDirectory, true);
+}
+
 bool MainWindow::openSsh(const st::ssh::SshSessionConfig& config) {
     return m_controller->openSsh(config, Placement::NewTab).has_value();
 }

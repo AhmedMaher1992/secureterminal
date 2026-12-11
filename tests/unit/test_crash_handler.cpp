@@ -106,6 +106,76 @@ private slots:
               dump.contains(marker.toLatin1()) || dump.contains(marker.toUtf8()) ? "found" : "not found");
     }
 
+    // Phase 13 (rc2 review 2.2): a crash on a worker thread, a stack overflow (main and worker thread), and two threads
+    // crashing at the same time. Each leaves exactly one record pair naming the kind and whether the crashing thread
+    // was the main thread, and the process ends.
+    void threadAndStackCrashes_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("thread");
+        QTest::newRow("worker-access-violation") << "worker-access-violation" << "access violation" << "thread: worker";
+        QTest::newRow("stack-overflow") << "stack-overflow" << "stack overflow" << "thread: main";
+        QTest::newRow("worker-stack-overflow") << "worker-stack-overflow" << "stack overflow" << "thread: worker";
+        QTest::newRow("two-threads") << "two-threads" << "access violation" << "thread: worker";
+    }
+    void threadAndStackCrashes() {
+        QFETCH(QString, kind);
+        QFETCH(QString, expected);
+        QFETCH(QString, thread);
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const Run r = runSecuret(home.path(), {QStringLiteral("--diagnostics"), QStringLiteral("--loopback"), QStringLiteral("--crash-test"), kind});
+        qInfo("%s: exit code 0x%08x after %lld ms", qPrintable(kind), static_cast<unsigned>(r.exitCode), r.ms);
+        QVERIFY2(r.exitCode != -1, "the process did not end");
+        QVERIFY(r.exitCode != 0);
+        const QStringList txt = records(home.path(), QStringLiteral("txt"));
+        const QStringList dmp = records(home.path(), QStringLiteral("dmp"));
+        QCOMPARE(txt.size(), 1);  // two crashing threads: still one record
+        QCOMPARE(dmp.size(), 1);
+        const QByteArray dump = readAll(home.path() + QStringLiteral("/logs/") + dmp.first());
+        QVERIFY2(dump.startsWith("MDMP") && dump.size() > 4096, qPrintable(QString::number(dump.size())));
+        const QByteArray text = readAll(home.path() + QStringLiteral("/logs/") + txt.first());
+        qInfo("%s", text.constData());
+        QVERIFY2(text.contains(expected.toUtf8()), qPrintable(expected));
+        QVERIFY2(text.contains(thread.toUtf8()), qPrintable(thread));
+        QVERIFY(text.contains("(written)"));
+    }
+
+    // Phase 13 (rc2 review 2.2): at start only the newest 10 record pairs are kept; other files are not touched.
+    void onlyTheNewestTenRecordsAreKept() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString logs = home.path() + QStringLiteral("/logs");
+        QVERIFY(QDir().mkpath(logs));
+        QStringList stems;
+        for (int i = 1; i <= 13; ++i) stems << QStringLiteral("crash-202611%1-120000-%2").arg(i, 2, 10, QLatin1Char('0')).arg(1000 + i);
+        for (const QString& s : stems) {
+            for (const char* ext : {".txt", ".dmp"}) {
+                QFile f(logs + QLatin1Char('/') + s + QLatin1String(ext));
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("x");
+            }
+        }
+        // A lone .dmp of an old record, and files that only look similar: none of them is a record pair to prune, the
+        // lone dump is old and goes with the records older than the newest ten.
+        for (const char* other : {"crash-notes.txt", "crash-20261101-120000-1.txt.bak", "securet.log.1", "crash-2026.txt"}) {
+            QFile f(logs + QLatin1Char('/') + QLatin1String(other));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        QCOMPARE(runSecuret(home.path(), {QStringLiteral("--smoke-test")}).exitCode, 0);
+        const QStringList txt = records(home.path(), QStringLiteral("txt"));
+        const QStringList dmp = records(home.path(), QStringLiteral("dmp"));
+        QStringList keptStems;
+        for (const QString& t : txt) {
+            if (t != QStringLiteral("crash-notes.txt") && t != QStringLiteral("crash-2026.txt")) keptStems << QFileInfo(t).completeBaseName();
+        }
+        QCOMPARE(keptStems, stems.mid(3));  // the newest ten
+        QCOMPARE(dmp.size(), 10);
+        for (const char* other : {"crash-notes.txt", "crash-20261101-120000-1.txt.bak", "securet.log.1", "crash-2026.txt"}) {
+            QVERIFY2(QFile::exists(logs + QLatin1Char('/') + QLatin1String(other)), other);
+        }
+    }
+
     void theNextStartReportsTheNewestRecordOnce() {
         QTemporaryDir home;
         QVERIFY(home.isValid());

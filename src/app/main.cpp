@@ -102,7 +102,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(diagnosticsOption);
     const QCommandLineOption crashTestOption(QStringLiteral("crash-test"),
                                              QStringLiteral("Diagnostics only (needs --diagnostics): crash on purpose to test the crash "
-                                                            "record. <kind>: access-violation, exception, abort, purecall."),
+                                                            "record. <kind>: access-violation, exception, abort, purecall, worker-access-violation, "
+                                                            "stack-overflow, worker-stack-overflow, two-threads."),
                                              QStringLiteral("kind"));
     parser.addOption(crashTestOption);
     const QCommandLineOption demoOption(QStringLiteral("demo"),
@@ -187,6 +188,10 @@ int main(int argc, char* argv[]) {
     const std::wstring crashDir = QDir::toNativeSeparators(paths.logDir).toStdWString();
     if (st::platform::win::installCrashHandler({crashDir, ST_VERSION_FULL, ST_BUILD_COMMIT})) {
         ST_INFO("app", "crash records go to the log folder");
+        // Phase 13: only the newest 10 record pairs are kept.
+        if (const int pruned = st::platform::win::pruneCrashRecords(crashDir, 10); pruned > 0) {
+            ST_INFO("app", "removed {} file(s) of older crash records (the newest 10 are kept)", pruned);
+        }
     } else {
         ST_WARN("app", "crash records are not available (dbghelp.dll or the helper thread could not be set up)");
     }
@@ -290,8 +295,11 @@ int main(int argc, char* argv[]) {
     if (!opened && !startLocal) {
         opened = true;  // startup behaviour "no tab": the user opens one from the session browser
     }
-    if (!opened && (wantLoopback || !window->openLocalShell(parser.value(shellOption), parser.value(cwdOption)))) {
-        window->openLoopbackDemo();
+    if (!opened) {
+        // Phase 13: a shell that cannot be started leaves its tab with the error and a choice of other shells; the loopback
+        // demo opens only when asked for (--loopback, or --smoke-test without --shell).
+        if (wantLoopback) window->openLoopbackDemo();
+        else window->openFirstLocalShell(parser.value(shellOption), parser.value(cwdOption));
     }
 
     if (parser.isSet(splitOption)) {
@@ -374,10 +382,14 @@ int main(int argc, char* argv[]) {
             ST_WARN("app", "--crash-test is ignored without --diagnostics");
         } else {
             using st::platform::win::CrashKind;
-            const CrashKind k = kind == QLatin1String("exception") ? CrashKind::CppException
-                                : kind == QLatin1String("abort")   ? CrashKind::Abort
-                                : kind == QLatin1String("purecall") ? CrashKind::PureCall
-                                                                    : CrashKind::AccessViolation;
+            const CrashKind k = kind == QLatin1String("exception")                 ? CrashKind::CppException
+                                : kind == QLatin1String("abort")                   ? CrashKind::Abort
+                                : kind == QLatin1String("purecall")                ? CrashKind::PureCall
+                                : kind == QLatin1String("worker-access-violation") ? CrashKind::WorkerAccessViolation
+                                : kind == QLatin1String("stack-overflow")          ? CrashKind::StackOverflow
+                                : kind == QLatin1String("worker-stack-overflow")   ? CrashKind::WorkerStackOverflow
+                                : kind == QLatin1String("two-threads")             ? CrashKind::TwoThreads
+                                                                                   : CrashKind::AccessViolation;
             ST_WARN("app", "--crash-test {}: crashing on purpose", kind.toStdString());
             st::log::logger().stop();  // the log is complete before the crash
             QTimer::singleShot(200, &app, [k] { st::platform::win::crashForTesting(k); });
