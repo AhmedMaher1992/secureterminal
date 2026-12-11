@@ -125,10 +125,27 @@ bool isReparsePoint(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
+namespace {
+/// The default owner of objects this process creates: the user, or for an elevated administrator BUILTIN\Administrators.
+PSID tokenDefaultOwner(std::vector<unsigned char>& storage) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
+    DWORD size = 0;
+    GetTokenInformation(token, TokenOwner, nullptr, 0, &size);
+    storage.assign(size, 0);
+    const bool ok = size != 0 && GetTokenInformation(token, TokenOwner, storage.data(), size, &size) != 0;
+    CloseHandle(token);
+    return ok ? reinterpret_cast<TOKEN_OWNER*>(storage.data())->Owner : nullptr;
+}
+}  // namespace
+
 bool isOwnedByCurrentUser(const std::wstring& path) {
-    std::vector<unsigned char> sidStorage;
+    std::vector<unsigned char> sidStorage, ownerStorage;
     PSID user = currentUserSid(sidStorage);
     if (user == nullptr) return false;
+    // Phase 13 (found by the first CI run, whose account is an elevated administrator): objects such a process creates
+    // without an explicit owner belong to its token's default owner (BUILTIN\Administrators), which counts as ours.
+    PSID defaultOwner = tokenDefaultOwner(ownerStorage);
     // The object itself, never what a link points to.
     HANDLE h = CreateFileW(path.c_str(), READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -137,7 +154,7 @@ bool isOwnedByCurrentUser(const std::wstring& path) {
     PSECURITY_DESCRIPTOR sd = nullptr;
     const DWORD rc = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd);
     CloseHandle(h);
-    const bool mine = rc == ERROR_SUCCESS && owner != nullptr && EqualSid(owner, user);
+    const bool mine = rc == ERROR_SUCCESS && owner != nullptr && (EqualSid(owner, user) || (defaultOwner != nullptr && EqualSid(owner, defaultOwner)));
     LocalFree(sd);
     return mine;
 }

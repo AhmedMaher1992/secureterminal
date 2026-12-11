@@ -29,7 +29,8 @@ enum class NewFileAccess {
 
 /// Phase 13: true for a junction, symbolic link or any other reparse point (the link itself is examined).
 [[nodiscard]] bool isReparsePoint(const std::wstring& path);
-/// Phase 13: true when the current user owns `path` itself (a link is not followed).
+/// Phase 13: true when `path` itself (a link is not followed) is owned by the current user or by the process token's
+/// default owner (BUILTIN\Administrators for an elevated administrator).
 [[nodiscard]] bool isOwnedByCurrentUser(const std::wstring& path);
 /// Phase 13: deletes the folder `path` and everything below it without ever following a junction or symbolic link:
 /// a link found inside is removed as a link, its target is never entered. `path` itself must not be a link (false).

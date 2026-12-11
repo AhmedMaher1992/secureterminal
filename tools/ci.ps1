@@ -31,8 +31,13 @@ function Step([string]$name, [string]$exe, [string[]]$arguments) {
     $t = Get-Date
     Write-Host "== $name" -ForegroundColor Cyan
     $logFile = Join-Path $LogDir (($name -replace '[^A-Za-z0-9]+', '-').Trim('-') + '.txt')
-    & $exe @arguments *> $logFile
+    # Phase 13: native stderr must not stop the script (Windows PowerShell turns it into a NativeCommandError, which
+    # 'Stop' made fatal before the step's summary was written), and the log is UTF-8 (`*>` wrote UTF-16).
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $exe @arguments 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $logFile -Encoding utf8
     $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
     $secs = [int]((Get-Date) - $t).TotalSeconds
     $tail = (Get-Content $logFile -Tail 400 | Select-String -Pattern 'tests passed|tests failed|Total Test time' | ForEach-Object { $_.Line.Trim() }) -join '; '
     $script:steps.Add(("{0,-4} {1,-38} {2,5} s  {3}" -f ($(if ($code -eq 0) { 'ok' } else { 'FAIL' })), $name, $secs, $tail))

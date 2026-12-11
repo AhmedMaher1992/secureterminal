@@ -172,16 +172,45 @@ int modeConValue(const std::string& text, const std::string& label) {
 // Asks cmd for the console size. A computed marker (the sum, which only appears in
 // the command's output, never in its echo) guarantees we read the answer to *this*
 // query and not text repainted by an earlier one.
+// Phase 13: ConPTY's raw output is matched with escape sequences removed (a repaint after a resize can put cursor
+// movements between the characters of the marker); when the marker does not come, the output is logged for diagnosis.
+std::string withoutEscapes(const std::string& raw) {
+    std::string out;
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] != '\x1b') {
+            out += raw[i];
+            continue;
+        }
+        if (i + 1 < raw.size() && raw[i + 1] == '[') {  // CSI ... final byte
+            i += 2;
+            while (i < raw.size() && (static_cast<unsigned char>(raw[i]) < 0x40 || static_cast<unsigned char>(raw[i]) > 0x7e)) ++i;
+        } else if (i + 1 < raw.size() && raw[i + 1] == ']') {  // OSC ... BEL or ST
+            i += 2;
+            while (i < raw.size() && raw[i] != '\x07' && !(raw[i] == '\x1b' && i + 1 < raw.size() && raw[i + 1] == '\\')) ++i;
+            if (i < raw.size() && raw[i] == '\x1b') ++i;
+        } else {
+            ++i;  // a two-byte sequence
+        }
+    }
+    return out;
+}
+
 std::pair<int, int> queryConsole(Collector& c, ConPtySession& s, int tag) {
     const std::string marker = std::to_string(5000 + tag);
     const std::size_t mark = c.text().size();
     const std::string command = "mode con & set /a 5000+" + std::to_string(tag) + "\r";
     s.write(command.data(), command.size());
-    if (!c.waitFor([&] { return c.output.find(marker, mark) != std::string::npos; })) {
+    // The predicate runs with the collector's lock held: it reads c.output directly.
+    if (!c.waitFor([&] { return withoutEscapes(c.output.substr(mark)).find(marker) != std::string::npos; }, 30000ms)) {
+        std::string tail = c.text().substr(mark);
+        if (tail.size() > 800) tail = tail.substr(tail.size() - 800);
+        QString shown;
+        for (const char ch : tail) shown += (ch >= 0x20 && ch < 0x7f) ? QString(QChar(ch)) : QStringLiteral("\\x%1").arg(static_cast<unsigned char>(ch), 2, 16, QLatin1Char('0'));
+        qWarning().noquote() << "no answer to the console size query; output since the query:" << shown;
         return {-1, -1};
     }
     QTest::qWait(100);
-    const std::string tail = c.text().substr(mark);
+    const std::string tail = withoutEscapes(c.text().substr(mark));
     return {modeConValue(tail, "Columns:"), modeConValue(tail, "Lines:")};
 }
 
