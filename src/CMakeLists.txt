@@ -69,6 +69,8 @@ add_library(st_platform_windows STATIC
     platform/windows/WinError.cpp
     platform/windows/CrashHandler.cpp
     platform/windows/CrashHandler.h
+    platform/windows/PrivateFile.cpp
+    platform/windows/PrivateFile.h
     platform/windows/WindowsCredentialStore.cpp
     platform/windows/WindowsCredentialStore.h
     platform/windows/WinError.h
@@ -101,6 +103,8 @@ st_apply_compiler_settings(st_shell)
 add_library(st_ssh_core STATIC
     ssh/agent/AgentProtocol.cpp
     ssh/agent/AgentProtocol.h
+    ssh/AuthorizedKeys.cpp
+    ssh/AuthorizedKeys.h
     ssh/Reconnect.cpp
     ssh/Reconnect.h
     ssh/SshConfig.cpp
@@ -110,6 +114,7 @@ add_library(st_ssh_core STATIC
     ssh/SshUri.cpp
     ssh/SshUri.h)
 target_include_directories(st_ssh_core PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_ssh_core PUBLIC st_security)
 st_apply_compiler_settings(st_ssh_core)
 
 # Winsock helpers (connect with timeout over IPv4/IPv6, non-blocking I/O, wakeable poll). No libssh: used by SSH,
@@ -183,6 +188,8 @@ if(ST_HAVE_SSH)
     add_library(st_ssh STATIC
         ssh/JumpTunnel.cpp
         ssh/JumpTunnel.h
+        ssh/KeyGen.cpp
+        ssh/KeyGen.h
         ssh/agent/AgentBridge.cpp
         ssh/agent/AgentBridge.h
         ssh/agent/ForwardedAgent.cpp
@@ -390,7 +397,8 @@ target_include_directories(st_ui PUBLIC ${ST_SRC_DIR})
 target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_common st_ssh_core st_security st_sessions st_workspace st_conn st_xfer Qt6::Widgets)
 if(ST_HAVE_SSH)
     target_sources(st_ui PRIVATE ui/SshDialogs.cpp ui/SshDialogs.h ui/SftpBrowser.cpp ui/SftpBrowser.h ui/SftpController.cpp ui/SftpController.h
-        ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h)
+        ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h
+        ui/KeyGenDialog.cpp ui/KeyGenDialog.h)
     target_link_libraries(st_ui PUBLIC st_sftp st_forwarding)
     target_link_libraries(st_ui PUBLIC st_ssh)
     target_compile_definitions(st_ui PUBLIC ST_HAVE_SSH)

@@ -163,6 +163,10 @@ RequestId SftpConnection::canonicalize(const QString& path) {
     ST_SFTP_REQUIRE_SERVICE();
     return unwrap(m_service->canonicalize(path.toStdString()));
 }
+RequestId SftpConnection::installPublicKey(const QString& publicKeyLine) {
+    ST_SFTP_REQUIRE_SERVICE();
+    return unwrap(m_service->installPublicKey(publicKeyLine.toStdString()));
+}
 void SftpConnection::cancelRequest(RequestId id) {
     if (m_service) {
         m_service->cancelRequest(id);

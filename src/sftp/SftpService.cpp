@@ -12,6 +12,7 @@
 
 #include "common/Logger.h"
 #include "sftp/SftpSession.h"
+#include "ssh/AuthorizedKeys.h"
 #include "ssh/SshConnection.h"
 #include "ssh/SshHandshake.h"
 
@@ -1129,6 +1130,15 @@ std::variant<RequestId, SftpError> SftpService::canonicalize(const std::string& 
     r.text = path;
     return enqueue(std::move(r));
 }
+std::variant<RequestId, SftpError> SftpService::installPublicKey(const std::string& publicKeyLine) {
+    if (!st::ssh::parsePublicKeyLine(publicKeyLine)) {
+        return SftpError{SftpErrorKind::InvalidPath, "This is not a valid OpenSSH public key line.", {}};
+    }
+    Request r;
+    r.kind = Request::Kind::InstallPublicKey;
+    r.text = publicKeyLine;
+    return enqueue(std::move(r));
+}
 
 void SftpService::cancelRequest(RequestId id) {
     {
@@ -1556,6 +1566,10 @@ void SftpService::processRequest(SftpSession& session, const Request& r, std::st
             out.kind = SftpOperationResult::Kind::SetPermissions;
             out.error = session.setPermissions(r.path, r.mode);
             break;
+        case Request::Kind::InstallPublicKey:
+            out.kind = SftpOperationResult::Kind::InstallPublicKey;
+            out.error = installPublicKey(session, r.text, out);
+            break;
         case Request::Kind::Canonicalize: {
             out.kind = SftpOperationResult::Kind::Canonicalize;
             auto v = session.canonicalize(r.text);
@@ -1575,6 +1589,119 @@ void SftpService::processRequest(SftpSession& session, const Request& r, std::st
     if (m_callbacks.onResult) {
         m_callbacks.onResult(r.id, out);
     }
+}
+
+// ----------------------------------------------------------------------------- public key upload (Phase 12)
+
+namespace {
+
+/// Reads a whole remote file of at most `limit` bytes; nullopt with `error` set on failure or when it is larger.
+std::optional<std::string> readSmallFile(SftpSession& session, const SftpPath& path, std::size_t limit, SftpError& error) {
+    auto opened = session.openRead(path);
+    if (std::holds_alternative<SftpError>(opened)) {
+        error = std::get<SftpError>(opened);
+        return std::nullopt;
+    }
+    auto& file = *std::get<std::unique_ptr<SftpSession::File>>(opened);
+    std::string data;
+    char buffer[16 * 1024];
+    for (;;) {
+        const long n = file.read(buffer, sizeof buffer, error);
+        if (n < 0) return std::nullopt;
+        if (n == 0) break;
+        data.append(buffer, static_cast<std::size_t>(n));
+        if (data.size() > limit) {
+            error = SftpError{SftpErrorKind::Unsupported, path.str() + " is larger than " + std::to_string(limit / 1024) +
+                                                              " KiB; it was left unchanged.", {}};
+            return std::nullopt;
+        }
+    }
+    error = file.close();
+    if (error) return std::nullopt;
+    return data;
+}
+
+SftpError writeAll(SftpSession::File& file, std::string_view bytes) {
+    SftpError error;
+    if (file.write(bytes.data(), bytes.size(), error) != static_cast<long>(bytes.size())) {
+        return error ? error : SftpError{SftpErrorKind::RemoteIo, "The server did not accept the write.", {}};
+    }
+    return file.close();
+}
+
+}  // namespace
+
+SftpError SftpService::installPublicKey(SftpSession& session, const std::string& line, SftpOperationResult& out) {
+    const auto key = st::ssh::parsePublicKeyLine(line);
+    if (!key) return SftpError{SftpErrorKind::InvalidPath, "This is not a valid OpenSSH public key line.", {}};
+    auto home = session.canonicalize(".");
+    if (std::holds_alternative<SftpError>(home)) return std::get<SftpError>(home);
+    const auto dir = std::get<SftpPath>(home).child(".ssh");
+    const auto path = dir ? dir->child("authorized_keys") : std::nullopt;
+    if (!dir || !path) return SftpError{SftpErrorKind::InvalidPath, "The home folder's path is too long.", {}};
+    out.path = *path;
+
+    // ~/.ssh: create it (0700) when missing; otherwise it must be a folder (a link to one is followed, as sshd does).
+    auto dirInfo = session.stat(*dir, true);
+    if (std::holds_alternative<SftpError>(dirInfo)) {
+        const SftpError e = std::get<SftpError>(dirInfo);
+        if (e.kind != SftpErrorKind::NotFound) return e;
+        if (SftpError made = session.makeDirectory(*dir, 0700)) return made;
+        out.createdDirectory = true;
+    } else if (std::get<SftpFileInfo>(dirInfo).type != SftpFileType::Directory) {
+        return SftpError{SftpErrorKind::NotADirectory, dir->str() + " exists but is not a folder; nothing was changed.", {}};
+    }
+
+    // authorized_keys: create it (0600, exclusive) when missing ...
+    auto fileInfo = session.stat(*path, true);
+    if (std::holds_alternative<SftpError>(fileInfo)) {
+        const SftpError e = std::get<SftpError>(fileInfo);
+        if (e.kind != SftpErrorKind::NotFound) return e;
+        auto created = session.openWrite(*path, true, 0600);
+        if (std::holds_alternative<SftpError>(created)) {
+            // Lost a race with another writer: fall through to the append path below.
+            fileInfo = session.stat(*path, true);
+            if (std::holds_alternative<SftpError>(fileInfo)) return std::get<SftpError>(created);
+        } else {
+            const auto plan = st::ssh::planAuthorizedKeysAppend({}, *key);
+            if (SftpError w = writeAll(*std::get<std::unique_ptr<SftpSession::File>>(created), plan.append)) return w;
+            out.createdFile = true;
+            return {};
+        }
+    }
+    // ... otherwise read it, and append only what is missing. Existing bytes are never rewritten.
+    const SftpFileInfo& info = std::get<SftpFileInfo>(fileInfo);
+    if (info.type != SftpFileType::Regular) {
+        return SftpError{SftpErrorKind::Unsupported, path->str() + " is not a regular file; nothing was changed.", {}};
+    }
+    SftpError error;
+    const auto existing = readSmallFile(session, *path, st::ssh::kMaxAuthorizedKeysSize, error);
+    if (!existing) return error;
+    const auto plan = st::ssh::planAuthorizedKeysAppend(*existing, *key);
+    if (plan.alreadyPresent) {
+        out.alreadyPresent = true;
+        return {};
+    }
+    auto opened = session.openAppend(*path);
+    if (std::holds_alternative<SftpError>(opened)) return std::get<SftpError>(opened);
+    auto& file = *std::get<std::unique_ptr<SftpSession::File>>(opened);
+    // With SSH_FXF_APPEND the server ignores the offset; a server that ignores the flag still writes at the end.
+    if (!file.seek(existing->size())) return SftpError{SftpErrorKind::RemoteIo, "Could not move to the end of " + path->str() + ".", {}};
+    if (SftpError w = writeAll(file, plan.append)) return w;
+
+    // Check the result: the old bytes unchanged, the new line right after them.
+    const auto after = readSmallFile(session, *path, st::ssh::kMaxAuthorizedKeysSize + plan.append.size(), error);
+    if (!after) return error;
+    if (after->size() < existing->size() + plan.append.size() || after->compare(0, existing->size(), *existing) != 0 ||
+        after->compare(existing->size(), plan.append.size(), plan.append) != 0) {
+        return SftpError{SftpErrorKind::RemoteIo,
+                         path->str() + " changed while the key was being added. Please check the file.", {}};
+    }
+    if (info.permissions.known && (info.permissions.bits() & 022) != 0) {
+        out.text = path->str() + " can be written by other accounts (" + info.permissions.octal() +
+                   "); OpenSSH refuses to use a file that other accounts can change (StrictModes).";
+    }
+    return {};
 }
 
 void SftpService::performList(SftpSession& session, const Request& r, std::stop_token stop) {

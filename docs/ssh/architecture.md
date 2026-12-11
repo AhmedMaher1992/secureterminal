@@ -100,6 +100,9 @@ keyboard-interactive, password; Quick Connect can pick one method or a key file.
 | Keyboard-interactive | Prompts, echo flags and instruction come from the server and go to the UI; any number of prompts and rounds (max 12); answers are `SecureString` |
 | Agent | Windows OpenSSH agent pipe and Pageant through an in-process bridge (Phase 9, [agent.md](agent.md)); an AF_UNIX socket (`SSH_AUTH_SOCK` or `agentSocketPath`) through libssh. Skipped when no agent answers. Agent forwarding is a per-session opt-in |
 
+Keys can be generated (Ed25519, RSA 3072/4096, OpenSSH format, user-only file, never overwriting) and public keys
+appended to `~/.ssh/authorized_keys` over SFTP (Phase 12, [keys.md](keys.md)).
+
 `~/.ssh/config` is never read implicitly (`SSH_OPTIONS_PROCESS_CONFIG` is off); it can be imported explicitly (Phase 7,
 [forwarding/config-import.md](../forwarding/config-import.md)).
 A denied method falls through to the next; a transport failure or cancellation stops immediately. Partial success is

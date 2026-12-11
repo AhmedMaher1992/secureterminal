@@ -152,6 +152,20 @@ if(ST_HAVE_SSH)
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_agent_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
+    # Phase 12 part 4: key generation and the authorized_keys upload.
+    st_add_test(test_keygen st_ui st_ssh st_platform_windows)
+    set_property(TEST test_keygen APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+    set_tests_properties(test_keygen PROPERTIES TIMEOUT 600)
+    st_add_test(test_keys_docker st_sftp st_ssh st_platform_windows)
+    target_compile_definitions(test_keys_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_keys_docker PRIVATE psapi ws2_32)
+    set_property(TEST test_keys_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+    set_tests_properties(test_keys_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+
     # Phase 9: SFTP resume against Docker.
     st_add_test(test_sftp_resume_docker st_ui st_sessions st_sftp st_ssh)
     target_compile_definitions(test_sftp_resume_docker PRIVATE
@@ -260,6 +274,7 @@ if(ST_HAVE_SSH)
     set_property(TEST test_macro_runner APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
 # Phase 12 part 1: the literal prefilter of regular-expression waits.
+st_add_test(test_authorized_keys st_ssh_core)
 st_add_test(test_output_matcher st_ui)
 if(ST_HAVE_SSH)
     set_property(TEST test_output_matcher APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")

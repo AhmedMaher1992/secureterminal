@@ -129,7 +129,12 @@ public:
     bool waitState(SftpState s, int ms = 30000) {
         return waitFor([&] { return !states.empty() && std::find(states.begin(), states.end(), s) != states.end(); }, ms);
     }
-    bool ready(int ms = 30000) { return waitFor([&] { return std::find(states.begin(), states.end(), SftpState::Ready) != states.end() || std::find(states.begin(), states.end(), SftpState::Failed) != states.end(); }, ms) && service->state() != SftpState::Failed; }
+    // True once the session reached Ready. (Phase 12: it used to return "state is not Failed" after the wait, which was
+    // true for a failed login that had already moved on from Failed to Closed.)
+    bool ready(int ms = 30000) {
+        waitFor([&] { return std::find(states.begin(), states.end(), SftpState::Ready) != states.end() || std::find(states.begin(), states.end(), SftpState::Failed) != states.end(); }, ms);
+        return sawState(SftpState::Ready);
+    }
     bool sawState(SftpState s) {
         std::lock_guard lock(m);
         return std::find(states.begin(), states.end(), s) != states.end();

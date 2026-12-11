@@ -54,6 +54,8 @@ public:
     RequestId rename(const SftpPath& from, const SftpPath& to);
     RequestId setPermissions(const SftpPath& path, std::uint32_t mode);
     RequestId canonicalize(const QString& path);
+    /// Appends a public key line to ~/.ssh/authorized_keys (see SftpService::installPublicKey).
+    RequestId installPublicKey(const QString& publicKeyLine);
     void cancelRequest(RequestId id);
 
     TransferId upload(const QString& localPath, const SftpPath& remotePath, bool isDirectory, ConflictPolicy policy);

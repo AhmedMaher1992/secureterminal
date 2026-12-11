@@ -262,6 +262,14 @@ std::variant<std::unique_ptr<SftpSession::File>, SftpError> SftpSession::openExi
     return std::unique_ptr<File>(new File(*this, f, path.str()));
 }
 
+std::variant<std::unique_ptr<SftpSession::File>, SftpError> SftpSession::openAppend(const SftpPath& path) {
+    sftp_file f = sftp_open(m_sftp, path.str().c_str(), O_WRONLY | O_APPEND, 0);
+    if (f == nullptr) {
+        return lastError("open(append)", path.str());
+    }
+    return std::unique_ptr<File>(new File(*this, f, path.str()));
+}
+
 bool SftpSession::File::seek(std::uint64_t offset) { return sftp_seek64(m_handle, offset) == 0; }
 
 SftpError SftpSession::makeDirectory(const SftpPath& path, std::uint32_t mode) {

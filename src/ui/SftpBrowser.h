@@ -35,6 +35,10 @@ struct SftpBrowserDialogs {
     std::function<bool(const QString& title, const QString& text, bool destructive)> confirm;
     std::function<std::optional<QString>(const QString& title, const QString& label, const QString& initial)> prompt;
     std::function<void(const QString& title, const QString& text)> report;
+    /// A result that is not a problem (a key was installed).
+    std::function<void(const QString& title, const QString& text)> inform;
+    /// "Install Public Key...": a .pub file; empty cancels.
+    std::function<QString()> pickPublicKeyFile;
     std::function<QStringList()> pickUploadFiles;
     std::function<QString()> pickUploadFolder;
     std::function<QString(const QString& title)> pickDownloadFolder;
@@ -108,6 +112,14 @@ public:
     void cancelSelectedTransfers();
     void cancelAllTransfers();
     void clearFinishedTransfers();
+    /// Phase 12: authorizes `publicKeyLine` for this login (appends it to ~/.ssh/authorized_keys over this connection;
+    /// see SftpService::installPublicKey). `done` receives the result; without it the result is shown to the user.
+    /// Returns false (and reports why) when the browser is not connected or the line is not a public key.
+    bool installPublicKey(const QString& publicKeyLine, std::function<void(const st::sftp::SftpOperationResult&)> done = {});
+    /// Asks for a .pub file (dialogs().pickPublicKeyFile) and installs the key in it.
+    void installPublicKeyFromFile();
+    /// The user-facing sentence for an InstallPublicKey result.
+    [[nodiscard]] static QString describeKeyInstall(const st::sftp::SftpOperationResult& result);
 
 signals:
     void reconnectRequested();
@@ -147,6 +159,7 @@ private:
     bool m_haveGood = false;
     quint64 m_homeRequest = 0;
     std::map<quint64, PendingOp> m_ops;  // outstanding one-shot requests of user actions
+    std::map<quint64, std::function<void(const st::sftp::SftpOperationResult&)>> m_keyInstalls;
     st::sftp::SftpState m_state = st::sftp::SftpState::Created;
     st::sftp::SftpError m_failure;
     QString m_sshProgress;

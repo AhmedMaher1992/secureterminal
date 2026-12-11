@@ -84,6 +84,8 @@ public:
     [[nodiscard]] std::variant<std::unique_ptr<File>, SftpError> openWrite(const SftpPath& path, bool exclusive, std::uint32_t mode);
     /// Opens an existing file for writing without truncating it (resuming an upload).
     [[nodiscard]] std::variant<std::unique_ptr<File>, SftpError> openExisting(const SftpPath& path);
+    /// Opens an existing file for appending (SSH_FXF_APPEND): writes go to the end, nothing is truncated or created.
+    [[nodiscard]] std::variant<std::unique_ptr<File>, SftpError> openAppend(const SftpPath& path);
 
     [[nodiscard]] SftpError makeDirectory(const SftpPath& path, std::uint32_t mode);
     [[nodiscard]] SftpError removeFile(const SftpPath& path);

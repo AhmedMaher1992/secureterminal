@@ -15,14 +15,15 @@
 
 namespace st::ssh {
 
-namespace {
-
-using Clock = std::chrono::steady_clock;
-
 void ensureLibraryInit() {
     static std::once_flag once;
     std::call_once(once, [] { ssh_init(); });
 }
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
 
 std::filesystem::path pathFromUtf8(const std::string& s) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
@@ -120,7 +121,11 @@ std::optional<bool> privateKeyIsEncrypted(const std::string& utf8Path) {
     if (text.size() > (1u << 20)) {
         return std::nullopt;
     }
-    const std::string begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    return privateKeyTextIsEncrypted(text);
+}
+
+std::optional<bool> privateKeyTextIsEncrypted(std::string_view text) {
+    const std::string_view begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
     const auto b = text.find(begin);
     if (b == std::string::npos) {
         if (text.find("ENCRYPTED") != std::string::npos) {  // PKCS#8 or "Proc-Type: 4,ENCRYPTED"

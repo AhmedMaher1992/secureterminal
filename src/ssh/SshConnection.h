@@ -70,6 +70,11 @@ struct AuthOutcome {
 // Reads a private key file's header to tell whether a passphrase is required.
 // Returns nullopt if the file cannot be read or is not a recognized private key.
 [[nodiscard]] std::optional<bool> privateKeyIsEncrypted(const std::string& utf8Path);
+// The same check on a private key's text (at most 1 MiB is meaningful).
+[[nodiscard]] std::optional<bool> privateKeyTextIsEncrypted(std::string_view text);
+
+// ssh_init() once per process; every entry point that uses libssh calls it first.
+void ensureLibraryInit();
 
 // Version string of the linked libssh.
 [[nodiscard]] std::string libraryVersion();

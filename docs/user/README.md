@@ -7,7 +7,7 @@ Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros a
 |---|---|
 | [Getting started](getting-started.md) | Installing, the first connection, the window |
 | [Sessions](sessions.md) | Saved sessions, folders, profiles, startup, import and export |
-| [SSH keys and agent](ssh-keys-agent.md) | Passwords, key files, the Windows OpenSSH agent and Pageant, host keys |
+| [SSH keys and agent](ssh-keys-agent.md) | Passwords, key files, creating keys and putting them on a server, the Windows OpenSSH agent and Pageant, host keys |
 | [SFTP](sftp.md) | Browsing, uploading and downloading files |
 | [Port forwarding](forwarding.md) | Local, remote and SOCKS forwarding, jump hosts |
 | [Telnet, serial and raw TCP](telnet-serial-raw.md) | Connections without SSH |

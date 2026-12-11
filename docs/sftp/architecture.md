@@ -25,6 +25,7 @@ saved SSH session / Quick Connect
 | `SftpConnection` | GUI-thread facade; worker callbacks become queued signals; owns the prompt bridge (`QtInteraction`). |
 | `SftpDirectoryModel`, `SftpTransferModel` | Qt models, GUI thread only. |
 | `ui/SftpBrowser`, `ui/SftpController` | Widget and application service. |
+| `SftpService::installPublicKey` (Phase 12) | Append-only `~/.ssh/authorized_keys` update ([../ssh/keys.md](../ssh/keys.md)). |
 
 ## Decision: separate SSH connection (Option A)
 

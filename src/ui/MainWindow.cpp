@@ -58,6 +58,7 @@
 #ifdef ST_HAVE_SSH
 #include "ui/ForwardingController.h"
 #include "ui/ForwardingView.h"
+#include "ui/KeyGenDialog.h"
 #include "ui/SftpBrowser.h"
 #include "ui/SftpController.h"
 #endif
@@ -702,6 +703,9 @@ void MainWindow::buildHelpMenu() {
     m_toolsMenu = menuBar()->addMenu(tr("T&ools"));
     m_optionsAction = m_toolsMenu->addAction(tr("&Options..."), this, &MainWindow::openOptions);
     m_optionsAction->setMenuRole(QAction::PreferencesRole);
+#ifdef ST_HAVE_SSH
+    m_toolsMenu->addAction(tr("Generate SSH &Key..."), this, &MainWindow::openKeyGenerator);
+#endif
     m_helpMenu = menuBar()->addMenu(tr("&Help"));
     m_helpMenu->addAction(tr("&Keyboard Shortcuts..."), this, [this] { openShortcutEditor(); });
     m_helpMenu->addSeparator();
@@ -713,6 +717,73 @@ void MainWindow::showAbout() {
     AboutDialog about(this);
     about.exec();
 }
+
+#ifdef ST_HAVE_SSH
+void MainWindow::openKeyGenerator() {
+    std::vector<std::pair<QString, QString>> sessions;
+    if (m_manager != nullptr) {
+        if (auto list = m_manager->listSessions(); list.ok()) {
+            for (const auto& s : list.value()) {
+                if (s.protocol == st::sessions::Protocol::Ssh) sessions.emplace_back(QString::fromStdString(s.id), QString::fromStdString(s.name));
+            }
+        }
+    }
+    KeyGenDialog dialog(std::move(sessions), this);
+    connect(&dialog, &KeyGenDialog::installRequested, this, &MainWindow::installKeyOnSession);
+    dialog.exec();
+}
+
+void MainWindow::installKeyOnSession(const QString& sessionId, const QString& publicKeyLine, const QString& privateKeyPath) {
+    const auto id = m_sftp->openForSaved(sessionId);
+    if (!id) return;  // the controller already said why
+    SftpBrowser* browser = m_sftp->browser(*id);
+    st::sftp::SftpConnection* connection = m_sftp->connection(*id);
+    if (browser == nullptr || connection == nullptr) return;
+    QPointer<SftpBrowser> guard(browser);
+    auto done = [this, sessionId, privateKeyPath](const st::sftp::SftpOperationResult& result) {
+        const QString text = SftpBrowser::describeKeyInstall(result);
+        if (result.error) {
+            QMessageBox::warning(this, tr("Install Public Key"), text);
+            return;
+        }
+        if (m_manager == nullptr) return;
+        auto session = m_manager->getSession(sessionId.toStdString());
+        if (!session.ok()) return;
+        auto s = session.value();
+        const std::string path = QDir::toNativeSeparators(privateKeyPath).toStdString();
+        if (s.ssh.auth == st::sessions::SshAuthMethod::PublicKey && s.ssh.privateKeyPath == path) {
+            QMessageBox::information(this, tr("Install Public Key"), text);
+            return;
+        }
+        const auto answer = QMessageBox::question(
+            this, tr("Install Public Key"),
+            tr("%1\n\nUse the new key for the saved session \"%2\" from now on? (Authentication: public key; key file: %3)")
+                .arg(text, QString::fromStdString(s.name), QString::fromStdString(path)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (answer != QMessageBox::Yes) return;
+        // A passphrase saved for the previous key belongs to that key: it is removed, never reused for the new one.
+        if (const QString error = useKeyForSession(*m_manager, sessionId, privateKeyPath); !error.isEmpty()) {
+            QMessageBox::warning(this, tr("Install Public Key"), tr("The session could not be updated: %1").arg(error));
+            return;
+        }
+        statusBar()->showMessage(tr("The session \"%1\" now uses %2.").arg(QString::fromStdString(s.name), QString::fromStdString(path)), 10000);
+        if (m_browser != nullptr) m_browser->reload();
+    };
+    if (browser->isReady()) {
+        browser->installPublicKey(publicKeyLine, done);
+        return;
+    }
+    auto link = std::make_shared<QMetaObject::Connection>();
+    *link = connect(connection, &st::sftp::SftpConnection::stateChanged, this, [guard, link, publicKeyLine, done](st::sftp::SftpState state) {
+        if (state == st::sftp::SftpState::Ready) {
+            QObject::disconnect(*link);
+            if (guard) guard->installPublicKey(publicKeyLine, done);
+        } else if (state == st::sftp::SftpState::Failed || state == st::sftp::SftpState::Closed) {
+            QObject::disconnect(*link);  // the browser shows why the connection failed
+        }
+    });
+}
+#endif
 
 void MainWindow::openOptions() {
     OptionsDialog dialog(m_settings.uiOptions(), m_manager, this);

@@ -10,11 +10,13 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest>
@@ -34,6 +36,9 @@
 #include "ui/MacroDialogs.h"
 #include "ui/MainWindow.h"
 #include "ui/OpenSshImportDialog.h"
+#ifdef ST_HAVE_SSH
+#include "ui/KeyGenDialog.h"
+#endif
 #include "ui/SessionBrowser.h"
 #include "ui/SessionImportDialog.h"
 #include "ui/SftpBrowser.h"
@@ -688,6 +693,40 @@ std::vector<Entry> entries() {
     add(QStringLiteral("about"), QStringLiteral("Help > About SecureTerminal"), true, [](Env& env) -> QWidget* {
         return modal([&env] { env.window().showAbout(); });
     });
+#ifdef ST_HAVE_SSH
+    add(QStringLiteral("key-generator"), QStringLiteral("Tools > Generate SSH Key..."), true, [](Env& env) -> QWidget* {
+        return modal([&env] { env.window().openKeyGenerator(); });
+    });
+    {
+        // The dialog after a key was made (fingerprint, public key, install row). The key goes to a temporary folder
+        // that is removed when the entry closes.
+        static std::unique_ptr<QTemporaryDir> keyDir;
+        Entry e;
+        e.name = QStringLiteral("key-generator-result");
+        e.what = QStringLiteral("Generate SSH Key: the new key with fingerprint and public key");
+        e.dialog = true;
+        e.open = [](Env&) -> QWidget* {
+            keyDir = std::make_unique<QTemporaryDir>();
+            auto* dialog = new st::ui::KeyGenDialog({{QStringLiteral("1"), QStringLiteral("build server")}});
+            dialog->pathEdit()->setText(QDir::toNativeSeparators(keyDir->filePath(QStringLiteral("id_ed25519"))));
+            dialog->commentEdit()->setText(QStringLiteral("alice@workstation"));
+            dialog->passphraseEdit()->setText(QStringLiteral("gallery passphrase"));
+            dialog->confirmEdit()->setText(QStringLiteral("gallery passphrase"));
+            QSignalSpy done(dialog, &st::ui::KeyGenDialog::generationFinished);
+            dialog->generate();
+            done.wait(60000);
+            dialog->show();
+            return dialog;
+        };
+        e.close = [](Env&) {
+            for (QWidget* w : QApplication::topLevelWidgets()) {
+                if (auto* d = qobject_cast<st::ui::KeyGenDialog*>(w)) d->deleteLater();  // not WA_DeleteOnClose: the checks still use its widgets after Esc
+            }
+            keyDir.reset();
+        };
+        out.push_back(std::move(e));
+    }
+#endif
     add(QStringLiteral("about-notices"), QStringLiteral("About > Third-Party Notices"), true, [](Env& env) -> QWidget* {
         auto* about = new st::ui::AboutDialog(&env.window());
         about->setAttribute(Qt::WA_DeleteOnClose);

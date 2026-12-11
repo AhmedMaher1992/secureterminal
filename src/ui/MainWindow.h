@@ -130,6 +130,13 @@ public:
     void showAbout();
     /// Tools > Options.
     void openOptions();
+#ifdef ST_HAVE_SSH
+    /// Tools > Generate SSH Key (Phase 12).
+    void openKeyGenerator();
+    /// Opens an SFTP browser for the saved session, appends the public key to ~/.ssh/authorized_keys over it, reports
+    /// the result and offers to make the new key the session's key. GUI thread; nothing blocks.
+    void installKeyOnSession(const QString& sessionId, const QString& publicKeyLine, const QString& privateKeyPath);
+#endif
     /// Stores and applies values from the Options dialog (nothing needs a restart).
     void applyOptions(const st::ui::OptionsDialog::Values& values);
     void sendText(const QString& script);

@@ -19,6 +19,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -40,6 +41,7 @@
 #include <algorithm>
 
 #include "common/Logger.h"
+#include "ssh/AuthorizedKeys.h"
 #include "ui/TransferProgressDelegate.h"
 
 namespace st::ui {
@@ -71,6 +73,11 @@ SftpBrowserDialogs SftpBrowser::defaultDialogs(QWidget* parent) {
         return ok ? std::optional<QString>(text) : std::nullopt;
     };
     d.report = [parent](const QString& title, const QString& text) { QMessageBox::warning(parent, title, text); };
+    d.inform = [parent](const QString& title, const QString& text) { QMessageBox::information(parent, title, text); };
+    d.pickPublicKeyFile = [parent] {
+        return QFileDialog::getOpenFileName(parent, QObject::tr("Install Public Key"), QDir::home().filePath(QStringLiteral(".ssh")),
+                                            QObject::tr("Public keys (*.pub);;All files (*)"));
+    };
     d.pickUploadFiles = [parent] { return QFileDialog::getOpenFileNames(parent, QObject::tr("Upload files")); };
     d.pickUploadFolder = [parent] { return QFileDialog::getExistingDirectory(parent, QObject::tr("Upload folder")); };
     d.pickDownloadFolder = [parent](const QString& title) { return QFileDialog::getExistingDirectory(parent, title); };
@@ -641,6 +648,18 @@ void SftpBrowser::onChunk(quint64 request, const SftpPath& path, const std::vect
 }
 
 void SftpBrowser::onResult(quint64 request, const SftpOperationResult& result) {
+    if (const auto key = m_keyInstalls.find(request); key != m_keyInstalls.end()) {
+        const auto done = std::move(key->second);
+        m_keyInstalls.erase(key);
+        if (done) {
+            done(result);
+        } else if (result.error) {
+            report(tr("Install Public Key"), describeKeyInstall(result));
+        } else if (m_dialogs.inform) {
+            m_dialogs.inform(tr("Install Public Key"), describeKeyInstall(result));
+        }
+        return;
+    }
     if (request == m_homeRequest) {
         m_homeRequest = 0;
         if (result.error) {
@@ -663,6 +682,63 @@ void SftpBrowser::onResult(quint64 request, const SftpOperationResult& result) {
     if (m_ops.empty() || !result.error) {
         scheduleRefresh();
     }
+}
+
+// ----------------------------------------------------------------------------------------- public keys (Phase 12)
+
+bool SftpBrowser::installPublicKey(const QString& publicKeyLine, std::function<void(const SftpOperationResult&)> done) {
+    const auto fail = [&](const QString& text) {
+        if (done) {
+            SftpOperationResult r;
+            r.kind = SftpOperationResult::Kind::InstallPublicKey;
+            r.error = SftpError{SftpErrorKind::NotConnected, text.toStdString(), {}};
+            done(r);
+        } else {
+            report(tr("Install Public Key"), text);
+        }
+        return false;
+    };
+    if (!m_connection || !isReady()) return fail(tr("The SFTP connection is not ready."));
+    if (!st::ssh::parsePublicKeyLine(publicKeyLine.toStdString())) return fail(tr("This is not a valid OpenSSH public key."));
+    const quint64 id = m_connection->installPublicKey(publicKeyLine);
+    if (id == 0) return fail(tr("The request could not be queued."));
+    m_keyInstalls[id] = std::move(done);
+    return true;
+}
+
+void SftpBrowser::installPublicKeyFromFile() {
+    if (!m_dialogs.pickPublicKeyFile) return;
+    const QString file = m_dialogs.pickPublicKeyFile();
+    if (file.isEmpty()) return;
+    QFile f(file);
+    if (f.size() > static_cast<qint64>(st::ssh::kMaxPublicKeyLine) || !f.open(QIODevice::ReadOnly)) {
+        report(tr("Install Public Key"), tr("\"%1\" could not be read or is too large for a public key.").arg(QDir::toNativeSeparators(file)));
+        return;
+    }
+    const QByteArray bytes = f.read(static_cast<qint64>(st::ssh::kMaxPublicKeyLine) + 1);
+    if (!st::ssh::parsePublicKeyLine(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())))) {
+        report(tr("Install Public Key"),
+               tr("\"%1\" is not an OpenSSH public key file (one line: type, key, comment). Choose the .pub file, not the "
+                  "private key.").arg(QDir::toNativeSeparators(file)));
+        return;
+    }
+    installPublicKey(QString::fromUtf8(bytes).trimmed());
+}
+
+QString SftpBrowser::describeKeyInstall(const SftpOperationResult& result) {
+    const QString file = q(result.path.str());
+    if (result.error) return tr("The key was not installed: %1").arg(q(result.error.message));
+    QString text;
+    if (result.alreadyPresent) {
+        text = tr("The key is already authorized in %1. Nothing was changed.").arg(file);
+    } else if (result.createdFile) {
+        text = result.createdDirectory ? tr("Created %1 (folder 700, file 600) with the key.").arg(file)
+                                       : tr("Created %1 (600) with the key.").arg(file);
+    } else {
+        text = tr("The key was added at the end of %1. The existing entries were not changed.").arg(file);
+    }
+    if (!result.text.empty()) text += QStringLiteral("\n\n") + q(result.text);
+    return text;
 }
 
 // ----------------------------------------------------------------------------------------- selection
@@ -975,6 +1051,7 @@ void SftpBrowser::showContextMenu(const QPoint& pos) {
     menu.addAction(tr("Upload files..."), this, [this] { m_upload->click(); })->setEnabled(ready);
     menu.addAction(tr("Upload folder..."), this, [this] { m_uploadFolder->click(); })->setEnabled(ready);
     menu.addAction(tr("New folder..."), this, &SftpBrowser::createFolder)->setEnabled(ready);
+    menu.addAction(tr("Install public key..."), this, &SftpBrowser::installPublicKeyFromFile)->setEnabled(ready);
     menu.addSeparator();
     menu.addAction(tr("Rename...\tF2"), this, &SftpBrowser::renameSelected)->setEnabled(ready && selection().size() == 1);
     menu.addAction(tr("Permissions..."), this, &SftpBrowser::editPermissions)->setEnabled(ready && selection().size() == 1);

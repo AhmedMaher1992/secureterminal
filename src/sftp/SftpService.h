@@ -32,12 +32,16 @@ namespace st::sftp {
 
 /// Result of a one-shot request other than a directory listing.
 struct SftpOperationResult {
-    enum class Kind { Stat, MakeDirectory, Remove, Rename, SetPermissions, Canonicalize };
+    enum class Kind { Stat, MakeDirectory, Remove, Rename, SetPermissions, Canonicalize, InstallPublicKey };
     Kind kind = Kind::Stat;
     SftpError error;
     SftpPath path;                      // the path the request was about
     std::optional<SftpFileInfo> info;   // Stat
-    std::string text;                   // Canonicalize: the server's absolute path
+    std::string text;                   // Canonicalize: the server's absolute path; InstallPublicKey: a warning or empty
+    // InstallPublicKey (path = the authorized_keys file):
+    bool alreadyPresent = false;        // the key was already authorized; nothing was written
+    bool createdDirectory = false;      // ~/.ssh did not exist and was created (0700)
+    bool createdFile = false;           // authorized_keys did not exist and was created (0600)
 };
 
 /// All callbacks run on the service's worker thread and must be quick and non-blocking (the Qt layer turns them into
@@ -108,6 +112,10 @@ public:
     [[nodiscard]] std::variant<RequestId, SftpError> setPermissions(const SftpPath& path, std::uint32_t mode);
     /// "." resolves the login (home) directory.
     [[nodiscard]] std::variant<RequestId, SftpError> canonicalize(const std::string& path);
+    /// Authorizes a public key for this login: appends `publicKeyLine` ("type base64 [comment]") to
+    /// ~/.ssh/authorized_keys. Creates ~/.ssh (0700) and the file (0600) when missing, never replaces or rewrites the
+    /// file (existing bytes stay as they are), and writes nothing when the key is already there. See docs/ssh/keys.md.
+    [[nodiscard]] std::variant<RequestId, SftpError> installPublicKey(const std::string& publicKeyLine);
     void cancelRequest(RequestId id);
 
     // ---- transfers
@@ -120,7 +128,7 @@ public:
 
 private:
     struct Request {
-        enum class Kind { List, Stat, Mkdir, Remove, Rename, Chmod, Canonicalize };
+        enum class Kind { List, Stat, Mkdir, Remove, Rename, Chmod, Canonicalize, InstallPublicKey };
         Kind kind = Kind::List;
         RequestId id = 0;
         SftpPath path;
@@ -144,6 +152,7 @@ private:
     void processRequest(class SftpSession& session, const Request& request, std::stop_token stop);
     void performList(class SftpSession& session, const Request& request, std::stop_token stop);
     SftpError removeTree(class SftpSession& session, const SftpPath& path, int depth, std::stop_token stop, RequestId id);
+    SftpError installPublicKey(class SftpSession& session, const std::string& line, SftpOperationResult& out);
     void drainCommands(SftpTransferManager& manager, std::vector<std::unique_ptr<Job>>& jobs);
     void stepTransfers(class SftpSession& session, SftpTransferManager& manager, std::vector<std::unique_ptr<Job>>& jobs,
                        std::stop_token stop, SftpError& fatal);

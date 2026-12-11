@@ -12,8 +12,34 @@ In the session editor, choose any combination of:
 
 From the command line: `securet ssh://user@host --ssh-key %USERPROFILE%\.ssh\id_ed25519`.
 
-SecureTerminal does not generate keys or upload public keys yet: create keys with `ssh-keygen` (part of Windows) and
-add the public key to the server's `~/.ssh/authorized_keys` yourself.
+## Creating a key
+
+**Tools > Generate SSH Key...** creates a new key pair:
+
+1. Choose the type: **Ed25519** (recommended) or RSA 3072/4096 for servers that do not accept Ed25519. RSA 4096 takes a
+   few seconds.
+2. Enter a passphrase twice. It protects the private key file; SecureTerminal does not store it. You can choose
+   *Do not encrypt the private key*, but you are warned first: anyone who gets a copy of an unencrypted key can log in
+   with it.
+3. Choose where to save it (default `%USERPROFILE%\.ssh\id_ed25519`). The private key is written in OpenSSH format to a
+   new file that only your Windows account can open; the public key is saved next to it with `.pub` added. An existing
+   file is never replaced: if the name is taken, choose another one (the dialog suggests `id_ed25519_2` and so on).
+
+Afterwards the dialog shows the key's fingerprint and the public key line, each with a Copy button.
+
+## Putting the public key on a server
+
+* In the key dialog, pick a saved SSH session under **Saved session** and click **Install on Server...**, or
+* in an SFTP browser, right-click and choose **Install public key...**, then pick the `.pub` file.
+
+SecureTerminal connects over SFTP with the session's current login and adds the key as one new line at the end of
+`~/.ssh/authorized_keys`. It creates `~/.ssh` (permissions 700) and the file (600) if they do not exist, never changes
+or reorders the lines already there, and adds nothing if the key is already present. If other accounts can write the
+file, you are told, because OpenSSH then ignores it; the permissions themselves are left as they are.
+
+After a key generated in the dialog is installed, SecureTerminal offers to use it for that saved session from now on.
+If you agree, the session switches to key-file authentication with the new file, and a passphrase saved for the old key
+is deleted. You are asked for the new passphrase at the next login and can save it there.
 
 ## The agent
 
