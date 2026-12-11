@@ -104,6 +104,8 @@ SftpBrowserDialogs SftpBrowser::defaultDialogs(QWidget* parent) {
 
 SftpBrowser::SftpBrowser(QWidget* parent) : QWidget(parent), m_dir(new SftpDirectoryModel(this)), m_transfers(new SftpTransferModel(this)) {
     m_dialogs = defaultDialogs(this);
+    m_editor = new RemoteEditManager(this);
+    connect(m_editor, &RemoteEditManager::message, this, &SftpBrowser::statusMessage);
     m_refreshTimer.setSingleShot(true);
     m_refreshTimer.setInterval(300);
     connect(&m_refreshTimer, &QTimer::timeout, this, &SftpBrowser::refresh);
@@ -489,6 +491,7 @@ void SftpBrowser::setConnection(SftpConnection* c) {
     m_sshProgress.clear();
     m_dir->clear();
     m_transfers->clear();
+    m_editor->setConnection(c);  // edited files follow reconnects; pending uploads resume on Ready
     if (c != nullptr) {
         bind(c);
         m_state = c->state();
@@ -682,6 +685,14 @@ void SftpBrowser::onResult(quint64 request, const SftpOperationResult& result) {
     if (m_ops.empty() || !result.error) {
         scheduleRefresh();
     }
+}
+
+// ----------------------------------------------------------------------------------------- remote editing (Phase 12)
+
+bool SftpBrowser::editSelected() {
+    const auto items = selection();
+    if (items.size() != 1) return false;
+    return m_editor->edit(items.front().first, items.front().second);
 }
 
 // ----------------------------------------------------------------------------------------- public keys (Phase 12)
@@ -881,8 +892,9 @@ void SftpBrowser::onTransfer(const TransferProgress& p) {
     }
     if (p.state == TransferState::Failed) {
         emit statusMessage(tr("Transfer failed: %1").arg(SftpTransferModel::describe(p)));
-        if (p.resume) {
-            // Continued from the verified offset when the next connection is ready (reconnect).
+        if (p.resume && !m_editor->ownsTransfer(p.id)) {
+            // Continued from the verified offset when the next connection is ready (reconnect). Edit uploads are
+            // retried by the RemoteEditManager instead, after it checked the remote file (Phase 12).
             // A directory continues with its own completed-file list and partial (Phase 10); its roots are the folders.
             st::sftp::TransferRequest r;
             r.direction = p.direction;
@@ -1046,6 +1058,9 @@ void SftpBrowser::showContextMenu(const QPoint& pos) {
     const bool ready = isReady();
     const bool any = !selection().empty();
     menu.addAction(tr("Open"), this, [this, index] { openItem(index); })->setEnabled(index.isValid());
+    const auto chosen = selection();
+    menu.addAction(tr("Edit"), this, &SftpBrowser::editSelected)
+        ->setEnabled(ready && chosen.size() == 1 && chosen.front().first.type == SftpFileType::Regular);
     menu.addAction(tr("Download..."), this, [this] { downloadSelected(); })->setEnabled(ready && any);
     menu.addSeparator();
     menu.addAction(tr("Upload files..."), this, [this] { m_upload->click(); })->setEnabled(ready);

@@ -90,6 +90,7 @@ SftpSession::~SftpSession() {
 }
 
 int SftpSession::protocolVersion() const { return sftp_server_version(m_sftp); }
+bool SftpSession::supportsAtomicRename() const { return sftp_extension_supported(m_sftp, "posix-rename@openssh.com", "1") != 0; }
 
 // ----------------------------------------------------------------------------------------------- errors
 

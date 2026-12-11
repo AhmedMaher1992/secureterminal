@@ -166,6 +166,24 @@ if(ST_HAVE_SSH)
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
     set_tests_properties(test_keys_docker PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 
+    # Phase 12 part 5: editing remote files (launcher without a shell, private folder; then against Docker).
+    add_executable(st_argv_probe unit/argv_probe.cpp)
+    st_apply_compiler_settings(st_argv_probe)
+    target_link_libraries(st_argv_probe PRIVATE shell32)
+    st_add_test(test_editor_launcher st_ui st_platform_windows)
+    target_compile_definitions(test_editor_launcher PRIVATE ST_ARGV_PROBE="$<TARGET_FILE:st_argv_probe>")
+    add_dependencies(test_editor_launcher st_argv_probe)
+    set_property(TEST test_editor_launcher APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+    st_add_test(test_remote_edit_docker st_ui st_sessions st_sftp st_ssh)
+    target_compile_definitions(test_remote_edit_docker PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    target_link_libraries(test_remote_edit_docker PRIVATE psapi ws2_32)
+    set_property(TEST test_remote_edit_docker APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}" "QTEST_FUNCTION_TIMEOUT=set:600000")
+    set_tests_properties(test_remote_edit_docker PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
+
     # Phase 9: SFTP resume against Docker.
     st_add_test(test_sftp_resume_docker st_ui st_sessions st_sftp st_ssh)
     target_compile_definitions(test_sftp_resume_docker PRIVATE

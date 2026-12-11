@@ -676,9 +676,23 @@ private:
         }
         c.remote.reset();
         if (c.replace) {
-            const SftpError removed = s.removeFile(c.remoteFinal);
-            if (removed && removed.kind != SftpErrorKind::NotFound) {
-                return failCopy(s, removed);
+            // Phase 12: the replaced file keeps its permission bits (an edited script stays executable), set on the
+            // temporary before it takes the name, so the final name never has other permissions.
+            const auto old = s.stat(c.remoteFinal, false);
+            if (std::holds_alternative<SftpFileInfo>(old)) {
+                const SftpFileInfo& info = std::get<SftpFileInfo>(old);
+                if (info.type == SftpFileType::Regular && info.permissions.known) {
+                    (void)s.setPermissions(c.remoteTemp, info.permissions.bits());
+                }
+            }
+            // With posix-rename@openssh.com (OpenSSH) the rename replaces the file atomically: the old content stays
+            // in place until the new one is complete, also when the connection drops. Only servers without it need
+            // the old file removed first.
+            if (!s.supportsAtomicRename()) {
+                const SftpError removed = s.removeFile(c.remoteFinal);
+                if (removed && removed.kind != SftpErrorKind::NotFound) {
+                    return failCopy(s, removed);
+                }
             }
         }
         if (SftpError e = s.rename(c.remoteTemp, c.remoteFinal)) {

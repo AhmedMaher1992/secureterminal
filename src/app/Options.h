@@ -19,6 +19,7 @@ struct UiOptions {
     bool confirmMultilinePaste = true;
     bool warnBeforeBroadcast = true;  // the warning before broadcast input is switched on
     int terminalPadding = 4;          // px between terminal text and the pane edges (Phase 12), 0-32
+    QString remoteEditor;             // program for "Edit" in the SFTP browser (Phase 12); empty: the default text editor
 
     friend bool operator==(const UiOptions&, const UiOptions&) = default;
 };

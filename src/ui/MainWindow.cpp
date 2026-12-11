@@ -114,6 +114,7 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     m_sftpDock->hide();
     connect(m_sftp, &SftpController::opened, this, [this](SftpController::Id id, SftpBrowser* browser, const QString& title) {
         browser->setProperty("sftpId", static_cast<qulonglong>(id));
+        browser->remoteEditor()->setEditorProgram(m_settings.uiOptions().remoteEditor);
         const int index = m_sftpTabs->addTab(browser, title);
         m_sftpTabs->setCurrentIndex(index);
         m_sftpDock->show();
@@ -804,6 +805,11 @@ void MainWindow::applyOptions(const OptionsDialog::Values& values) {
     Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
     Preferences::instance().setTerminalPadding(values.ui.terminalPadding);
     if (m_buttonBar != nullptr) m_buttonBar->setVisible(values.ui.buttonBarVisible);
+#ifdef ST_HAVE_SSH
+    for (const auto id : m_sftp->ids()) {
+        if (SftpBrowser* b = m_sftp->browser(id)) b->remoteEditor()->setEditorProgram(values.ui.remoteEditor);
+    }
+#endif
     st::log::logger().setLevel(values.ui.logLevel);
     if (!values.ui.warnBeforeBroadcast) m_broadcastConfirmationShown = false;
     if (values.app) {

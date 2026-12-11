@@ -57,6 +57,7 @@ public:
     [[nodiscard]] QCheckBox* buttonBarCheck() const noexcept { return m_buttonBar; }
     [[nodiscard]] QSpinBox* paddingSpin() const noexcept { return m_padding; }
     [[nodiscard]] QLineEdit* logFolderEdit() const noexcept { return m_logFolder; }
+    [[nodiscard]] QLineEdit* editorEdit() const noexcept { return m_editor; }
     [[nodiscard]] QComboBox* logLevelBox() const noexcept { return m_logLevel; }
     [[nodiscard]] QCheckBox* pasteCheck() const noexcept { return m_paste; }
     [[nodiscard]] QCheckBox* broadcastCheck() const noexcept { return m_broadcast; }
@@ -80,6 +81,7 @@ private:
     QCheckBox* m_buttonBar = nullptr;
     QSpinBox* m_padding = nullptr;
     QLineEdit* m_logFolder = nullptr;
+    QLineEdit* m_editor = nullptr;
     QComboBox* m_logLevel = nullptr;
     QCheckBox* m_paste = nullptr;
     QCheckBox* m_broadcast = nullptr;

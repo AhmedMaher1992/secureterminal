@@ -12,6 +12,7 @@
 #include "sftp/SftpConnection.h"
 #include "sftp/SftpDirectoryModel.h"
 #include "sftp/SftpTransferModel.h"
+#include "ui/RemoteEditor.h"
 
 class QLabel;
 class QLineEdit;
@@ -112,6 +113,10 @@ public:
     void cancelSelectedTransfers();
     void cancelAllTransfers();
     void clearFinishedTransfers();
+    /// Phase 12: downloads the selected regular file into a private folder, opens it in the editor and uploads every save
+    /// (see RemoteEditManager). False when nothing suitable is selected or it was refused (and reported).
+    bool editSelected();
+    [[nodiscard]] RemoteEditManager* remoteEditor() const noexcept { return m_editor; }
     /// Phase 12: authorizes `publicKeyLine` for this login (appends it to ~/.ssh/authorized_keys over this connection;
     /// see SftpService::installPublicKey). `done` receives the result; without it the result is shown to the user.
     /// Returns false (and reports why) when the browser is not connected or the line is not a public key.
@@ -152,6 +157,7 @@ private:
     st::sftp::SftpDirectoryModel* m_dir = nullptr;
     st::sftp::SftpTransferModel* m_transfers = nullptr;
     SftpBrowserDialogs m_dialogs;
+    RemoteEditManager* m_editor = nullptr;  // child: its folder is removed with the browser
     QString m_title;
     QString m_startPath;
     st::sftp::SftpPath m_current;       // the directory being shown / loaded

@@ -69,6 +69,8 @@ add_library(st_platform_windows STATIC
     platform/windows/WinError.cpp
     platform/windows/CrashHandler.cpp
     platform/windows/CrashHandler.h
+    platform/windows/EditorLauncher.cpp
+    platform/windows/EditorLauncher.h
     platform/windows/PrivateFile.cpp
     platform/windows/PrivateFile.h
     platform/windows/WindowsCredentialStore.cpp
@@ -78,7 +80,7 @@ add_library(st_platform_windows STATIC
     platform/windows/VirtualFileDrag.cpp
     platform/windows/VirtualFileDrag.h)
 target_include_directories(st_platform_windows PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32 ole32 shell32 uuid)
+target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32 ole32 shell32 shlwapi uuid)
 st_apply_compiler_settings(st_platform_windows)
 
 # Local shells: portable command-line/environment/discovery logic plus the Qt transport.
@@ -398,7 +400,7 @@ target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_co
 if(ST_HAVE_SSH)
     target_sources(st_ui PRIVATE ui/SshDialogs.cpp ui/SshDialogs.h ui/SftpBrowser.cpp ui/SftpBrowser.h ui/SftpController.cpp ui/SftpController.h
         ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h
-        ui/KeyGenDialog.cpp ui/KeyGenDialog.h)
+        ui/KeyGenDialog.cpp ui/KeyGenDialog.h ui/RemoteEditor.cpp ui/RemoteEditor.h)
     target_link_libraries(st_ui PUBLIC st_sftp st_forwarding)
     target_link_libraries(st_ui PUBLIC st_ssh)
     target_compile_definitions(st_ui PUBLIC ST_HAVE_SSH)

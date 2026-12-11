@@ -16,4 +16,22 @@
 * Remote names that Windows could misread (device names such as `CON` or `COM1`, names with `:`, `*`, `?`, trailing dots
   or spaces) are refused, not altered.
 
-Editing a remote file in place is not supported yet: download it, edit, and upload it again.
+## Editing a remote file
+
+Right-click a file and choose **Edit**. SecureTerminal downloads it into a private folder that only your Windows
+account can open (`%TEMP%\SecureTerminal-edit-...`) and opens it in your text editor: the program you chose in
+*Editor for remote files* in **Tools > Options...**, or else the program Windows uses for `.txt` files. The file is never
+opened with the program for its own type, so a `deploy.bat` opens in the editor and is not run.
+
+Every time you save, the file is uploaded again (the status bar says *Uploaded ...*). Saving without changes uploads
+nothing. Before each upload SecureTerminal checks whether the file on the server was changed by someone else since you
+opened it; if so, you choose **Overwrite the Server's Version** or **Keep the Server's Version** (nothing is uploaded and
+your copy stays open). The upload goes to a temporary name next to the file and then replaces it in one step, so the
+server never has a half-written file, and the file keeps its permissions (a script stays executable).
+
+If the connection is lost during an upload, the file on the server keeps its previous content; the upload is retried
+when the browser has reconnected.
+
+The private folder is deleted when you close the SFTP browser, or at the next start if SecureTerminal did not end
+normally. Save your work in the editor before you close the browser. Files whose names Windows cannot hold safely
+(see above) cannot be edited this way.

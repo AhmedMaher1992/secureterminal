@@ -25,7 +25,12 @@ saved SSH session / Quick Connect
 | `SftpConnection` | GUI-thread facade; worker callbacks become queued signals; owns the prompt bridge (`QtInteraction`). |
 | `SftpDirectoryModel`, `SftpTransferModel` | Qt models, GUI thread only. |
 | `ui/SftpBrowser`, `ui/SftpController` | Widget and application service. |
+| `ui/RemoteEditor` (Phase 12) | "Edit": private download folder, editor launch without a shell, save detection, remote-change check, upload of every save ([remote-editing.md](remote-editing.md)). |
 | `SftpService::installPublicKey` (Phase 12) | Append-only `~/.ssh/authorized_keys` update ([../ssh/keys.md](../ssh/keys.md)). |
+
+Phase 12 changed how an upload replaces an existing file (`ConflictPolicy::Overwrite`): the temporary first gets the old
+file's permission bits, and with `posix-rename@openssh.com` (which libssh's `sftp_rename` uses when offered) it is renamed
+over the old file atomically; the old file is removed first only on servers without that extension.
 
 ## Decision: separate SSH connection (Option A)
 

@@ -28,6 +28,12 @@ QStringList validate(const UiOptions& options) {
     if (options.terminalPadding < 0 || options.terminalPadding > 32) {
         out << QStringLiteral("The terminal padding must be between 0 and 32 pixels.");
     }
+    if (!options.remoteEditor.isEmpty()) {
+        const QFileInfo editor(options.remoteEditor);
+        if (!editor.isAbsolute() || !editor.isFile() || editor.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) != 0) {
+            out << QStringLiteral("The editor for remote files must be the full path of an existing .exe program (or empty for the default text editor).");
+        }
+    }
     return out;
 }
 

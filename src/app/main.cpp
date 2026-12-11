@@ -30,6 +30,9 @@
 #include <variant>
 #include "ssh/SshUri.h"
 #include "ui/MainWindow.h"
+#ifdef ST_HAVE_SSH
+#include "ui/RemoteEditor.h"
+#endif
 
 namespace {
 
@@ -189,6 +192,12 @@ int main(int argc, char* argv[]) {
 #endif
 
     ST_INFO("app", "SecureTerminal {} (commit {}) starting (Qt {})", ST_VERSION_FULL, ST_BUILD_COMMIT, qVersion());
+#ifdef ST_HAVE_SSH
+    // Phase 12: private folders of remotely edited files that an earlier run did not remove (it crashed or was killed).
+    if (const int stale = st::ui::RemoteEditManager::removeStaleFolders(); stale > 0) {
+        ST_INFO("app", "removed {} folder(s) of edited remote files left by an earlier run", stale);
+    }
+#endif
     if (!pathsOk) {
         ST_WARN("app", "Could not create all application directories under {}",
                 paths.configDir.toStdString());

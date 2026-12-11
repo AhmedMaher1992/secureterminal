@@ -14,6 +14,7 @@ constexpr auto kLogFolder = "logging/directory";
 constexpr auto kPaste = "confirmations/multilinePaste";
 constexpr auto kBroadcast = "confirmations/broadcastWarning";
 constexpr auto kPadding = "terminal/padding";
+constexpr auto kRemoteEditor = "sftp/editor";
 }  // namespace
 
 Settings::Settings(const QString& iniPath) : m_settings(iniPath, QSettings::IniFormat) {}
@@ -50,6 +51,7 @@ UiOptions Settings::uiOptions() const {
     bool ok = false;
     const int padding = m_settings.value(kPadding, o.terminalPadding).toInt(&ok);
     if (ok && padding >= 0 && padding <= 32) o.terminalPadding = padding;  // a hand-edited value out of range keeps the default
+    o.remoteEditor = m_settings.value(kRemoteEditor).toString();
     return o;
 }
 
@@ -62,6 +64,7 @@ void Settings::setUiOptions(const UiOptions& o) {
     m_settings.setValue(kPaste, o.confirmMultilinePaste);
     m_settings.setValue(kBroadcast, o.warnBeforeBroadcast);
     m_settings.setValue(kPadding, o.terminalPadding);
+    m_settings.setValue(kRemoteEditor, o.remoteEditor);
 }
 
 void Settings::setButtonBarVisible(bool visible) { m_settings.setValue(kButtonBar, visible); }

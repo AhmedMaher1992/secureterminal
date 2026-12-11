@@ -94,6 +94,30 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     transferForm->addRow(new QLabel(tr("Every received file is still confirmed by name before it is written."), transferGroup));
     layout->addWidget(transferGroup);
 
+    // Phase 12: "Edit" in the SFTP browser.
+    auto* editGroup = new QGroupBox(tr("Editing remote files (SFTP)"), content);
+    auto* editForm = new QFormLayout(editGroup);
+    m_editor = new QLineEdit(editGroup);
+    m_editor->setPlaceholderText(tr("(the program that opens .txt files)"));
+    m_editor->setAccessibleName(tr("Editor for remote files"));
+    auto* editorRow = new QWidget(editGroup);
+    auto* editorLayout = new QHBoxLayout(editorRow);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    editorLayout->addWidget(m_editor, 1);
+    auto* editorBrowse = new QPushButton(tr("Browse..."), editorRow);
+    editorLayout->addWidget(editorBrowse);
+    connect(editorBrowse, &QPushButton::clicked, this, [this] {
+        const QString chosen = QFileDialog::getOpenFileName(this, tr("Editor for remote files"), m_editor->text(), tr("Programs (*.exe)"));
+        if (!chosen.isEmpty()) m_editor->setText(QDir::toNativeSeparators(chosen));
+    });
+    editForm->addRow(tr("&Editor for remote files:"), editorRow);
+    if (auto* label = qobject_cast<QLabel*>(editForm->labelForField(editorRow))) label->setBuddy(m_editor);
+    auto* editNote = new QLabel(tr("The program is started directly with the downloaded file as its only argument, never through a "
+                                   "command shell."), editGroup);
+    editNote->setWordWrap(true);
+    editForm->addRow(editNote);
+    layout->addWidget(editGroup);
+
     auto* viewGroup = new QGroupBox(tr("Window and logging"), content);
     auto* viewForm = new QFormLayout(viewGroup);
     m_buttonBar = new QCheckBox(tr("Show the button bar"), viewGroup);
@@ -163,7 +187,7 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     }
     setValues(initial);
     for (QCheckBox* c : {m_zmodem, m_buttonBar, m_paste, m_broadcast}) connect(c, &QCheckBox::toggled, this, &OptionsDialog::revalidate);
-    for (QLineEdit* e : {m_download, m_logFolder}) connect(e, &QLineEdit::textChanged, this, &OptionsDialog::revalidate);
+    for (QLineEdit* e : {m_download, m_logFolder, m_editor}) connect(e, &QLineEdit::textChanged, this, &OptionsDialog::revalidate);
     connect(m_padding, qOverload<int>(&QSpinBox::valueChanged), this, &OptionsDialog::revalidate);
     for (QComboBox* b : {m_startup, m_shell, m_profile, m_logLevel}) {
         connect(b, &QComboBox::currentIndexChanged, this, &OptionsDialog::revalidate);
@@ -188,6 +212,7 @@ void OptionsDialog::setValues(const Values& v) {
     m_download->setText(QDir::toNativeSeparators(v.ui.downloadFolder));
     m_buttonBar->setChecked(v.ui.buttonBarVisible);
     m_logFolder->setText(QDir::toNativeSeparators(v.ui.terminalLogFolder));
+    m_editor->setText(QDir::toNativeSeparators(v.ui.remoteEditor));
     m_logLevel->setCurrentIndex(m_logLevel->findData(static_cast<int>(v.ui.logLevel)));
     m_paste->setChecked(v.ui.confirmMultilinePaste);
     m_broadcast->setChecked(v.ui.warnBeforeBroadcast);
@@ -208,6 +233,7 @@ OptionsDialog::Values OptionsDialog::values() const {
     v.ui.downloadFolder = QDir::fromNativeSeparators(m_download->text().trimmed());
     v.ui.buttonBarVisible = m_buttonBar->isChecked();
     v.ui.terminalLogFolder = QDir::fromNativeSeparators(m_logFolder->text().trimmed());
+    v.ui.remoteEditor = QDir::fromNativeSeparators(m_editor->text().trimmed());
     v.ui.logLevel = static_cast<log::Level>(m_logLevel->currentData().toInt());
     v.ui.confirmMultilinePaste = m_paste->isChecked();
     v.ui.warnBeforeBroadcast = m_broadcast->isChecked();

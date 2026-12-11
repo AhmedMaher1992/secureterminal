@@ -75,6 +75,9 @@ public:
     SftpSession& operator=(const SftpSession&) = delete;
 
     [[nodiscard]] int protocolVersion() const;
+    /// The server offers posix-rename@openssh.com, which libssh's sftp_rename() then uses: a rename onto an existing
+    /// name replaces it atomically.
+    [[nodiscard]] bool supportsAtomicRename() const;
 
     [[nodiscard]] std::variant<std::unique_ptr<Directory>, SftpError> openDirectory(const SftpPath& path);
     /// followLinks=false is lstat (describes a symlink itself).
