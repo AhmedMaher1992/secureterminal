@@ -176,6 +176,18 @@ void TerminalTransfer::note(const QString& text, int sgrColor) {
     m_session->enqueue(QStringLiteral("\r\n\x1b[%1m%2\x1b[0m\r\n").arg(sgrColor).arg(text).toUtf8());
 }
 
+void TerminalTransfer::keepRecentTail(const QByteArray& data) {
+    constexpr qsizetype kTail = 16;
+    if (data.size() >= kTail) {
+        m_recentTail = QByteArray(data.constData() + data.size() - kTail, kTail);  // a fresh 16-byte buffer
+        return;
+    }
+    const qsizetype keep = std::min(m_recentTail.size(), kTail - data.size());
+    QByteArray tail(m_recentTail.constData() + m_recentTail.size() - keep, keep);
+    tail.append(data);
+    m_recentTail = std::move(tail);
+}
+
 QByteArray TerminalTransfer::filter(const QByteArray& data) {
     switch (m_phase) {
         case Phase::Running:
@@ -191,7 +203,10 @@ QByteArray TerminalTransfer::filter(const QByteArray& data) {
         case Phase::Idle:
             break;
     }
-    m_recentTail = (m_recentTail + data).right(16);
+    // The last 16 bytes of output in a buffer of their own. (Phase 12: `(m_recentTail + data).right(16)` kept the whole
+    // temporary's allocation - right() on an rvalue only moves the start in Qt 6 - so every chunk of output made this
+    // member's buffer larger: about 10 KB a minute per busy pane in the soak test.)
+    keepRecentTail(data);
     m_recentTime.start();
     if (!m_autoDetect || !m_transport) return data;
     const auto r = m_detector.feed(std::string_view(data.constData(), static_cast<std::size_t>(data.size())));

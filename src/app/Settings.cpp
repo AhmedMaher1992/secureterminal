@@ -69,6 +69,8 @@ void Settings::setZmodemAutoDetect(bool on) { m_settings.setValue(kZmodem, on); 
 void Settings::setConfirmMultilinePaste(bool on) { m_settings.setValue(kPaste, on); }
 void Settings::setWarnBeforeBroadcast(bool on) { m_settings.setValue(kBroadcast, on); }
 void Settings::setTerminalLogFolder(const QString& folder) { m_settings.setValue(kLogFolder, folder); }
+QString Settings::lastCrashRecordSeen() const { return m_settings.value(QStringLiteral("diagnostics/lastCrashRecord")).toString(); }
+void Settings::setLastCrashRecordSeen(const QString& name) { m_settings.setValue(QStringLiteral("diagnostics/lastCrashRecord"), name); }
 
 QMap<QString, QString> Settings::shortcutOverrides() const {
     QMap<QString, QString> out;

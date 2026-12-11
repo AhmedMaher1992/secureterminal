@@ -189,7 +189,16 @@ void SshConnection::disconnect() noexcept {
     m_agentForwarding = false;
     if (m_session != nullptr) {
         if (m_connectStarted && ssh_is_connected(m_session) != 0) {
+            // libssh 0.11 never closes a socket handed over with SSH_OPTIONS_FD in ssh_disconnect(): it sends the
+            // disconnect message, then forgets the descriptor, so ssh_free() would not close it either. One socket per
+            // politely closed connection leaked (Phase 12 soak test). While the session is alive libssh has not closed
+            // the descriptor (its own close-on-write-error path clears `alive` first), so it is closed here exactly once.
+            // When the session is no longer alive, ssh_free() still closes it, as before.
+            const socket_t fd = ssh_get_fd(m_session);
             ssh_disconnect(m_session);
+            if (fd != SSH_INVALID_SOCKET) {
+                net::UniqueSocket owned(static_cast<net::SocketHandle>(fd));  // closes it
+            }
         }
         ssh_free(m_session);
         m_session = nullptr;

@@ -18,6 +18,7 @@
 
 #include "conn_fixture.h"
 #include "sftp/SftpTransferModel.h"
+#include "terminal/LoopbackTransport.h"
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/MainWindow.h"
@@ -253,6 +254,27 @@ class XferUiTest : public QObject {
     }
 
 private slots:
+    // Phase 12 soak finding: the remembered output tail kept the allocation of every temporary it was cut from, so its
+    // buffer grew with all output a pane ever received (about 10 KB a minute per busy pane). It must stay small.
+    void recentTailStaysSmallWhateverPasses() {
+        st::term::TerminalConfig config;
+        st::terminal::TerminalSession session(config);
+        st::terminal::LoopbackTransport loop;
+        session.attachTransport(&loop);
+        loop.open();
+        st::ui::TerminalTransfer transfer(&session);
+        const QByteArray line = QByteArray(200, 'x') + "\r";
+        for (int i = 0; i < 20000; ++i) {
+            loop.write(line);  // echoed back as received output: about 4 MB through the receive filter
+            if (i % 2000 == 0) QCoreApplication::processEvents();
+        }
+        loop.write("ab");  // short chunks are combined with what was kept
+        loop.write("c");
+        QCoreApplication::processEvents();
+        qInfo("tail capacity after ~4 MB: %lld bytes", static_cast<long long>(transfer.recentTailCapacity()));
+        QVERIFY(transfer.recentTailCapacity() <= 64);
+    }
+
     // A remote sz: the header is detected, the user is asked first, then for the folder, then for each file with its
     // name and destination. The transfer's bytes never reach the screen; the text before them does.
     void remoteSendIsOfferedConfirmedAndReceived() {

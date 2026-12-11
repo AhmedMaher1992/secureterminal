@@ -67,6 +67,8 @@ add_library(st_platform_windows STATIC
     platform/windows/ConPtySession.cpp
     platform/windows/ConPtySession.h
     platform/windows/WinError.cpp
+    platform/windows/CrashHandler.cpp
+    platform/windows/CrashHandler.h
     platform/windows/WindowsCredentialStore.cpp
     platform/windows/WindowsCredentialStore.h
     platform/windows/WinError.h

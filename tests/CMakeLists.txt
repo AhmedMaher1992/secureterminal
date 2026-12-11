@@ -387,3 +387,25 @@ if(ST_HAVE_SSH)
     set_property(TEST test_first_run_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_tab_title APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
+
+# Phase 12 part 3.1: crash records of the real application (diagnostics-only crash switch).
+if(WIN32)
+    st_add_test(test_crash_handler)
+    get_target_property(_qt_core_crash Qt6::Core IMPORTED_LOCATION_RELEASE)
+    get_filename_component(_qt_plugins_crash "${_qt_core_crash}/../../plugins" ABSOLUTE)
+    # The build tree deploys only the windows platform plugin; the offscreen one comes from Qt's own folder.
+    target_compile_definitions(test_crash_handler PRIVATE ST_SECURET_EXE="$<TARGET_FILE:securet>" ST_QT_PLUGINS="${_qt_plugins_crash}")
+    add_dependencies(test_crash_handler securet)
+    set_tests_properties(test_crash_handler PROPERTIES TIMEOUT 600)
+endif()
+
+# Phase 12 part 3.2: soak tool (60 minutes, 12 panes, Docker; not a CTest entry).
+if(ST_HAVE_SSH AND WIN32)
+    add_executable(st_soak soak/soak_main.cpp unit/first_show.cpp)
+    target_include_directories(st_soak PRIVATE unit)
+    target_link_libraries(st_soak PRIVATE st_ui st_sessions st_app st_conn st_xfer st_ssh Qt6::Test psapi dbghelp)
+    target_compile_definitions(st_soak PRIVATE
+        ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
+        ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")
+    st_apply_compiler_settings(st_soak)
+endif()

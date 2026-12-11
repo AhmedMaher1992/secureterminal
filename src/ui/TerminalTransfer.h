@@ -93,6 +93,10 @@ signals:
     /// Every byte the transfer exchanged with the connection (tests and diagnostics; outgoing = sent to the remote).
     void traffic(bool outgoing, const QByteArray& bytes);
 
+public:
+    /// Allocated size of the remembered output tail (Phase 12 regression check: stays small however much output passes).
+    [[nodiscard]] qsizetype recentTailCapacity() const noexcept { return m_recentTail.capacity(); }
+
 private:
     QByteArray filter(const QByteArray& data);
     void askDetected();
@@ -120,6 +124,7 @@ private:
     // 'C' or NAK (lrzsz's rb/rx ask once and wait); that request starts a menu-started send.
     QByteArray m_recentTail;
     QElapsedTimer m_recentTime;
+    void keepRecentTail(const QByteArray& data);
     std::unique_ptr<st::xfer::TransferWorker> m_worker;
     QString m_destination;  // receive: the folder (or XMODEM file) shown in questions and the summary
     bool m_acceptAll = false;

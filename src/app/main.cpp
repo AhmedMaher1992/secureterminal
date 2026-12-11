@@ -1,4 +1,8 @@
 #include <QApplication>
+#include <QDesktopServices>
+#include <QDir>
+#include <QPushButton>
+#include <QUrl>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
 #include <QMessageBox>
@@ -13,6 +17,7 @@
 #include <windows.h>
 #endif
 
+#include "platform/windows/CrashHandler.h"
 #include "platform/windows/WindowsCredentialStore.h"
 #include "sessions/SessionManager.h"
 
@@ -91,6 +96,11 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption diagnosticsOption(QStringLiteral("diagnostics"),
                                                QStringLiteral("Show the Demo menu and the demo terminal (test data, diagnostics)."));
     parser.addOption(diagnosticsOption);
+    const QCommandLineOption crashTestOption(QStringLiteral("crash-test"),
+                                             QStringLiteral("Diagnostics only (needs --diagnostics): crash on purpose to test the crash "
+                                                            "record. <kind>: access-violation, exception, abort, purecall."),
+                                             QStringLiteral("kind"));
+    parser.addOption(crashTestOption);
     const QCommandLineOption demoOption(QStringLiteral("demo"),
                                         QStringLiteral("Feed a named demo into the terminal at startup."),
                                         QStringLiteral("name"));
@@ -167,6 +177,16 @@ int main(int argc, char* argv[]) {
         qWarning("Unable to open log file %s", qPrintable(paths.logFile()));
     }
     qInstallMessageHandler(qtMessageHandler);
+
+#ifdef _WIN32
+    // Phase 12: a crash writes a minidump and a short text record into the log folder (local only; nothing is sent).
+    const std::wstring crashDir = QDir::toNativeSeparators(paths.logDir).toStdWString();
+    if (st::platform::win::installCrashHandler({crashDir, ST_VERSION_FULL, ST_BUILD_COMMIT})) {
+        ST_INFO("app", "crash records go to the log folder");
+    } else {
+        ST_WARN("app", "crash records are not available (dbghelp.dll or the helper thread could not be set up)");
+    }
+#endif
 
     ST_INFO("app", "SecureTerminal {} (commit {}) starting (Qt {})", ST_VERSION_FULL, ST_BUILD_COMMIT, qVersion());
     if (!pathsOk) {
@@ -304,7 +324,47 @@ int main(int argc, char* argv[]) {
             app.exit(ok ? 0 : 3);
         });
     }
-    if (parser.isSet(smokeTest)) {
+#ifdef _WIN32
+    // A crash record newer than the last one reported: say where it is (once).
+    if (const auto records = st::platform::win::crashRecords(crashDir); !records.empty()) {
+        const QString newest = QString::fromStdWString(records.back());
+        if (newest > settings.lastCrashRecordSeen()) {
+            settings.setLastCrashRecordSeen(newest);
+            const QString folder = QDir::toNativeSeparators(paths.logDir);
+            ST_WARN("app", "the previous run ended with a crash; its record is {} in the log folder", newest.toStdString());
+            if (!parser.isSet(smokeTest) && !parser.isSet(grabOption)) {
+                auto* box = new QMessageBox(QMessageBox::Warning, QStringLiteral("SecureTerminal"),
+                                            QStringLiteral("SecureTerminal ended unexpectedly the last time it ran.\n\n"
+                                                           "A crash record was saved on this computer; nothing was sent anywhere:\n%1\\%2\n"
+                                                           "and the minidump next to it (.dmp).\n\nThe text record contains no terminal content "
+                                                           "and no secrets. The minidump holds thread stacks, which can contain fragments of "
+                                                           "what the program was processing: look at it before you share it.")
+                                                .arg(folder, newest),
+                                            QMessageBox::Close, window.get());
+                box->setAttribute(Qt::WA_DeleteOnClose);
+                QPushButton* open = box->addButton(QStringLiteral("Open Folder"), QMessageBox::ActionRole);
+                QObject::connect(open, &QPushButton::clicked, box, [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+                box->open();  // not modal for the application: the window stays usable
+            }
+        }
+    }
+    if (parser.isSet(crashTestOption)) {
+        const QString kind = parser.value(crashTestOption);
+        if (!parser.isSet(diagnosticsOption)) {
+            ST_WARN("app", "--crash-test is ignored without --diagnostics");
+        } else {
+            using st::platform::win::CrashKind;
+            const CrashKind k = kind == QLatin1String("exception") ? CrashKind::CppException
+                                : kind == QLatin1String("abort")   ? CrashKind::Abort
+                                : kind == QLatin1String("purecall") ? CrashKind::PureCall
+                                                                    : CrashKind::AccessViolation;
+            ST_WARN("app", "--crash-test {}: crashing on purpose", kind.toStdString());
+            st::log::logger().stop();  // the log is complete before the crash
+            QTimer::singleShot(200, &app, [k] { st::platform::win::crashForTesting(k); });
+        }
+    }
+#endif
+    if (parser.isSet(smokeTest) && !(parser.isSet(crashTestOption) && parser.isSet(diagnosticsOption))) {
         QTimer::singleShot(0, &app, &QApplication::quit);
     }
     const int rc = QApplication::exec();

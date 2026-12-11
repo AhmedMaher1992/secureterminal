@@ -561,6 +561,32 @@ private slots:
         rig.reset();  // output is flowing, the worker is busy
         QVERIFY2(t.elapsed() < 3000, "destruction must not hang");
     }
+    // Phase 12 (found by the soak test): closing a running SSH connection leaked its socket. libssh's ssh_disconnect()
+    // never closes a socket handed over with SSH_OPTIONS_FD and then forgets it, so ssh_free() did not close it either.
+    void closingConnectionsDoesNotLeakSockets() {
+        const auto handles = [] {
+            DWORD n = 0;
+            GetProcessHandleCount(GetCurrentProcess(), &n);
+            return static_cast<int>(n);
+        };
+        {
+            auto warm = openPasswordSession();  // first use: Winsock, libssh and thread-pool handles that stay
+            QVERIFY(warm);
+        }
+        QTest::qWait(300);
+        const int before = handles();
+        constexpr int kCycles = 30;
+        for (int i = 0; i < kCycles; ++i) {
+            auto rig = openPasswordSession();
+            QVERIFY(rig);
+            rig.reset();  // the user closes the pane: a polite disconnect of a running session
+        }
+        QTest::qWait(500);
+        const int after = handles();
+        qInfo("%d connections opened and closed: %d handles before, %d after", kCycles, before, after);
+        QVERIFY2(after - before < 10, qPrintable(QStringLiteral("%1 handles more after %2 connections").arg(after - before).arg(kCycles)));
+    }
+
     void destroyingDuringConnectDoesNotHang() {
         auto c = localConfig(22, "tester", {pw()});
         c.host = "192.0.2.1";

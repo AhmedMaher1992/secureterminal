@@ -38,6 +38,9 @@ public:
     void setConfirmMultilinePaste(bool on);
     void setWarnBeforeBroadcast(bool on);
     void setTerminalLogFolder(const QString& folder);
+    /// The newest crash record the user was told about (file name, Phase 12); a newer one is reported at start.
+    [[nodiscard]] QString lastCrashRecordSeen() const;
+    void setLastCrashRecordSeen(const QString& name);
 
     void sync() { m_settings.sync(); }
     [[nodiscard]] QSettings::Status status() const { return m_settings.status(); }
