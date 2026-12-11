@@ -1055,6 +1055,21 @@ void SftpBrowser::showContextMenu(const QPoint& pos) {
         m_view->setCurrentIndex(index);
     }
     QMenu menu(this);
+    fillContextMenu(menu, index);
+    menu.exec(m_view->viewport()->mapToGlobal(pos));
+}
+
+QStringList SftpBrowser::contextMenuTexts() {
+    QMenu menu(this);
+    fillContextMenu(menu, QModelIndex());
+    QStringList out;
+    for (const QAction* a : menu.actions()) {
+        if (!a->isSeparator()) out << a->text().section(QLatin1Char('\t'), 0, 0);
+    }
+    return out;
+}
+
+void SftpBrowser::fillContextMenu(QMenu& menu, const QModelIndex& index) {
     const bool ready = isReady();
     const bool any = !selection().empty();
     menu.addAction(tr("Open"), this, [this, index] { openItem(index); })->setEnabled(index.isValid());
@@ -1073,7 +1088,6 @@ void SftpBrowser::showContextMenu(const QPoint& pos) {
     menu.addAction(tr("Delete...\tDel"), this, &SftpBrowser::deleteSelected)->setEnabled(ready && any);
     menu.addSeparator();
     menu.addAction(tr("Refresh\tF5"), this, &SftpBrowser::refresh)->setEnabled(ready);
-    menu.exec(m_view->viewport()->mapToGlobal(pos));
 }
 
 void SftpBrowser::report(const QString& title, const QString& text) {

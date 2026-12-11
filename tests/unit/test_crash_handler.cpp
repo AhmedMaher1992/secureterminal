@@ -28,6 +28,12 @@ Run runSecuret(const QString& home, const QStringList& args) {
     // Only the windows platform plugin is deployed next to securet.exe in the build tree: without this, Qt's "no
     // platform plugin" message box (invisible offscreen) would wait forever.
     env.insert(QStringLiteral("QT_PLUGIN_PATH"), QStringLiteral(ST_QT_PLUGINS));
+#if defined(__SANITIZE_ADDRESS__)
+    // The ASan build: AddressSanitizer takes access violations before any application handler (it reports them and
+    // exits with code 1; measured in Phase 12). Leave them to the crash handler under test. Memory errors are still
+    // reported (ASan's own checks do not depend on this option).
+    env.insert(QStringLiteral("ASAN_OPTIONS"), QStringLiteral("handle_segv=0"));
+#endif
     p.setProcessEnvironment(env);
     QElapsedTimer t;
     t.start();

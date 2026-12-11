@@ -2,7 +2,10 @@
 // every key written as <kbd>...</kbd> in docs/user/*.md and SECURITY.md must exist: menu paths in the main window's menu
 // bar (with a session manager, without --diagnostics), keys as a default of the shortcut registry or as the shortcut of
 // a menu command. The shortcut table in docs/user/shortcuts.md must give each command its actual default key.
+#include <QAbstractButton>
 #include <QAction>
+#include <QCheckBox>
+#include <QLabel>
 #include <QDir>
 #include <QFile>
 #include <QMenu>
@@ -16,6 +19,11 @@
 #include "security/InMemoryCredentialStore.h"
 #include "sessions/SessionManager.h"
 #include "ui/MainWindow.h"
+#include "ui/OptionsDialog.h"
+#ifdef ST_HAVE_SSH
+#include "ui/KeyGenDialog.h"
+#include "ui/SftpBrowser.h"
+#endif
 #include "ui/ShortcutRegistry.h"
 
 using namespace st::ui;
@@ -138,6 +146,70 @@ private slots:
     // Phase 12: every relative link in an installed document resolves to another installed file, with the layout the
     // install rules use (st-installed-docs.txt, written by cmake/StInstall.cmake). rc1 shipped docs/README.md with a link
     // to ../../SECURITY.md, which points outside the installed folder.
+    // Phase 12: the user guide covers key generation and upload, remote editing and crash records, with the names the
+    // program shows (buttons, context-menu items, Options fields), and the technical pages are linked.
+    void phase12FeaturesAreDocumentedWithTheirNames() {
+        const auto read = [](const QString& rel) {
+            QFile f(QStringLiteral(ST_DOCS_DIR "/") + rel);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).simplified() : QString();
+        };
+        const QString keys = read(QStringLiteral("docs/user/ssh-keys-agent.md"));
+        const QString sftp = read(QStringLiteral("docs/user/sftp.md"));
+        const QString trouble = read(QStringLiteral("docs/user/troubleshooting.md"));
+        QVERIFY(!keys.isEmpty() && !sftp.isEmpty() && !trouble.isEmpty());
+        QStringList problems;
+        const auto mention = [&](const QString& doc, const QString& docName, const QString& text) {
+            if (!doc.contains(text)) problems << QStringLiteral("%1 does not mention \"%2\"").arg(docName, text);
+        };
+#ifdef ST_HAVE_SSH
+        // Key generation dialog: the controls the guide names exist with these texts.
+        KeyGenDialog dialog({{QStringLiteral("1"), QStringLiteral("server")}});
+        QStringList dialogTexts;
+        for (const auto* b : dialog.findChildren<QAbstractButton*>()) dialogTexts << clean(b->text());
+        for (const QString& t : {QStringLiteral("Install on Server..."), QStringLiteral("Generate")}) {
+            if (!dialogTexts.contains(t)) problems << QStringLiteral("the key dialog has no button \"%1\"").arg(t);
+            mention(keys, QStringLiteral("ssh-keys-agent.md"), t);
+        }
+        const QString noEncrypt = clean(dialog.noPassphraseBox()->text());
+        if (!noEncrypt.startsWith(QStringLiteral("Do not encrypt the private key"))) problems << QStringLiteral("check box text changed: ") + noEncrypt;
+        mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("Do not encrypt the private key"));
+        mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("authorized_keys"));
+        // SFTP browser: the right-click items the guides name.
+        SftpBrowser browser;
+        const QStringList menu = browser.contextMenuTexts();
+        for (const QString& t : {QStringLiteral("Edit"), QStringLiteral("Install public key...")}) {
+            if (!menu.contains(t)) problems << QStringLiteral("the SFTP context menu has no \"%1\" (it has: %2)").arg(t, menu.join(QStringLiteral(", ")));
+        }
+        mention(sftp, QStringLiteral("sftp.md"), QStringLiteral("**Edit**"));
+        mention(keys, QStringLiteral("ssh-keys-agent.md"), QStringLiteral("Install public key..."));
+#endif
+        // Options field for the editor.
+        st::app::Settings settings(m_dir.filePath(QStringLiteral("p12.ini")));
+        OptionsDialog options(settings.uiOptions(), nullptr);
+        QStringList labels;
+        for (const auto* l : options.findChildren<QLabel*>()) labels << clean(l->text());
+        if (!labels.contains(QStringLiteral("Editor for remote files:"))) problems << QStringLiteral("Options has no \"Editor for remote files\" field");
+        mention(sftp, QStringLiteral("sftp.md"), QStringLiteral("Editor for remote files"));
+        // Crash records: the file names the handler writes.
+        mention(trouble, QStringLiteral("troubleshooting.md"), QStringLiteral("crash-<date>-<number>.txt"));
+        mention(trouble, QStringLiteral("troubleshooting.md"), QStringLiteral("crash-<date>-<number>.dmp"));
+        // Technical pages exist and are linked from their area's architecture page (or SECURITY.md).
+        const struct {
+            const char* page;
+            const char* from;
+            const char* link;
+        } pages[] = {{"docs/ssh/keys.md", "docs/ssh/architecture.md", "(keys.md)"},
+                     {"docs/sftp/remote-editing.md", "docs/sftp/architecture.md", "(remote-editing.md)"},
+                     {"docs/windows/crash-records.md", "docs/architecture.md", "(windows/crash-records.md)"}};
+        for (const auto& p : pages) {
+            if (read(QString::fromLatin1(p.page)).isEmpty()) problems << QStringLiteral("%1 is missing").arg(QString::fromLatin1(p.page));
+            if (!read(QString::fromLatin1(p.from)).contains(QString::fromLatin1(p.link))) {
+                problems << QStringLiteral("%1 does not link %2").arg(QString::fromLatin1(p.from), QString::fromLatin1(p.page));
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
+    }
+
     void installedDocumentLinksResolve() {
         QFile map(QStringLiteral(ST_BINARY_DIR "/st-installed-docs.txt"));
         QVERIFY2(map.open(QIODevice::ReadOnly), "st-installed-docs.txt missing: configure with the install rules");

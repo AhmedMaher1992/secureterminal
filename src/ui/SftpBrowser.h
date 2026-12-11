@@ -15,6 +15,7 @@
 #include "ui/RemoteEditor.h"
 
 class QLabel;
+class QMenu;
 class QLineEdit;
 class QPushButton;
 class QTableView;
@@ -125,6 +126,8 @@ public:
     void installPublicKeyFromFile();
     /// The user-facing sentence for an InstallPublicKey result.
     [[nodiscard]] static QString describeKeyInstall(const st::sftp::SftpOperationResult& result);
+    /// The texts of the right-click menu (without shortcut hints), for the user-guide check.
+    [[nodiscard]] QStringList contextMenuTexts();
 
 signals:
     void reconnectRequested();
@@ -148,6 +151,7 @@ private:
     void updateStatusLine();
     void scheduleRefresh();
     void showContextMenu(const QPoint& pos);
+    void fillContextMenu(QMenu& menu, const QModelIndex& index);
     void report(const QString& title, const QString& text);
     [[nodiscard]] std::vector<std::pair<st::sftp::SftpFileInfo, st::sftp::SftpPath>> selection() const;
     [[nodiscard]] std::optional<st::sftp::ConflictPolicy> askConflicts(const QStringList& names, bool upload);

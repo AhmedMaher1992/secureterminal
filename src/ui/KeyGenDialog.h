@@ -99,6 +99,7 @@ private:
     QComboBox* m_sessionBox = nullptr;
     QPushButton* m_install = nullptr;
     QThread* m_worker = nullptr;
+    QWidget* m_content = nullptr;  // the scrolled settings and result
     QString m_publicKey;
     QString m_fingerprint;
     QString m_writtenPath;

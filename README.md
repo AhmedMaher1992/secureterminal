@@ -19,6 +19,7 @@ SecureCRT. Linux and macOS are future targets; everything outside `src/platform`
 | 9 | Connection features: flood latency, reconnect, Windows agent and forwarding, logon actions, highlighting, links, SFTP drag-and-drop and resume, export/import, hashed known_hosts | done ([report](docs/phase9-report.md)) |
 | 10 | Telnet, raw TCP and serial sessions; X/Y/ZMODEM file transfers in the terminal; macros, recording and the button bar; test logs on disk | done ([report](docs/phase10-report.md)) |
 | 11 | Review fixes, application identity and hardening, Options/About/notices, install tree, portable ZIP, per-user MSI, release script with SBOM, CI, user documentation | 1.0.0-rc1 ([report](docs/phase11-report.md)) |
+| 12 | rc1 defects, the UI on a real display (gallery, dialog checks), crash records, 60-minute soak, SSH key generation and upload, editing remote files, CFG/CET-hardened libssh | 1.0.0-rc2 ([report](docs/phase12-report.md)) |
 
 Validated on Windows 11 with MSVC 14.44 and Qt 6.8.3. Measured numbers live in [docs/performance.md](docs/performance.md)
 and the per-area testing pages; nothing in this README is a performance claim.
@@ -37,6 +38,8 @@ File → New Local Terminal, or Ctrl+Shift+T for the default shell.
 **SSH**: Quick Connect (Ctrl+Shift+Q) or `securet ssh://user@host[:port]`; password, key file,
 keyboard-interactive and agent authentication. Unknown host keys always ask, changed keys are rejected, and
 passwords/passphrases are never stored in SQLite or written to logs. libssh is optional at build time.
+Keys can be generated (Ed25519, RSA 3072/4096; Tools > Generate SSH Key) and public keys added to a server's
+`~/.ssh/authorized_keys` (append-only) over SFTP ([ssh/keys.md](docs/ssh/keys.md)).
 
 **Saved sessions**: export/import as versioned JSON without secrets ([sessions/portability.md](docs/sessions/portability.md));
 a folder tree in the Sessions dock backed by SQLite (`<data>/sessions.db`), with favourites and a
@@ -48,7 +51,8 @@ queue and optional layout restore.
 
 **SFTP**: a browser in the SFTP dock with its own SSH connection, upload/download of files and folders,
 mkdir/rename/delete/chmod, bounded concurrent transfers with progress and cancellation, drag-and-drop to and from Explorer, resume of interrupted
-file transfers (Phase 9). Not yet: remote editing.
+file transfers (Phase 9); editing a remote file in a local text editor with every save uploaded and a check for changes
+on the server ([sftp/remote-editing.md](docs/sftp/remote-editing.md)).
 
 **Forwarding**: local, remote and SOCKS5 dynamic forwarding per saved session, ordered ProxyJump chains.
 Listeners bind to loopback unless configured otherwise; imported rules start disabled.
@@ -82,7 +86,8 @@ numbers: [docs/productivity](docs/productivity/).
 Requirements: MSVC 19.3x+ (VS 2022 or Build Tools), CMake 3.25+, Ninja, Qt 6.5+ (Core, Gui, Widgets, Test) and,
 for SSH, libssh 0.11+ built with mbedTLS or OpenSSL ([docs/ssh/building.md](docs/ssh/building.md)).
 
-From a shell with the MSVC environment loaded (`vcvars64.bat` or "x64 Native Tools Command Prompt"):
+From a shell with the MSVC environment loaded (`vcvars64.bat` or "x64 Native Tools Command Prompt"); `LIBSSH_ROOT` is
+the install folder that `tools\libssh\build-libssh.bat` produces ([docs/ssh/building.md](docs/ssh/building.md)):
 
 ```bat
 set QT_ROOT=C:\Qt\6.8.3\msvc2022_64

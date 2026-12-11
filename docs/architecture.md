@@ -176,3 +176,15 @@ through `TargetDialog`. Details and the security review: [sessions/macros.md](se
 * **Packaging**: `cmake/StInstall.cmake` (install tree, CPack ZIP), `packaging/wix` (per-user MSI), `tools/release.ps1`
   (one-command release with SBOM and hashes), `tools/ci.ps1` and `.github/workflows/ci.yml`.
   Details: [release/packaging.md](release/packaging.md), [release/release.md](release/release.md).
+
+## Phase 12 additions
+
+* **Crash records**: `platform/windows/CrashHandler` (Win32, no Qt) writes a minidump and a short text record to the log
+  folder on an unhandled exception, `std::terminate`, a pure call, an invalid CRT parameter or `abort`; nothing is sent.
+  Details: [windows/crash-records.md](windows/crash-records.md).
+* **SSH keys**: `ssh/KeyGen` (libssh), `ssh/AuthorizedKeys` (pure), `platform/windows/PrivateFile` (user-only files),
+  `ui/KeyGenDialog`, `SftpService::installPublicKey`. Details and security review: [ssh/keys.md](ssh/keys.md).
+* **Remote editing**: `ui/RemoteEditor` on top of the SFTP transfers, `platform/windows/EditorLauncher` (CreateProcessW,
+  one argument, no shell). Details: [sftp/remote-editing.md](sftp/remote-editing.md).
+* **UI checks**: the gallery and the dialog checks drive the real application on the Windows platform
+  ([windows/ui-checks.md](windows/ui-checks.md)); the 60-minute soak (`tests/soak`) measures memory and handles.

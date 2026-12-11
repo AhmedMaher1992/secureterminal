@@ -16,14 +16,17 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QThread>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "platform/windows/PrivateFile.h"
 #include "security/SecureString.h"
+#include "ui/DialogRules.h"
 #include "sessions/SessionManager.h"
 #include "ssh/KeyGen.h"
 
@@ -157,11 +160,24 @@ KeyGenDialog::KeyGenDialog(std::vector<std::pair<QString, QString>> sessions, QW
     buttons->addWidget(m_generate);
     buttons->addWidget(m_close);
 
+    // The settings and the result scroll on a small screen (Phase 12 dialog checks: with the result shown the dialog
+    // needed 431 pixels, a 1366x768 screen at 150 % has 425); the status line and the buttons stay visible.
+    auto* area = new QScrollArea(this);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setFocusPolicy(Qt::NoFocus);
+    area->setWidgetResizable(true);
+    area->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
+    auto* content = new QWidget(area);
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->addLayout(form);
+    contentLayout->addWidget(note);
+    contentLayout->addWidget(m_result);
+    contentLayout->addStretch();
+    area->setWidget(content);
+    m_content = content;
     auto* layout = new QVBoxLayout(this);
-    layout->addLayout(form);
-    layout->addWidget(note);
-    layout->addWidget(m_result);
-    layout->addStretch();
+    layout->addWidget(area, 1);
     layout->addLayout(buttons);
 
     connect(m_type, &QComboBox::currentIndexChanged, this, &KeyGenDialog::onTypeChanged);
@@ -344,6 +360,12 @@ void KeyGenDialog::finish(Outcome& outcome) {
     m_fingerprintEdit->setText(m_fingerprint);
     m_publicEdit->setPlainText(m_publicKey);
     m_result->setVisible(true);
+    // Grow to show the result where the screen allows; a small screen keeps the dialog smaller and the content scrolls.
+    if (m_content != nullptr) {
+        const int wanted = m_content->sizeHint().height() + m_close->sizeHint().height() + 48;
+        if (height() < wanted) resize(std::max(width(), m_content->sizeHint().width() + 40), wanted);
+        fitToScreen(this);
+    }
     m_path->setText(QDir::toNativeSeparators(freeKeyPath(QFileInfo(QDir::fromNativeSeparators(m_writtenPath)).path(),
                                                          QFileInfo(QDir::fromNativeSeparators(m_writtenPath)).fileName())));
     updateEnabled();

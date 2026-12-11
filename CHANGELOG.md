@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.0.0-rc2 (Phase 12, release candidate)
+
+### Added
+
+* **Tools > Generate SSH Key...**: Ed25519 (default) or RSA 3072/4096, OpenSSH format, encrypted with a passphrase
+  unless you decline after a warning, saved to a new file only your Windows account can open (existing files are never
+  replaced). Shows the fingerprint and the public key with Copy buttons.
+* **Install on Server / Install public key...**: adds a public key to `~/.ssh/authorized_keys` over SFTP (creates
+  `~/.ssh` 700 and the file 600, never rewrites existing lines, adds nothing if the key is there) and offers to use the
+  new key for the saved session.
+* **Edit** in the SFTP browser: opens a remote file in your text editor (Options: *Editor for remote files*) and uploads
+  every save; asks before overwriting a file that changed on the server; retries after a lost connection.
+* Crash records: a crash writes a minidump and a short text record to the log folder (nothing is sent); the next start
+  says where they are.
+* Toolbar with the common actions, a hint in the empty Sessions panel, short tab titles (full path in the tooltip),
+  adjustable terminal padding.
+
+### Fixed
+
+* Memory: each terminal kept a copy of everything it had received in an internal buffer (about 10 KB a minute for a
+  busy pane, or the size of a whole file that was printed). Found by the 60-minute soak test.
+* A socket stayed open after every closed SSH connection (libssh does not close a socket it was given).
+* Replacing a file over SFTP keeps its permissions and, on OpenSSH servers, replaces it in one step instead of removing
+  it first.
+* Dialogs: duplicate keyboard shortcuts, fields that kept the Tab key, controls without accessible names, sizes that
+  did not fit a 1366x768 screen at 150 %; clipped or unreadable text found in screenshots of every window at 100, 150
+  and 200 % in light and dark mode.
+* Text runs are clipped to their cells (no stray pixels next to wide glyphs); the scroll bar follows the terminal's
+  colours.
+* Waiting macros cost less during an output flood (literal prefilter for regular expressions).
+* Release checksum lists are LF, without BOM, and pass `sha256sum -c`.
+
+### Changed
+
+* `ssh.dll` and mbedTLS are built with Control Flow Guard and CET shadow-stack compatibility from checked archives.
+
 ## 1.0.0-rc1 (Phase 11, release candidate)
 
 First release candidate: review fixes, application identity, packaging and documentation.
