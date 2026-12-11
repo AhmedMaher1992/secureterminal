@@ -69,6 +69,9 @@ See [Troubleshooting](docs/user/troubleshooting.md) for what they contain.
 
 ## Reporting a vulnerability
 
-Do not open a public issue. Contact the maintainers privately (the project's security contact is to be published with
-the first public release) with the version (**Help > About SecureTerminal**, *Copy*), steps to reproduce and, if
-possible, the relevant part of `securet.log`.
+Do not open a public issue. Report it privately through GitHub's private vulnerability reporting:
+[Report a vulnerability](https://github.com/AhmedMaher1992/secureterminal/security/advisories/new) (the repository's
+*Security* tab > *Report a vulnerability*). Include the version (**Help > About SecureTerminal**, *Copy*), steps to
+reproduce and, if possible, the relevant part of `securet.log` (it contains no passwords or typed input, but it does
+contain host names, user names and file paths: remove what you do not want to share). The report stays private between
+you and the maintainer until a fix is published.
