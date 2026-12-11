@@ -6,3 +6,6 @@
 tests/ssh/docker/sshd_config text eol=lf
 tests/ssh/docker/Dockerfile text eol=lf
 tests/corpus/** -text
+# Phase 13: generated with LF by tools/notices/make_notices.py; release.ps1 compares it byte for byte, so a Windows
+# checkout must not turn it into CRLF.
+THIRD-PARTY-NOTICES.txt text eol=lf
