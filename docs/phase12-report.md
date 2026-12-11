@@ -2,8 +2,8 @@
 
 Phase 12 in seven parts: rc1 defects (Part 1), the application on a real display (Part 2), crash records and a soak test
 (Part 3), SSH key generation and public-key upload (Part 4), editing remote files (Part 5), libssh/mbedTLS with CFG and
-CET (Part 6), version 1.0.0-rc2 and verification (Part 7). Commits: `88ad135` (Part 1), `63efa0c` (2), `910a7df` (3),
-`c55f5b2` (4), `72129f3` (5), `ecafaf3` (6), and the Part 7 commits. Logs referenced below are in `build/p12/` (not
+CET (Part 6), version 1.0.0-rc2 and verification (Part 7). Commits: `27f1216` (Part 1), `0a25233` (2), `0a730eb` (3),
+`e65cc8e` (4), `035c4de` (5), `0988d0c` (6), and the Part 7 commits. Logs referenced below are in `build/p12/` (not
 checked in).
 
 Machine: Windows 11 (10.0.26300), MSVC 14.44, Qt 6.8.3, libssh 0.11.1 / mbedTLS 3.6.2, Docker Desktop with the Linux
@@ -13,7 +13,7 @@ test containers (`securet-keepalive` kept running, `ST_TEST_DOCKER_OFFLINE=1`), 
 needed several hour-long runs). They were committed in order, after the full Debug suite passed on the combined tree.
 Because the three parts share files, the commits were made by staging each part's hunks; the first attempt produced
 intermediate commits that did not build (hunks placed a few lines off). That was found by building each intermediate
-commit from scratch in its own worktree, the commits were redone, and `910a7df` (670/670 targets) and `c55f5b2`
+commit from scratch in its own worktree, the commits were redone, and `0a730eb` (670/670 targets) and `e65cc8e`
 (689/689) were built again from scratch before Part 6 (`build/p12/wt-*-build.txt`). The final tree of Part 5 is byte-
 identical to the tree that was tested. The suites of Parts 3 and 4 ran on the combined tree, not on each intermediate
 commit.
@@ -157,7 +157,7 @@ only in ssh.dll.
 
 ## Part 7: verification
 
-Version 1.0.0-rc2 (`b4bdd1f`). User guide: key generation and upload (`docs/user/ssh-keys-agent.md`), remote editing
+Version 1.0.0-rc2 (`fb3dc92`). User guide: key generation and upload (`docs/user/ssh-keys-agent.md`), remote editing
 (`docs/user/sftp.md`), crash records (`docs/user/troubleshooting.md`); CHANGELOG, README, SECURITY.md and the
 architecture pages updated. `test_user_docs` now also checks that the guide names the key dialog's buttons, the SFTP
 context-menu items, the Options field and the crash record files as the program shows them, and that
@@ -166,7 +166,7 @@ context-menu items, the Options field and the crash record files as the program 
 | Run | Command | Result |
 |---|---|---|
 | Debug, full suite, Docker running | `ctest --preset debug` | **93/93** in 1,091 s; QtTest over 85 suites: 1,562 passed, 0 failed, 2 skipped, 2 XFAIL (`final-debug.txt`) |
-| Release, full suite, Docker running | `tools/release.ps1` from the clean commit `b4bdd1f` (ctest -C Release) | **93/93**; QtTest over 85 suites: 1,562 passed, 0 failed, 2 skipped, 2 XFAIL (`final-release.txt`) |
+| Release, full suite, Docker running | `tools/release.ps1` from the clean commit `fb3dc92` (ctest -C Release) | **93/93**; QtTest over 85 suites: 1,562 passed, 0 failed, 2 skipped, 2 XFAIL (`final-release.txt`) |
 | werror Debug / Release | `cmake --build --preset werror` / `werror-release` | 565/565 targets each, 0 warnings, 0 errors (`final-werror-*.txt`) |
 | ASan, every suite touched in Phase 12 | `ctest --preset asan -R ...`: `test_output_matcher`, `test_user_docs`, `test_dialog_checks`, `test_dialog_checks_150`, `test_tab_title`, `test_first_run_ui`, `test_view`, `test_highlight`, `test_renderer`, `test_ssh_integration`, `test_session_behaviour_docker`, `test_sftp_service`, `test_sftp_ui`, `test_ssh_docker`, `test_sftp_resume_docker`, `test_crash_handler`, `test_xfer_ui`, `test_authorized_keys`, `test_keygen`, `test_keys_docker`, `test_editor_launcher`, `test_remote_edit_docker`, `test_options_ui`, `test_settings`, `test_sshdialogs`, `test_forwarding_ui`, `test_profiles_ui`, `test_macro_ui`, `test_session_ui`, `test_workspace_ui`, `test_sftp_pure` and the four fuzz replays | 37 CTest entries (35 named plus the two skip-summary fixtures) in 475 s: 36 passed; `test_crash_handler` failed its two access-violation cases because AddressSanitizer takes access violations before any application handler (verified by running the ASan `securet.exe` directly: ASan's own report of the deliberate null write, exit code 1; with `ASAN_OPTIONS=handle_segv=0` the handler wrote both files). The test now sets that option in the ASan build; rerun 8/8 passed. QtTest over 31 suites: 548 passed, 0 failed, 0 skipped; no AddressSanitizer report in any log (`final-asan.txt`, `final-asan-crash.txt`) |
 | Fuzz replays | `fuzz_parser_replay`, `fuzz_telnet_replay`, `fuzz_xmodem_replay`, `fuzz_zmodem_replay` | passed in the Debug, Release and ASan runs |

@@ -4,7 +4,7 @@ Phase 10 in seven parts: test evidence and carry-overs (Part 1), Telnet, raw TCP
 X/Y/ZMODEM transfers in the terminal (Part 5), macros, recording and the button bar (Part 6), verification (Part 7).
 The targets below were written down before the first measurement of each part and are not edited afterwards; results
 are recorded against them in the sections that follow, and the final numbers are in Part 7. One target is missed: T8
-over Telnet (open item 1). Commits: 565ef70, 1409a47, 129c4fe, 335b463 (Parts 1-4), c081cc0 (Part 5), 1f7bc6c (Part 6)
+over Telnet (open item 1). Commits: 8b64355, 82004ac, 59cb838, ae625bf (Parts 1-4), c4e6086 (Part 5), 7b44b4e (Part 6)
 and the Part 7 commit.
 
 ## Targets written before measuring

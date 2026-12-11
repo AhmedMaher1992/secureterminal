@@ -103,7 +103,7 @@ end). `test_session` verifies that large input is parsed in many slices rather t
 ## Phase 9: line-feed cost and adaptive parsing (2026-12-07)
 
 The ring-buffer screen and the allocation-free history push changed the cost of a line feed. Same machine, Release
-`bench_terminal`, baseline (commit f548ef3) and Phase 9 run back to back:
+`bench_terminal`, baseline (commit d70397e) and Phase 9 run back to back:
 
 | Scenario | Baseline | Phase 9 |
 |---|---|---|

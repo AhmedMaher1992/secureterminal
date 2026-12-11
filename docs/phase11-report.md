@@ -3,8 +3,8 @@
 Phase 11 in eight parts: review fixes (Part 1), application identity and binary hardening (Part 2), Options, About and
 notices (Part 3), install tree, portable ZIP and installer (Part 4), release script, SBOM and signing (Part 5), CI
 (Part 6), user documentation (Part 7), verification (Part 8). Every part was committed only after it built and its tests
-passed: `9ee7e94` (Part 1), `f8443e5` (2), `77ff41c` (3), `b3ba597` (4), `4f0f3e6` (5), `4bc69a0` (6), `f764be2` (7),
-`29e800f` and the commit of this report (8). Logs referenced below are in `build/p11/` (not checked in).
+passed: `fff5709` (Part 1), `399df56` (2), `dd0fcff` (3), `b573e80` (4), `31b4aef` (5), `43c250a` (6), `8723c8a` (7),
+`183e447` and the commit of this report (8). Logs referenced below are in `build/p11/` (not checked in).
 
 Machine: Windows 11 26H2 (10.0.26300), MSVC 19.44.35229, Qt 6.8.3, libssh 0.11.1 / mbedTLS 3.6.2, Docker Desktop
 25.0.3 for the Linux test containers, user without administrator rights (checked: the process token has no
@@ -67,7 +67,7 @@ Part 1 gate: full Debug suite with Docker 79/79 (QtTest 1,345 passed, 0 failed, 
   `cmake/StVersion.cmake` generates `app/Version.h`, the version resource (FileVersion/ProductVersion `1.0.0-rc1`,
   `VS_FF_PRERELEASE`), the manifest and `securet-version.json` (read by the MSI build and the SBOM). The commit id is
   recorded at configure time (`-modified` for a dirty tree). `securet --version` prints
-  `SecureTerminal 1.0.0-rc1 (commit 29e800f0a92b, Qt 6.8.3, MSVC 19.44.35229.0)` to redirected output or the parent
+  `SecureTerminal 1.0.0-rc1 (commit 183e4476929a, Qt 6.8.3, MSVC 19.44.35229.0)` to redirected output or the parent
   console; CTest entry `securet_version` checks it.
 * Icon: `tools/icon/securet-icon.svg`, drawn for this repository (terminal window, prompt chevron, cursor, shield; only
   rect/circle/polygon), rendered by `tools/icon/make_icon.py` (standard library rasteriser, 8 sub-rows, exact horizontal
@@ -162,7 +162,7 @@ SecureTerminal folders unchanged. Only SecureTerminal's own MSIs were installed,
 
 `tools/release.ps1` (one command): configure, Release build, tests, icon and notices checks, stage, install check,
 optional signing, ZIP, MSI and validation, CycloneDX 1.5 SBOM, `SHA256SUMS.txt`, `stage-files.sha256`, summary. Final run
-from the clean commit `29e800f0a92b`: 1,026 s, Release tests 82/82, artifacts:
+from the clean commit `183e4476929a`: 1,026 s, Release tests 82/82, artifacts:
 
 | Artifact | Bytes | SHA-256 |
 |---|---|---|

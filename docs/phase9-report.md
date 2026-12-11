@@ -9,11 +9,11 @@ Alpine 3.20 OpenSSH 9.7 test image. Every number below comes from a command run 
 
 | Part | Commit | Content |
 |---|---|---|
-| 1 | ca6fc18 | Adaptive parse step and time-based flow-control high-water mark; ring-buffer screen and allocation-free history push (risk 8 resolved); two-hop real OpenSSH ProxyJump test (three containers); Limitations sections of the SSH and SFTP docs brought up to date |
-| 2 | 21678a1 | Automatic reconnect (off / ask / automatic, backoff with jitter, attempt cap, countdown bar with Reconnect now / Cancel) for terminal panes (in place, through the connect queue), SFTP browsers and forwarding; never after authentication, host-key, cancel or configuration failures; schema v7 |
-| 3 | 6428077 | Windows OpenSSH agent pipe and Pageant through an in-process bridge (decision in decisions.md and [ssh/agent.md](ssh/agent.md)); request filter (list and sign only); agent forwarding as an opt-in with warning and indicator; `loopbackPair()` hardened; schema v8 |
-| 4 | 9e14c84 | SSH environment variables and startup command; logon actions (expect/send, saved-secret references, never broadcast, first timeout stops, cancel); keyword highlighting per profile with validation and a runtime guard; http/https and OSC 8 links on Ctrl+click after confirmation; schema v9 |
-| 5 | 3eff94d | SFTP drag-and-drop with Explorer; resume from a verified offset; session export/import (versioned JSON, preview, no overwrite, no secrets); hashed `known_hosts` matching |
+| 1 | d586613 | Adaptive parse step and time-based flow-control high-water mark; ring-buffer screen and allocation-free history push (risk 8 resolved); two-hop real OpenSSH ProxyJump test (three containers); Limitations sections of the SSH and SFTP docs brought up to date |
+| 2 | 24a037e | Automatic reconnect (off / ask / automatic, backoff with jitter, attempt cap, countdown bar with Reconnect now / Cancel) for terminal panes (in place, through the connect queue), SFTP browsers and forwarding; never after authentication, host-key, cancel or configuration failures; schema v7 |
+| 3 | 2eb26c2 | Windows OpenSSH agent pipe and Pageant through an in-process bridge (decision in decisions.md and [ssh/agent.md](ssh/agent.md)); request filter (list and sign only); agent forwarding as an opt-in with warning and indicator; `loopbackPair()` hardened; schema v8 |
+| 4 | 3a9d1bc | SSH environment variables and startup command; logon actions (expect/send, saved-secret references, never broadcast, first timeout stops, cancel); keyword highlighting per profile with validation and a runtime guard; http/https and OSC 8 links on Ctrl+click after confirmation; schema v9 |
+| 5 | 3f030a6 | SFTP drag-and-drop with Explorer; resume from a verified offset; session export/import (versioned JSON, preview, no overwrite, no secrets); hashed `known_hosts` matching |
 | 6 | (this commit) | Verification, two fixes found by it (countdown tick, test data under ASan), docs and this report |
 
 Security reviews: agent forwarding in [ssh/agent.md](ssh/agent.md), logon actions in [sessions/logon.md](sessions/logon.md),
