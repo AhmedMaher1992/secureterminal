@@ -139,7 +139,7 @@ try {
         Remove-Item Env:SECURETERMINAL_HOME
         Check "previous release --smoke-test exit $($p.ExitCode)" ($p.ExitCode -eq 0)
         $rc = RunMsi @('/i', "`"$Msi`"") (Join-Path $Out 'upgrade-from-previous.log')
-        Check "upgrade from $previousVersion to $DisplayVersion: msiexec exit $rc" ($rc -eq 0)
+        Check "upgrade from $previousVersion to ${DisplayVersion}: msiexec exit $rc" ($rc -eq 0)
         Check 'one Apps entry after the upgrade' (@(ArpEntries).Count -eq 1)
         Check "installer registry value $DisplayVersion after the upgrade" ((Get-ItemProperty $regKey -ErrorAction SilentlyContinue).Version -eq $DisplayVersion)
         $same = $true
