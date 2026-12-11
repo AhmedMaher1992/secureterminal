@@ -39,7 +39,10 @@ if "%ALT:~-1%"=="\" set ALT=%ALT:~0,-1%
 
 where cl >nul 2>&1 || (echo MSVC environment not loaded: run vcvars64.bat first & exit /b 1)
 where python >nul 2>&1 || (echo python is needed for mbedTLS scripts\config.py & exit /b 1)
-where tar >nul 2>&1 || (echo tar is needed to unpack the archives & exit /b 1)
+rem Windows' own tar (bsdtar). GNU tar (for example Git's usr\bin\tar.exe, first on PATH on GitHub's runners) reads
+rem "D:\..." as a remote host:file and waits for a remote shell forever (Phase 13: the first CI runs hung here).
+set TAR=%SystemRoot%\System32\tar.exe
+if not exist "%TAR%" (echo %TAR% is needed to unpack the archives & exit /b 1)
 
 echo == checking the archives in %ARCHIVES%
 call :checkhash "%ARCHIVES%\%LIBSSH_ARCHIVE%" %LIBSSH_SHA256% || exit /b 1
@@ -51,8 +54,8 @@ set MBED_SRC=%SRC%\mbedtls-3.6.2
 set SSH_SRC=%SRC%\libssh-0.11.1
 if exist "%MBED_SRC%" rmdir /s /q "%MBED_SRC%"
 if exist "%SSH_SRC%" rmdir /s /q "%SSH_SRC%"
-tar -xf "%ARCHIVES%\%MBED_ARCHIVE%" -C "%SRC%" || exit /b 1
-tar -xf "%ARCHIVES%\%LIBSSH_ARCHIVE%" -C "%SRC%" || exit /b 1
+"%TAR%" -xf "%ARCHIVES%\%MBED_ARCHIVE%" -C "%SRC%" || exit /b 1
+"%TAR%" -xf "%ARCHIVES%\%LIBSSH_ARCHIVE%" -C "%SRC%" || exit /b 1
 if not exist "%MBED_SRC%\include\mbedtls\mbedtls_config.h" (echo unexpected layout of %MBED_ARCHIVE% & exit /b 1)
 if not exist "%SSH_SRC%\CMakeLists.txt" (echo unexpected layout of %LIBSSH_ARCHIVE% & exit /b 1)
 
