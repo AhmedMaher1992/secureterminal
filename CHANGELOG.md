@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.0-rc3 (Phase 13, release candidate)
+
+A fixes-only release candidate, and the first public one (https://github.com/AhmedMaher1992/secureterminal).
+
+### Fixed
+
+* **Edited remote files**: changes that were not uploaded are never deleted silently any more. Closing the SFTP
+  browser's tab or SecureTerminal asks first (**Upload Now**, **Save Copies...**, **Discard Changes**, Cancel); after a
+  crash or when Windows ends the program, the next start offers the files (**Save Copies...**, **Discard**,
+  **Decide Later**).
+* **Uploads that replace a file** (editing, overwriting): the temporary copy on the server is readable only by your
+  account until it replaces the file, also when the connection is cut half-way (it was readable by other accounts with
+  0644 before); the file keeps its permissions as before.
+* The "remote file changed" question no longer crashes when the SFTP browser closes while it is open, and an answer
+  given while the connection was lost is not applied to a newer version on the server.
+* The editor for remote files must be a program (`.exe`) given with its full path even when `settings.ini` is edited by
+  hand: a `.cmd` or `.bat` there would have run through cmd.exe with the file's name.
+* The clean-up of old edit folders never follows a junction or link and skips folders of other accounts.
+* A first tab whose shell cannot be started shows the error and lets you pick another shell instead of a demo terminal;
+  `--shell cmd.exe`, `powershell.exe` and `pwsh.exe` work like `cmd`, `powershell` and `pwsh`.
+* Crash records: a stack overflow on a background thread now leaves a record too; only the newest 10 records are kept;
+  each record says whether the user-interface thread crashed.
+* Screen readers and other assistive technology can read the terminal's text (UI Automation Text pattern), and every
+  control has a name (the Sessions panel's filter, list and tree, the SFTP path and tables, the colour swatches, and
+  others).
+* History uses less memory: about 99 bytes per 80-column line and 19 per empty line in a full 100,000-line history
+  (122 and 42 before); scrolling, search and resizing are not slower.
+* Clean-up of edit folders also works for an elevated administrator account.
+
+### Changed
+
+* The key dialog and the user guide say how generated keys are encrypted (libssh's aes128-cbc with bcrypt, 16 rounds)
+  and give `ssh-keygen -p -a 100 -f <file>` to re-encrypt them with OpenSSH.
+* Releases add `SecureTerminal-<version>-third-party-sources.zip` (the exact libssh and mbedTLS archives the release
+  was built from, the build script, no patches) and list it in `SHA256SUMS.txt`; `THIRD-PARTY-NOTICES.txt` names the
+  exact Qt build and its source.
+* Downloads are not code-signed (a decision for this non-commercial project); the guide explains what SmartScreen shows
+  and how to check a download with `SHA256SUMS.txt`.
+* Vulnerabilities are reported through GitHub's private vulnerability reporting (SECURITY.md).
+
 ## 1.0.0-rc2 (Phase 12, release candidate)
 
 ### Added

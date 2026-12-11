@@ -188,3 +188,24 @@ through `TargetDialog`. Details and the security review: [sessions/macros.md](se
   one argument, no shell). Details: [sftp/remote-editing.md](sftp/remote-editing.md).
 * **UI checks**: the gallery and the dialog checks drive the real application on the Windows platform
   ([windows/ui-checks.md](windows/ui-checks.md)); the 60-minute soak (`tests/soak`) measures memory and handles.
+
+## Phase 13 changes (1.0.0-rc3)
+
+* **Edited remote files** (`ui/RemoteEditor`, `ui/UnsavedEdits`, `SftpController`): a manifest (`edits.json`, no secrets)
+  in each private edit folder; closing a browser or the application asks about changes that were not uploaded
+  (asynchronous question, `SftpController::requestClose`/`requestCloseAll`); `removeStaleFolders` keeps folders with
+  unsaved files and never follows a junction (`platform/windows/PrivateFile::removeTreeNoFollow`); the next start offers
+  them. The remote-changed question re-checks the item, the connection generation and the manager after it returns.
+  Details: [sftp/remote-editing.md](sftp/remote-editing.md).
+* **Uploads that replace a file** (`SftpService`): the temporary is created 0600 and gets the old bits just before the
+  rename.
+* **Terminal accessibility** (`ui/terminal/TerminalAccessible`): `QAccessibleTextInterface` over the visible rows (UIA Text
+  pattern); `st_uia_walk` and `st_gallery --uia` check the whole UI ([windows/accessibility.md](windows/accessibility.md)).
+* **History index** (`terminal/core/Scrollback`): a ring of fixed 32,752-byte blocks instead of `std::deque<LineRef>`
+  ([terminal-engine.md](terminal-engine.md)).
+* **First tab** (`WorkspaceController::openLocal(..., keepFailedPane)`, `PaneFrame` shell bar): a failed local shell
+  stays a pane with the error and a shell chooser.
+* **Crash records** (`platform/windows/CrashHandler`): a stack guarantee for every thread through a TLS callback, newest
+  10 records kept ([windows/crash-records.md](windows/crash-records.md)).
+* **SSH sockets**: `net::closeSocketChecked` detects a second close after `ssh_disconnect` ([decisions.md](decisions.md)).
+* **Release**: the third-party sources archive in `tools/release.ps1`; CI on GitHub with pinned actions.
