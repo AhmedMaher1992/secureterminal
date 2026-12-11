@@ -54,6 +54,7 @@ struct Sample {
     DWORD user = 0;
     int panes = 0;
     int running = 0;
+    std::size_t history = 0;  // Phase 13: history lines of all panes together
     QString activity;
 };
 
@@ -406,7 +407,15 @@ int main(int argc, char** argv) {
     ssh.ssh.auth = SshAuthMethod::PublicKey;
     ssh.ssh.privateKeyPath = key->privatePath.toStdString();
     ssh.ssh.hostKeyPolicy = KnownHostPolicy::AcceptNew;
-    ssh.ssh.startupCommand = "while true; do date '+ssh %T'; sleep 1; done";
+    // Phase 13: --lines-per-second N (default 1, as in Phase 12): every pane prints N lines a second, so the default
+    // 100,000-line history fills within the run (N = 50: about 34 minutes) and the plateau is observed.
+    const int perSecond = std::max(1, value(QStringLiteral("--lines-per-second"), QStringLiteral("1")).toInt());
+    const auto shellLoop = [perSecond](const char* label) {
+        return perSecond == 1 ? QStringLiteral("while true; do date '+%1 %T'; sleep 1; done").arg(QLatin1String(label))
+                              : QStringLiteral("while true; do t=$(date +%T); for i in $(seq %2); do echo \"%1 $t $i\"; done; sleep 1; done")
+                                    .arg(QLatin1String(label)).arg(perSecond);
+    };
+    ssh.ssh.startupCommand = shellLoop("ssh").toStdString();
     const auto sshSaved = manager->createSession(ssh).value();
     SavedSession sftp = ssh;
     sftp.name = "soak sftp";
@@ -420,7 +429,7 @@ int main(int argc, char** argv) {
     telnet.telnet.port = server.telnetPort();
     LogonAction user{"login:", false, 30000, LogonSendKind::Text, "tester", true};
     LogonAction pass{"Password:", false, 30000, LogonSendKind::SavedSecret, "", true};
-    LogonAction loop{"$ ", false, 30000, LogonSendKind::Text, "while true; do date '+telnet %T'; sleep 1; done", true};
+    LogonAction loop{"$ ", false, 30000, LogonSendKind::Text, shellLoop("telnet").toStdString(), true};
     telnet.telnet.logonActions = {user, pass, loop};
     auto telnetSaved = manager->createSession(telnet).value();
     (void)manager->setSecret(telnetSaved.id, st::security::SecureString(telnetPassword.toStdString()));
@@ -472,7 +481,10 @@ int main(int argc, char** argv) {
     // Local panes 0-2 print the time every second (cmd's own loop, typed like a user would); pane 3 runs the macro.
     for (int i = 0; i < 3 && i < static_cast<int>(local.size()); ++i) {
         if (auto* t = c.terminal(local[static_cast<size_t>(i)]); t != nullptr && t->session() != nullptr) {
-            t->session()->sendText(QStringLiteral("for /l %i in (0,0,1) do @(echo local %time% & ping -n 2 127.0.0.1 >nul)\r"));
+            t->session()->sendText(perSecond == 1
+                                       ? QStringLiteral("for /l %i in (0,0,1) do @(echo local %time% & ping -n 2 127.0.0.1 >nul)\r")
+                                       : QStringLiteral("for /l %i in (0,0,1) do @((for /l %j in (1,1,%1) do @echo local %time% %j) & ping -n 2 127.0.0.1 >nul)\r")
+                                             .arg(perSecond));
         }
     }
     note(QStringLiteral("panes: %1 local, %2 ssh, %3 telnet").arg(local.size()).arg(sshPanes.size()).arg(telnetPanes.size()));
@@ -579,6 +591,7 @@ int main(int argc, char** argv) {
         for (const auto& group : {local, sshPanes, telnetPanes}) {
             for (PaneId p : group) {
                 ++s.panes;
+                if (auto* t = c.terminal(p); t != nullptr && t->session() != nullptr) s.history += t->session()->terminal().scrollback().size();
                 if (const auto* pane = c.workspace().pane(p); pane != nullptr &&
                     (pane->status == st::workspace::PaneStatus::Running || pane->status == st::workspace::PaneStatus::Connecting)) {
                     ++s.running;
@@ -635,18 +648,19 @@ int main(int argc, char** argv) {
     QFile csv(QDir(out).filePath(QStringLiteral("soak.csv")));
     csv.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text);
     QTextStream cs(&csv);
-    cs << "minute,private_mb,handles,gdi,user,panes_running,activity\n";
+    cs << "minute,private_mb,handles,gdi,user,panes_running,history_lines,activity\n";
     for (const auto& s : samples) {
-        cs << s.minute << "," << QString::number(s.privateMb, 'f', 2) << "," << s.handles << "," << s.gdi << "," << s.user << "," << s.running << ",\""
+        cs << s.minute << "," << QString::number(s.privateMb, 'f', 2) << "," << s.handles << "," << s.gdi << "," << s.user << "," << s.running << ","
+           << s.history << ",\""
            << s.activity << "\"\n";
     }
     QFile md(QDir(out).filePath(QStringLiteral("soak.md")));
     md.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text);
     QTextStream ms(&md);
-    ms << "| minute | private MB | handles | GDI | USER | panes running |\n| --- | --- | --- | --- | --- | --- |\n";
+    ms << "| minute | private MB | handles | GDI | USER | panes running | history lines |\n| --- | --- | --- | --- | --- | --- | --- |\n";
     for (const auto& s : samples) {
         ms << "| " << s.minute << " | " << QString::number(s.privateMb, 'f', 1) << " | " << s.handles << " | " << s.gdi << " | " << s.user << " | "
-           << s.running << "/" << s.panes << " |\n";
+           << s.running << "/" << s.panes << " | " << s.history << " |\n";
     }
     std::vector<double> x, mb, h, g, u;
     for (const auto& s : samples) {
