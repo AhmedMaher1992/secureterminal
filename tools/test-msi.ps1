@@ -8,8 +8,8 @@
      registry value, and runs the installed securet.exe --smoke-test with a temporary SECURETERMINAL_HOME.
   3. Installs the release MSI over it: an upgrade in place (one Apps entry, the marker of the old version gone).
   4. Tries to install the lower version again: refused (no downgrade).
-  With -PreviousMsi (Phase 12): before step 5, the previous release is installed on its own and the release MSI is
-     installed over it (upgrade from a real earlier release: one Apps entry, the new version's registry value, the
+  With -PreviousMsi (Phase 12; several, Phase 13): before step 5, each previous release in turn is installed on its own
+     and the release MSI is installed over it (upgrade from a real earlier release: one Apps entry, the new version's registry value, the
      installed tree equals the staged tree).
   5. Uninstalls: every installed file, the folder, the shortcut, the Apps entry and the registry value are gone; the
      user data (the temporary home, and %APPDATA%/%LOCALAPPDATA%\SecureTerminal if present) is unchanged.
@@ -26,8 +26,8 @@ param(
     [string]$Wxs = 'packaging\wix\SecureTerminal.wxs',
     # The release's display version (default: from the MSI's file name, SecureTerminal-<version>-x64.msi).
     [string]$DisplayVersion = '',
-    # An earlier release MSI to upgrade from (Phase 12: 1.0.0-rc1 -> 1.0.0-rc2).
-    [string]$PreviousMsi = '',
+    # Earlier release MSIs to upgrade from, each in turn (Phase 12: rc1 -> rc2; Phase 13: rc1 and rc2 -> rc3).
+    [string[]]$PreviousMsi = @(),
     [string]$Icon = 'src\app\resources\securet.ico'
 )
 $ErrorActionPreference = 'Stop'
@@ -125,20 +125,21 @@ try {
     Check "downgrade to 0.9.0 refused: msiexec exit $rc (1603 expected)" ($rc -ne 0)
     Check 'still 1.0.0 after the refused downgrade' ((ArpEntries).DisplayVersion -eq '1.0.0')
 
-    if ($PreviousMsi) {
+    foreach ($previous in $PreviousMsi) {
         # 4b. Upgrade from a real earlier release: remove the current one, install the previous release, then this one.
-        $PreviousMsi = (Resolve-Path $PreviousMsi).Path
-        $rc = RunMsi @('/x', "`"$Msi`"") (Join-Path $Out 'uninstall-before-previous.log')
+        $prevPath = (Resolve-Path $previous).Path
+        $tag = [IO.Path]::GetFileNameWithoutExtension($prevPath)
+        $rc = RunMsi @('/x', "`"$Msi`"") (Join-Path $Out "uninstall-before-$tag.log")
         Check "uninstall before installing the previous release: msiexec exit $rc" ($rc -eq 0)
-        $rc = RunMsi @('/i', "`"$PreviousMsi`"") (Join-Path $Out 'install-previous.log')
-        Check "install the previous release $(Split-Path $PreviousMsi -Leaf): msiexec exit $rc" ($rc -eq 0)
+        $rc = RunMsi @('/i', "`"$prevPath`"") (Join-Path $Out "install-$tag.log")
+        Check "install the previous release $(Split-Path $prevPath -Leaf): msiexec exit $rc" ($rc -eq 0)
         $previousVersion = (Get-ItemProperty $regKey -ErrorAction SilentlyContinue).Version
         Check "previous release installed (registry value $previousVersion, one Apps entry)" (($previousVersion -ne $DisplayVersion) -and (@(ArpEntries).Count -eq 1))
         $env:SECURETERMINAL_HOME = $testHome
         $p = Start-Process (Join-Path $installDir 'securet.exe') -ArgumentList '--smoke-test' -Wait -PassThru
         Remove-Item Env:SECURETERMINAL_HOME
         Check "previous release --smoke-test exit $($p.ExitCode)" ($p.ExitCode -eq 0)
-        $rc = RunMsi @('/i', "`"$Msi`"") (Join-Path $Out 'upgrade-from-previous.log')
+        $rc = RunMsi @('/i', "`"$Msi`"") (Join-Path $Out "upgrade-from-$tag.log")
         Check "upgrade from $previousVersion to ${DisplayVersion}: msiexec exit $rc" ($rc -eq 0)
         Check 'one Apps entry after the upgrade' (@(ArpEntries).Count -eq 1)
         Check "installer registry value $DisplayVersion after the upgrade" ((Get-ItemProperty $regKey -ErrorAction SilentlyContinue).Version -eq $DisplayVersion)
