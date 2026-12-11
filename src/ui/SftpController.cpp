@@ -157,6 +157,8 @@ std::optional<SftpController::Id> SftpController::openForSaved(const QString& se
             return std::nullopt;
         }
         connect(a->browser.data(), &SftpBrowser::reconnectRequested, this, [this, id = a->id] { reconnect(id); });
+    // Queued: the editor emits from deep inside its own handlers; the check may close (and destroy) the browser.
+    connect(a->browser->remoteEditor(), &RemoteEditManager::busyChanged, this, &SftpController::checkCloseUploads, Qt::QueuedConnection);
         const Id id = a->id;
         SftpBrowser* b = a->browser.data();
         const QString title = a->launch.title;
@@ -192,6 +194,8 @@ std::optional<SftpController::Id> SftpController::openForConfig(const st::ssh::S
         return std::nullopt;
     }
     connect(a->browser.data(), &SftpBrowser::reconnectRequested, this, [this, id = a->id] { reconnect(id); });
+    // Queued: the editor emits from deep inside its own handlers; the check may close (and destroy) the browser.
+    connect(a->browser->remoteEditor(), &RemoteEditManager::busyChanged, this, &SftpController::checkCloseUploads, Qt::QueuedConnection);
     const Id id = a->id;
     SftpBrowser* b = a->browser.data();
     const QString t = a->launch.title;
@@ -325,8 +329,128 @@ bool SftpController::reconnect(Id id) {
     return true;
 }
 
+// ---------------------------------------------------------------- Phase 13: edited files that were not uploaded
+
+QList<UnsavedEdit> SftpController::unsavedFor(const std::vector<Id>& ids) {
+    QList<UnsavedEdit> out;
+    for (const Id id : ids) {
+        if (SftpBrowser* b = browser(id)) out += b->remoteEditor()->unsavedEdits();
+    }
+    return out;
+}
+
+bool SftpController::hasUnsavedEdits() { return !unsavedFor(ids()).isEmpty(); }
+
+void SftpController::requestClose(Id id) {
+    (void)beginClose({id}, [this, id] { close(id); });
+}
+
+bool SftpController::requestCloseAll(std::function<void()> proceed) { return beginClose(ids(), std::move(proceed)); }
+
+bool SftpController::beginClose(std::vector<Id> ids, std::function<void()> proceed) {
+    if (m_closePlan) {
+        emit message(tr("Edited files are still being uploaded or a question about them is open."));
+        return false;
+    }
+    if (unsavedFor(ids).isEmpty()) {
+        if (proceed) proceed();
+        return true;
+    }
+    m_closePlan = std::make_unique<ClosePlan>();
+    m_closePlan->ids = std::move(ids);
+    m_closePlan->proceed = std::move(proceed);
+    askAboutUnsaved(QString());
+    return true;
+}
+
+void SftpController::askAboutUnsaved(const QString& problem) {
+    const QList<UnsavedEdit> files = unsavedFor(m_closePlan->ids);
+    if (files.isEmpty()) {
+        finishClose();
+        return;
+    }
+    const quint64 token = ++m_closeToken;
+    m_closePlan->token = token;
+    QPointer<SftpController> self(this);
+    UnsavedEditsAnswerFn answer = [self, token](const UnsavedEditsAnswer& a) {
+        if (self) self->onUnsavedAnswer(token, a);
+    };
+    if (m_unsavedPrompt) {
+        const auto prompt = m_unsavedPrompt;  // a copy: the prompt may outlive anything it touches
+        prompt(files, problem, std::move(answer));
+    } else {
+        askAboutUnsavedEdits(m_dialogParent, files, problem, std::move(answer));
+    }
+}
+
+void SftpController::onUnsavedAnswer(quint64 token, const UnsavedEditsAnswer& a) {
+    // Only the answer to the question that is open counts (each question has its own token).
+    if (!m_closePlan || m_closePlan->token != token || m_closePlan->uploading) return;
+    m_closePlan->token = 0;
+    switch (a.choice) {
+        case UnsavedEditsChoice::Cancel:
+            m_closePlan.reset();
+            return;
+        case UnsavedEditsChoice::Discard:
+            for (const Id id : m_closePlan->ids) {
+                if (SftpBrowser* b = browser(id)) b->remoteEditor()->discardAll();
+            }
+            finishClose();
+            return;
+        case UnsavedEditsChoice::SaveCopies: {
+            QStringList failed;
+            for (const Id id : m_closePlan->ids) {
+                if (SftpBrowser* b = browser(id)) failed += b->remoteEditor()->saveUnsavedCopies(a.folder);
+            }
+            if (failed.isEmpty()) {
+                emit message(tr("Copies of the edited files were saved in %1.").arg(QDir::toNativeSeparators(a.folder)));
+                finishClose();
+            } else {
+                askAboutUnsaved(tr("These files could not be saved in %1: %2.").arg(QDir::toNativeSeparators(a.folder), failed.join(QStringLiteral(", "))));
+            }
+            return;
+        }
+        case UnsavedEditsChoice::Upload:
+            m_closePlan->uploading = true;
+            emit message(tr("Uploading edited files before closing..."));
+            for (const Id id : m_closePlan->ids) {
+                if (SftpBrowser* b = browser(id)) b->remoteEditor()->uploadUnsaved();
+            }
+            // Uploads, checks and questions report through busyChanged (queued); this covers the case that nothing could start.
+            QTimer::singleShot(0, this, &SftpController::checkCloseUploads);
+            return;
+    }
+}
+
+void SftpController::checkCloseUploads() {
+    if (!m_closePlan || !m_closePlan->uploading) return;
+    for (const Id id : m_closePlan->ids) {
+        if (SftpBrowser* b = browser(id); b != nullptr && b->remoteEditor()->isBusy()) return;  // busyChanged comes again
+    }
+    m_closePlan->uploading = false;
+    if (unsavedFor(m_closePlan->ids).isEmpty()) {
+        finishClose();
+        return;
+    }
+    bool connected = true;
+    for (const Id id : m_closePlan->ids) {
+        const auto* c = connection(id);
+        connected = connected && c != nullptr && st::sftp::acceptsRequests(c->state());
+    }
+    askAboutUnsaved(connected ? tr("Not every file could be uploaded (see the status bar).")
+                              : tr("Not every file could be uploaded: the connection to the server is down."));
+}
+
+void SftpController::finishClose() {
+    if (!m_closePlan) return;
+    auto proceed = std::move(m_closePlan->proceed);
+    m_closePlan.reset();
+    if (proceed) proceed();
+}
+
 void SftpController::shutdown() {
     m_shuttingDown = true;
+    m_closePlan.reset();
     for (auto& a : m_active) {
         if (a->browser) a->browser->setReconnectScheduler(nullptr);
         a->reconnect.reset();

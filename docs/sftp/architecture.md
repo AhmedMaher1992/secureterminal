@@ -30,7 +30,11 @@ saved SSH session / Quick Connect
 
 Phase 12 changed how an upload replaces an existing file (`ConflictPolicy::Overwrite`): the temporary first gets the old
 file's permission bits, and with `posix-rename@openssh.com` (which libssh's `sftp_rename` uses when offered) it is renamed
-over the old file atomically; the old file is removed first only on servers without that extension.
+over the old file atomically; the old file is removed first only on servers without that extension. Phase 13: such a
+temporary is created with mode 0600 (the server's umask narrows it further) and gets the old file's bits only just before
+the rename, so the new content is never readable by an account that could not read the old file, also not in a temporary
+left behind by a cut connection; a resumed upload narrows its partial to 0600 before writing more. New files are created
+0644 as before.
 
 ## Decision: separate SSH connection (Option A)
 

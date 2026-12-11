@@ -213,6 +213,7 @@ private:
     QActionGroup* m_broadcastGroup = nullptr;
     std::array<QAction*, 4> m_broadcastActions{};
     bool m_broadcastConfirmationShown = false;
+    bool m_closeApproved = false;  // Phase 13: the unsaved-edits question allowed the close
 
     QTimer m_statusTimer;
     QTimer m_largeTimer;

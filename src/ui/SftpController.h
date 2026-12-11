@@ -11,6 +11,7 @@
 #include "security/HostKeyStore.h"
 #include "ssh/Reconnect.h"
 #include "ssh/SshConfig.h"
+#include "ui/UnsavedEdits.h"
 
 class QWidget;
 
@@ -64,7 +65,22 @@ public:
     /// Timing (delays, factor, jitter) of reconnects; mode and attempt cap always come from the saved session.
     void setReconnectTiming(const st::ssh::ReconnectSettings& timing) noexcept { m_reconnectTiming = timing; }
     /// Immediate teardown of everything (application exit). Never blocks beyond joining workers that were told to stop.
+    /// Edited files that were not uploaded are kept for the next start (RemoteEditManager), never deleted here.
     void shutdown();
+
+    // ---- Phase 13: edited files that were not uploaded
+    /// Asks what to do with them (default: askAboutUnsavedEdits, not modal for the application). The prompt calls its
+    /// answer function once, now or later.
+    using UnsavedEditsPrompt = std::function<void(const QList<UnsavedEdit>& files, const QString& problem, UnsavedEditsAnswerFn answer)>;
+    void setUnsavedEditsPrompt(UnsavedEditsPrompt prompt) { m_unsavedPrompt = std::move(prompt); }
+    [[nodiscard]] bool hasUnsavedEdits();
+    /// Closes one browser (its tab's close button): when edited files were not uploaded, asks first and acts on the
+    /// answer (upload and close when done, save copies, discard, or keep it open).
+    void requestClose(Id id);
+    /// The same for every browser before the application closes: `proceed` runs once everything may close (at once
+    /// when nothing is unsaved); never when the user cancels. One question at a time: false when one is still open.
+    bool requestCloseAll(std::function<void()> proceed);
+    [[nodiscard]] bool isAskingAboutUnsaved() const noexcept { return m_closePlan != nullptr; }
 
     [[nodiscard]] SftpBrowser* browser(Id id) const;
     [[nodiscard]] st::sftp::SftpConnection* connection(Id id) const;
@@ -102,6 +118,18 @@ private:
     void retire(std::unique_ptr<st::sftp::SftpConnection> connection, bool graceful);
     void onConnectionFinished(Id id, const st::sftp::SftpConnection* connection, const st::sftp::SftpError& error);
     void autoReconnect(Id id);
+    struct ClosePlan {
+        std::vector<Id> ids;
+        std::function<void()> proceed;
+        quint64 token = 0;
+        bool uploading = false;
+    };
+    bool beginClose(std::vector<Id> ids, std::function<void()> proceed);
+    QList<UnsavedEdit> unsavedFor(const std::vector<Id>& ids);
+    void askAboutUnsaved(const QString& problem);
+    void onUnsavedAnswer(quint64 token, const UnsavedEditsAnswer& answer);
+    void checkCloseUploads();
+    void finishClose();
 
     st::sessions::SessionManager* m_manager = nullptr;
     QWidget* m_dialogParent = nullptr;
@@ -114,6 +142,9 @@ private:
     std::optional<std::uint64_t> m_reconnectSeed;
     st::ssh::ReconnectSettings m_reconnectTiming;
     bool m_shuttingDown = false;
+    UnsavedEditsPrompt m_unsavedPrompt;
+    std::unique_ptr<ClosePlan> m_closePlan;
+    quint64 m_closeToken = 0;
 };
 
 }  // namespace st::ui

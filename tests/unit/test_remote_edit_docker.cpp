@@ -15,6 +15,8 @@
 #include "sftp/SftpConnection.h"
 #include "sftp/SftpDirectoryModel.h"
 #include "ssh_fixture.h"
+#include "app/Settings.h"
+#include "ui/MainWindow.h"
 #include "ui/RemoteEditor.h"
 #include "ui/SftpBrowser.h"
 #include "ui/SftpController.h"
@@ -44,18 +46,23 @@ class TestRemoteEditDocker : public QObject {
     int m_asked = 0;
     RemoteChangedChoice m_answer = RemoteChangedChoice::KeepRemote;
 
-    st::ui::SftpBrowser* browser() const { return m_c->browser(m_id); }
+    std::unique_ptr<st::ui::MainWindow> m_window;  // Phase 13: when set, its SftpController is used
+
+    st::ui::SftpController* ctl() const { return m_window ? &m_window->sftp() : m_c.get(); }
+    st::ui::SftpBrowser* browser() const { return ctl()->browser(m_id); }
     st::ui::RemoteEditManager* editor() const { return browser()->remoteEditor(); }
 
     bool openBrowser() {
-        m_c = std::make_unique<st::ui::SftpController>();
-        m_c->setSessionManager(m_manager.get());
+        if (!m_window) {
+            m_c = std::make_unique<st::ui::SftpController>();
+            m_c->setSessionManager(m_manager.get());
+        }
         st::ssh::ReconnectSettings timing;
         timing.initialDelay = 300ms;
         timing.maxDelay = 2000ms;
         timing.jitter = 0.0;
-        m_c->setReconnectTiming(timing);
-        const auto id = m_c->openForSaved(QString::fromStdString(m_sessionId));
+        ctl()->setReconnectTiming(timing);
+        const auto id = ctl()->openForSaved(QString::fromStdString(m_sessionId));
         if (!id) return false;
         m_id = *id;
         m_launched.clear();
@@ -78,7 +85,13 @@ class TestRemoteEditDocker : public QObject {
         return QTest::qWaitFor([&] { return browser()->currentPath().str() == kDir.toStdString() && browser()->directoryModel()->rowCount() > 0; }, 30000);
     }
     void closeBrowser() {
+        if (m_window) {
+            if (auto* b = browser()) b->remoteEditor()->discardAll();
+            m_window.reset();
+        }
         if (m_c) {
+            // Phase 13: shutdown keeps unsaved edits for the next start; the tests drop theirs so none pile up.
+            if (auto* b = m_c->browser(m_id)) b->remoteEditor()->discardAll();
             m_c->shutdown();
             m_c.reset();
         }
@@ -107,6 +120,46 @@ class TestRemoteEditDocker : public QObject {
     static bool writeLocal(const QString& path, const QByteArray& data) {
         QFile f(path);
         return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size();
+    }
+    // A root probe inside the container (Phase 13): waits for the upload temporary of `name`, then stops (STOP) or kills
+    // (KILL) every sshd process of `tester`, records the temporary's permission bits and whether the account `nobody`
+    // can read it, lets a stopped upload go on (CONT) and writes "<mode> READABLE|DENIED" (or NOTSEEN) to `out`.
+    static QString probeScript(const QString& name, const QString& signal, const QString& out) {
+        return QStringLiteral(
+                   "rm -f %3; i=0; while [ $i -lt 60000 ]; do "
+                   "for f in %1/.%2.*.stpart; do if [ -e \"$f\" ]; then "
+                   "pkill -%4 -f 'sshd: teste[r]'; m=$(stat -c %a \"$f\"); "
+                   "if su -s /bin/sh nobody -c \"cat '$f' >/dev/null 2>&1\"; then r=READABLE; else r=DENIED; fi; "
+                   "if [ %4 = STOP ]; then sleep 1; pkill -CONT -f 'sshd: teste[r]'; fi; "
+                   "echo \"$m $r\" > %3; exit 0; fi; done; i=$((i+1)); usleep 1000; done; echo NOTSEEN > %3")
+            .arg(kDir, name, out, signal);
+    }
+    // Saves `mib` MiB into `local` the way editors do (a new file renamed over the old one); `sum` = its SHA-256.
+    static bool saveLarge(const QString& local, int mib, char fill, QByteArray* sum) {
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        {
+            QFile f(local + QStringLiteral(".new~"));
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+            for (int i = 0; i < mib; ++i) {
+                const QByteArray block(1024 * 1024, static_cast<char>(fill + i % 7));
+                if (f.write(block) != block.size()) return false;
+                h.addData(block);
+            }
+        }
+        *sum = h.result().toHex();
+        return QFile::remove(local) && QFile::rename(local + QStringLiteral(".new~"), local);
+    }
+    // Opens a browser, edits `name` and leaves it with a change that was not uploaded: the server's version changed
+    // ("theirs") and the user kept it, so the local copy ("mine") differs from the last uploaded version.
+    bool makeUnsaved(const QString& name, QString& local, bool save = true) {
+        if (!putRemote(name, "base\n") || !openBrowser() || !openForEdit(name, local)) return false;
+        QTest::qWait(1100);
+        if (!putRemote(name, "theirs\n")) return false;
+        if (!save) return true;
+        m_answer = RemoteChangedChoice::KeepRemote;
+        if (!writeLocal(local, "mine\n")) return false;
+        if (!QTest::qWaitFor([&] { return m_asked == 1; }, 30000)) return false;
+        return QTest::qWaitFor([&] { return !editor()->isBusy() && editor()->unsavedEdits().size() == 1; }, 10000);
     }
     bool openForEdit(const QString& name, QString& local) {
         QSignalSpy opened(editor(), &st::ui::RemoteEditManager::opened);
@@ -142,7 +195,10 @@ private slots:
         s.ssh.reconnectMaxAttempts = 20;
         m_sessionId = m_manager->createSession(s).value().id;
     }
-    void cleanup() { closeBrowser(); }
+    void cleanup() {
+        (void)m_srv.unpause();  // a test that paused the server and failed half-way
+        closeBrowser();
+    }
     void cleanupTestCase() {
         closeBrowser();
         m_srv.stop();
@@ -265,6 +321,328 @@ private slots:
         QVERIFY(writeLocal(local, "a=1\nd=4\n"));
         QTRY_COMPARE_WITH_TIMEOUT(uploaded.size(), 2, 30000);
         QCOMPARE(m_asked, 2);
+    }
+
+    // ------------------------------------------------------------------------------------- Phase 13 (rc2 review)
+
+    // 1.1: while a 0600 file is replaced, its new content is never readable by another account: not while the upload
+    // is paused half-way, and not in the temporary a cut connection leaves behind.
+    void uploadTemporaryIsNeverReadableByOthers() {
+        QVERIFY(putRemote(QStringLiteral("secret.conf"), "password=old\n", QStringLiteral("600")));
+        QVERIFY(openBrowser());
+        QString local;
+        QVERIFY(openForEdit(QStringLiteral("secret.conf"), local));
+        QVERIFY(m_srv.execDetached(probeScript(QStringLiteral("secret.conf"), QStringLiteral("STOP"), QStringLiteral("/tmp/probe-stop.txt")), true));
+        QTest::qWait(500);
+        QSignalSpy uploaded(editor(), &st::ui::RemoteEditManager::uploaded);
+        QByteArray sum;
+        QVERIFY(saveLarge(local, 64, 'p', &sum));
+        QVERIFY(uploaded.wait(180000));
+        QCOMPARE(uploaded.at(0).at(1).toBool(), true);
+        QCOMPARE(m_srv.exec(QStringLiteral("cat /tmp/probe-stop.txt"), true).out.trimmed(), QByteArray("600 DENIED"));
+        QCOMPARE(m_srv.exec(QStringLiteral("stat -c %a '%1/secret.conf'").arg(kDir)).out.trimmed(), QByteArray("600"));
+        QCOMPARE(m_srv.exec(QStringLiteral("sha256sum '%1/secret.conf'").arg(kDir)).out.left(64), sum);
+        QCOMPARE(remoteListing().filter(QStringLiteral(".stpart")).size(), 0);
+
+        // A new file keeps the behaviour it always had (0644 under the server's umask 022).
+        const QString fresh = m_dir.filePath(QStringLiteral("fresh.txt"));
+        QVERIFY(writeLocal(fresh, "new\n"));
+        QVERIFY(m_c->connection(m_id)->upload(fresh, *SftpPath::parse((kDir + QStringLiteral("/fresh.txt")).toStdString()), false,
+                                              st::sftp::ConflictPolicy::Fail) != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(m_srv.exec(QStringLiteral("stat -c %a '%1/fresh.txt' 2>/dev/null").arg(kDir)).out.trimmed(), QByteArray("644"), 30000);
+        (void)m_srv.exec(QStringLiteral("rm -f '%1/fresh.txt' '%1/secret.conf'").arg(kDir));
+    }
+
+    void cutConnectionLeavesNoReadableTemporary() {
+        QVERIFY(putRemote(QStringLiteral("keys.txt"), "k=old\n", QStringLiteral("600")));
+        QVERIFY(openBrowser());
+        QString local;
+        QVERIFY(openForEdit(QStringLiteral("keys.txt"), local));
+        QVERIFY(m_srv.execDetached(probeScript(QStringLiteral("keys.txt"), QStringLiteral("KILL"), QStringLiteral("/tmp/probe-kill.txt")), true));
+        QTest::qWait(500);
+        QSignalSpy uploaded(editor(), &st::ui::RemoteEditManager::uploaded);
+        QByteArray sum;
+        QVERIFY(saveLarge(local, 64, 'k', &sum));
+        QVERIFY(uploaded.wait(120000));
+        QCOMPARE(uploaded.at(0).at(1).toBool(), false);  // cut half-way
+        // The probe looked at the leftover right after it killed the connection.
+        QCOMPARE(m_srv.exec(QStringLiteral("cat /tmp/probe-kill.txt"), true).out.trimmed(), QByteArray("600 DENIED"));
+        // The browser reconnects and uploads again; the file keeps its mode, no temporary stays.
+        QTRY_COMPARE_WITH_TIMEOUT(uploaded.size(), 2, 120000);
+        QCOMPARE(uploaded.at(1).at(1).toBool(), true);
+        QCOMPARE(m_srv.exec(QStringLiteral("stat -c %a '%1/keys.txt'").arg(kDir)).out.trimmed(), QByteArray("600"));
+        QCOMPARE(m_srv.exec(QStringLiteral("sha256sum '%1/keys.txt'").arg(kDir)).out.left(64), sum);
+        QTRY_COMPARE_WITH_TIMEOUT(remoteListing().filter(QStringLiteral(".stpart")).size(), 0, 15000);
+        (void)m_srv.exec(QStringLiteral("rm -f '%1/keys.txt'").arg(kDir));
+    }
+
+    // 1.2: changes that were not uploaded survive the application's shutdown and the stale-folder clean-up of the
+    // next start.
+    void shutdownKeepsChangesThatWereNotUploaded() {
+        QVERIFY(putRemote(QStringLiteral("draft.txt"), "v1\n"));
+        QVERIFY(openBrowser());
+        QString local;
+        QVERIFY(openForEdit(QStringLiteral("draft.txt"), local));
+        QTest::qWait(1100);
+        QVERIFY(putRemote(QStringLiteral("draft.txt"), "v1 theirs\n"));
+        m_answer = RemoteChangedChoice::KeepRemote;  // not uploaded: the local copy now differs from the server
+        QVERIFY(writeLocal(local, "v2 mine\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_asked, 1, 30000);
+        QTest::qWait(500);
+        const QString folder = editor()->folder();
+        m_c->shutdown();  // what closing the application does once the user was asked (or never could be)
+        m_c.reset();
+        const bool kept = QFileInfo::exists(local);
+        const auto contents = [&] {
+            QFile f(local);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QVERIFY2(kept, "the edited file was deleted with the browser");
+        QCOMPARE(contents(), QByteArray("v2 mine\n"));
+        (void)st::ui::RemoteEditManager::removeStaleFolders();  // the next start
+        QVERIFY2(QFileInfo::exists(local), "the next start deleted the edited file");
+        QCOMPARE(contents(), QByteArray("v2 mine\n"));
+        QDir(folder).removeRecursively();
+    }
+
+    // 1.3: the "remote file changed" question can outlive the browser, its connection and the edited item.
+    void remoteChangedQuestionSurvivesTheBrowserClosing() {
+        QVERIFY(putRemote(QStringLiteral("q1.txt"), "base\n"));
+        QVERIFY(openBrowser());
+        QString local;
+        QVERIFY(openForEdit(QStringLiteral("q1.txt"), local));
+        QTest::qWait(1100);
+        QVERIFY(putRemote(QStringLiteral("q1.txt"), "theirs\n"));
+        const QString folder = editor()->folder();
+        editor()->hooks().remoteChanged = [this](const QString&) {
+            ++m_asked;
+            TestRemoteEditDocker* self = this;  // the hook itself belongs to the editor that is destroyed now
+            self->m_c->shutdown();
+            return RemoteChangedChoice::Overwrite;
+        };
+        QVERIFY(writeLocal(local, "mine\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_asked, 1, 30000);
+        QTest::qWait(1500);
+        QCOMPARE(*remote(QStringLiteral("q1.txt")), QByteArray("theirs\n"));  // nothing was sent after the browser went
+        m_c.reset();
+        QDir(folder).removeRecursively();
+    }
+
+    void remoteChangedQuestionSurvivesTheConnectionEnding() {
+        QVERIFY(putRemote(QStringLiteral("q2.txt"), "base\n"));
+        QVERIFY(openBrowser());
+        QString local;
+        QVERIFY(openForEdit(QStringLiteral("q2.txt"), local));
+        QTest::qWait(1100);
+        QVERIFY(putRemote(QStringLiteral("q2.txt"), "theirs 1\n"));
+        int calls = 0;
+        editor()->hooks().remoteChanged = [this, &calls](const QString&) {
+            ++m_asked;
+            if (++calls == 1) {
+                // While the question is open the connection ends and comes back, and the file changes once more.
+                if (!dropConnections(m_srv)) return RemoteChangedChoice::KeepRemote;
+                (void)QTest::qWaitFor([&] { return !browser()->isReady(); }, 30000);
+                (void)QTest::qWaitFor([&] { return browser()->isReady(); }, 60000);
+                QTest::qWait(1100);
+                (void)putRemote(QStringLiteral("q2.txt"), "theirs 2\n");
+            }
+            return RemoteChangedChoice::Overwrite;
+        };
+        QSignalSpy uploaded(editor(), &st::ui::RemoteEditManager::uploaded);
+        QVERIFY(writeLocal(local, "mine\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(!uploaded.isEmpty(), 120000);
+        QTest::qWait(1000);
+        // The answer was about "theirs 1"; the server now holds another version, which is asked about again.
+        QCOMPARE(m_asked, 2);
+        QCOMPARE(uploaded.size(), 1);
+        QCOMPARE(*remote(QStringLiteral("q2.txt")), QByteArray("mine\n"));
+    }
+
+    // 1.3 with the API rc3 added: the edited file is dropped (Discard) while the question is open.
+    void remoteChangedQuestionSurvivesTheFileBeingDropped() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("q3.txt"), local, false));
+        editor()->hooks().remoteChanged = [this](const QString& path) {
+            ++m_asked;
+            (void)editor()->stopEditing(*SftpPath::parse(path.toStdString()), true);
+            return RemoteChangedChoice::Overwrite;
+        };
+        QSignalSpy uploaded(editor(), &st::ui::RemoteEditManager::uploaded);
+        QVERIFY(writeLocal(local, "mine\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_asked, 1, 30000);
+        QTest::qWait(1500);
+        QCOMPARE(uploaded.size(), 0);
+        QCOMPARE(editor()->count(), 0);
+        QVERIFY(!QFileInfo::exists(local));
+        QCOMPARE(*remote(QStringLiteral("q3.txt")), QByteArray("theirs\n"));
+    }
+
+    // 1.2: closing a browser with changes that were not uploaded asks; every answer does what it says.
+    void closeAsksCancelKeepsTheBrowser() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("c1.txt"), local));
+        QList<st::ui::UnsavedEdit> asked;
+        m_c->setUnsavedEditsPrompt([&](const QList<st::ui::UnsavedEdit>& files, const QString&, st::ui::UnsavedEditsAnswerFn answer) {
+            asked = files;
+            answer({st::ui::UnsavedEditsChoice::Cancel, {}});
+        });
+        m_c->requestClose(m_id);
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked[0].remotePath, kDir + QStringLiteral("/c1.txt"));
+        QCOMPARE(asked[0].server, QStringLiteral("edit"));
+        QVERIFY(m_c->browser(m_id) != nullptr);  // still open
+        QVERIFY(QFileInfo::exists(local));
+        QVERIFY(!m_c->isAskingAboutUnsaved());
+    }
+
+    void closeAsksSaveCopiesThenCloses() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("c2.txt"), local));
+        const QString folder = editor()->folder();
+        QTemporaryDir out;
+        QVERIFY(writeLocal(out.filePath(QStringLiteral("c2.txt")), "already here\n"));  // never replaced
+        m_c->setUnsavedEditsPrompt([&](const QList<st::ui::UnsavedEdit>&, const QString&, st::ui::UnsavedEditsAnswerFn answer) {
+            answer({st::ui::UnsavedEditsChoice::SaveCopies, out.path()});
+        });
+        m_c->requestClose(m_id);
+        QTRY_VERIFY_WITH_TIMEOUT(m_c->browser(m_id) == nullptr, 10000);
+        QFile copy(out.filePath(QStringLiteral("c2 (2).txt")));
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QCOMPARE(copy.readAll(), QByteArray("mine\n"));
+        QFile kept(out.filePath(QStringLiteral("c2.txt")));
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("already here\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(folder), 10000);  // saved elsewhere: nothing left to recover
+        QCOMPARE(*remote(QStringLiteral("c2.txt")), QByteArray("theirs\n"));
+    }
+
+    void closeAsksDiscardThenCloses() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("c3.txt"), local));
+        const QString folder = editor()->folder();
+        m_c->setUnsavedEditsPrompt([&](const QList<st::ui::UnsavedEdit>&, const QString&, st::ui::UnsavedEditsAnswerFn answer) {
+            answer({st::ui::UnsavedEditsChoice::Discard, {}});
+        });
+        m_c->requestClose(m_id);
+        QTRY_VERIFY_WITH_TIMEOUT(m_c->browser(m_id) == nullptr, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(folder), 10000);
+        QCOMPARE(*remote(QStringLiteral("c3.txt")), QByteArray("theirs\n"));
+    }
+
+    void closeAsksUploadThenCloses() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("c4.txt"), local));
+        const QString folder = editor()->folder();
+        int prompts = 0;
+        m_c->setUnsavedEditsPrompt([&](const QList<st::ui::UnsavedEdit>&, const QString&, st::ui::UnsavedEditsAnswerFn answer) {
+            ++prompts;
+            // Answered later, after the prompt returned (as the real box does).
+            QTimer::singleShot(50, [answer] { answer({st::ui::UnsavedEditsChoice::Upload, {}}); });
+        });
+        m_answer = RemoteChangedChoice::Overwrite;  // the server's version changed: the usual question still comes
+        bool proceeded = false;
+        QVERIFY(m_c->requestCloseAll([&] { proceeded = true; }));
+        QTRY_VERIFY_WITH_TIMEOUT(proceeded, 60000);
+        QCOMPARE(prompts, 1);
+        QCOMPARE(m_asked, 2);  // once when the save was kept back, once for the upload at close
+        QCOMPARE(*remote(QStringLiteral("c4.txt")), QByteArray("mine\n"));
+        QVERIFY(editor()->unsavedEdits().isEmpty());
+        closeBrowser();
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(folder), 10000);
+    }
+
+    void closeAsksAgainWhenTheConnectionIsDown() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("c5.txt"), local));
+        // The server goes away: connections are cut and the container is paused, so reconnecting cannot succeed.
+        QVERIFY(dropConnections(m_srv));
+        QVERIFY(m_srv.pause());
+        QTRY_VERIFY_WITH_TIMEOUT(!browser()->isReady(), 30000);
+        QStringList problems;
+        m_c->setUnsavedEditsPrompt([&](const QList<st::ui::UnsavedEdit>&, const QString& problem, st::ui::UnsavedEditsAnswerFn answer) {
+            problems << problem;
+            answer({problems.size() == 1 ? st::ui::UnsavedEditsChoice::Upload : st::ui::UnsavedEditsChoice::SaveCopies, m_dir.path()});
+        });
+        bool proceeded = false;
+        QVERIFY(m_c->requestCloseAll([&] { proceeded = true; }));
+        QTRY_VERIFY_WITH_TIMEOUT(proceeded, 30000);
+        QVERIFY(m_srv.unpause());
+        QCOMPARE(problems.size(), 2);
+        QVERIFY(problems[0].isEmpty());
+        QVERIFY2(problems[1].contains(QStringLiteral("connection")), qPrintable(problems[1]));
+        QFile copy(m_dir.filePath(QStringLiteral("c5.txt")));
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QCOMPARE(copy.readAll(), QByteArray("mine\n"));
+    }
+
+    // 1.2: closing the application goes through the same question (MainWindow::closeEvent).
+    void applicationCloseAsksFirst() {
+        st::app::Settings settings(m_dir.filePath(QStringLiteral("window.ini")));
+        m_window = std::make_unique<st::ui::MainWindow>(settings);
+        m_window->setSessionManager(m_manager.get());
+        m_window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("w1.txt"), local));
+        int prompts = 0;
+        st::ui::UnsavedEditsChoice next = st::ui::UnsavedEditsChoice::Cancel;
+        m_window->sftp().setUnsavedEditsPrompt([&](const QList<st::ui::UnsavedEdit>& files, const QString&, st::ui::UnsavedEditsAnswerFn answer) {
+            ++prompts;
+            QCOMPARE(files.size(), 1);
+            answer({next, {}});
+        });
+        // Cancel: the window stays.
+        QVERIFY(!m_window->close());
+        QCOMPARE(prompts, 1);
+        QVERIFY(m_window->isVisible());
+        QVERIFY(QFileInfo::exists(local));
+        // Discard: the window closes and the copy is gone.
+        next = st::ui::UnsavedEditsChoice::Discard;
+        (void)m_window->close();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isVisible(), 10000);
+        QCOMPARE(prompts, 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(local), 10000);
+        m_window.reset();
+    }
+
+    // 1.2: after a crash or kill the lock file is gone (it is deleted when its handle closes); the manifest tells the
+    // next start which files differ from what was uploaded. A killed run is simulated by copying a live folder.
+    void recoveredAfterAKill() {
+        QString local;
+        QVERIFY(makeUnsaved(QStringLiteral("k1.txt"), local));
+        const QString folder = editor()->folder();
+        const QString dead = QFileInfo(folder).absolutePath() + QStringLiteral("/SecureTerminal-edit-killed%1").arg(QCoreApplication::applicationPid());
+        QVERIFY(QDir().mkpath(dead));
+        for (const QFileInfo& e : QDir(folder).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+            if (e.fileName() == QStringLiteral("in-use.lock")) continue;  // held by the live process; gone after a kill
+            if (e.isDir()) {
+                QVERIFY(QDir().mkpath(dead + QLatin1Char('/') + e.fileName()));
+                for (const QFileInfo& f : QDir(e.absoluteFilePath()).entryInfoList(QDir::Files))
+                    QVERIFY(QFile::copy(f.absoluteFilePath(), dead + QLatin1Char('/') + e.fileName() + QLatin1Char('/') + f.fileName()));
+            } else {
+                QVERIFY(QFile::copy(e.absoluteFilePath(), dead + QLatin1Char('/') + e.fileName()));
+            }
+        }
+        // The manifest holds the remote path and the base hash, nothing secret.
+        QFile manifest(dead + QStringLiteral("/edits.json"));
+        QVERIFY(manifest.open(QIODevice::ReadOnly));
+        const QByteArray text = manifest.readAll();
+        manifest.close();
+        QVERIFY(text.contains("/home/tester/edit/k1.txt"));
+        QVERIFY(!text.contains("PRIVATE KEY") && !text.contains(m_key->privatePath.toUtf8()));
+        QCOMPARE(st::ui::RemoteEditManager::removeStaleFolders(), 0);  // the live folder is in use, the dead one unsaved
+        QVERIFY(QFileInfo::exists(dead));
+        QList<st::ui::UnsavedEdit> found;
+        for (const auto& e : st::ui::RemoteEditManager::recoverableEdits()) {
+            if (e.localPath.startsWith(dead)) found << e;
+        }
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found[0].remotePath, kDir + QStringLiteral("/k1.txt"));
+        QCOMPARE(found[0].server, QStringLiteral("edit"));
+        QVERIFY(found[0].baseKnown);
+        st::ui::RemoteEditManager::discardRecovered(found);
+        QVERIFY(!QFileInfo::exists(dead));
+        QVERIFY(QFileInfo::exists(local));  // the live folder is untouched
     }
 
     void connectionLostDuringUploadKeepsTheRemoteFileAndRetries() {

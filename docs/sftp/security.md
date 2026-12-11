@@ -8,7 +8,8 @@
   `test_sftp_service`).
 * **Prompts:** password, passphrase and keyboard-interactive reuse the Phase 3 dialogs.
 * **File contents** are never logged or displayed; remote files are never opened or executed; the only plaintext temp
-  file is the `.stpart` being written (removed on cancel/failure).
+  file is the `.stpart` being written (removed on cancel/failure). A remote `.stpart` that replaces an existing file
+  is user-only (0600) until the rename (Phase 13).
 * **Filenames** may be sensitive. The leak scan covers passwords and file contents; diagnostic logs may contain paths.
   Unsafe Windows names from a hostile server are skipped, not written.
 * **Deletion:** recursive delete needs explicit confirmation, applies only to real directories (symlinks are unlinked,

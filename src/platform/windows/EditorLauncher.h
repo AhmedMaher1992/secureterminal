@@ -16,6 +16,10 @@ namespace st::platform::win {
 /// nullopt when the path cannot be passed safely as one argument (a double quote, a control character).
 [[nodiscard]] std::optional<std::wstring> editorCommandLine(const std::wstring& program, const std::wstring& file);
 
+/// True for an existing file whose fully qualified path (drive or UNC) ends in ".exe" (Phase 13). Anything else, in
+/// particular a .bat or .cmd (CreateProcessW would hand it to cmd.exe), is refused by launchEditor.
+[[nodiscard]] bool isLaunchableProgram(const std::wstring& program);
+
 /// Starts `program` (an existing .exe, full path) with `file` as its single argument. CreateProcessW with an explicit
 /// application name: no shell, no file associations, no search path; the program's own working folder is the file's
 /// folder. Returns the process id, or the error.

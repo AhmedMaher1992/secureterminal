@@ -400,7 +400,8 @@ target_link_libraries(st_ui PUBLIC st_shell st_terminal st_termcore st_app st_co
 if(ST_HAVE_SSH)
     target_sources(st_ui PRIVATE ui/SshDialogs.cpp ui/SshDialogs.h ui/SftpBrowser.cpp ui/SftpBrowser.h ui/SftpController.cpp ui/SftpController.h
         ui/ForwardingView.cpp ui/ForwardingView.h ui/ForwardingController.cpp ui/ForwardingController.h
-        ui/KeyGenDialog.cpp ui/KeyGenDialog.h ui/RemoteEditor.cpp ui/RemoteEditor.h)
+        ui/KeyGenDialog.cpp ui/KeyGenDialog.h ui/RemoteEditor.cpp ui/RemoteEditor.h
+        ui/UnsavedEdits.cpp ui/UnsavedEdits.h)
     target_link_libraries(st_ui PUBLIC st_sftp st_forwarding)
     target_link_libraries(st_ui PUBLIC st_ssh)
     target_compile_definitions(st_ui PUBLIC ST_HAVE_SSH)

@@ -38,6 +38,8 @@
 #include "ui/OpenSshImportDialog.h"
 #ifdef ST_HAVE_SSH
 #include "ui/KeyGenDialog.h"
+#include "ui/RemoteEditor.h"
+#include "ui/UnsavedEdits.h"
 #endif
 #include "ui/SessionBrowser.h"
 #include "ui/SessionImportDialog.h"
@@ -725,6 +727,36 @@ std::vector<Entry> entries() {
             keyDir.reset();
         };
         out.push_back(std::move(e));
+    }
+    // Phase 13: the questions about edited remote files.
+    add(QStringLiteral("remote-file-changed"), QStringLiteral("Edit remote file: the file changed on the server"), true, [](Env& env) -> QWidget* {
+        return modal([&env] {
+            st::ui::RemoteEditManager m(&env.window());
+            (void)m.hooks().remoteChanged(QStringLiteral("/srv/app/deploy.conf"));
+        });
+    });
+    {
+        static const QList<st::ui::UnsavedEdit> sample = {
+            {QStringLiteral("app-server (SSH)"), QStringLiteral("/srv/app/deploy.conf"), QString(), QStringLiteral("deploy.conf"), true},
+            {QStringLiteral("app-server (SSH)"), QStringLiteral("/etc/nginx/sites-available/default"), QString(), QStringLiteral("default"), true}};
+        add(QStringLiteral("unsaved-edits-question"), QStringLiteral("Closing with edited files that were not uploaded"), true, [](Env& env) -> QWidget* {
+            QMessageBox* box = st::ui::askAboutUnsavedEdits(&env.window(), sample, QString(), [](const st::ui::UnsavedEditsAnswer&) {});
+            box->setAttribute(Qt::WA_DeleteOnClose, false);  // the checks still use its widgets after Esc
+            box->setObjectName(QStringLiteral("galleryEditsBox"));
+            return box;
+        });
+        out.back().close = [](Env& env) {
+            for (QMessageBox* b : env.window().findChildren<QMessageBox*>(QStringLiteral("galleryEditsBox"))) b->deleteLater();
+        };
+        add(QStringLiteral("recovered-edits"), QStringLiteral("At start: edited files an earlier run did not upload"), true, [](Env& env) -> QWidget* {
+            QList<st::ui::UnsavedEdit> files = sample;
+            files.push_back({QString(), QString(), QString(), QStringLiteral("notes.txt"), false});
+            QMessageBox* box = st::ui::offerRecoveredEdits(&env.window(), files);
+            box->setAttribute(Qt::WA_DeleteOnClose, false);
+            box->setObjectName(QStringLiteral("galleryEditsBox"));
+            return box;
+        });
+        out.back().close = out[out.size() - 2].close;
     }
 #endif
     add(QStringLiteral("about-notices"), QStringLiteral("About > Third-Party Notices"), true, [](Env& env) -> QWidget* {

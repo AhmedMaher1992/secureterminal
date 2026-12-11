@@ -173,7 +173,7 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
         m_forwarding->close(m_fwdTabs->widget(index)->property("sessionId").toString());
     });
     connect(m_sftpTabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
-        m_sftp->close(m_sftpTabs->widget(index)->property("sftpId").toULongLong());
+        m_sftp->requestClose(m_sftpTabs->widget(index)->property("sftpId").toULongLong());  // asks about unsaved edits (Phase 13)
     });
     buildTransfersDock();
 #endif
@@ -1545,6 +1545,22 @@ void MainWindow::updateStatus() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+#ifdef ST_HAVE_SSH
+    // Phase 13: edited remote files with changes that were not uploaded are never dropped silently. Ask first (the box
+    // is not modal for the application); the window closes when the answer allows it.
+    if (!m_closeApproved && m_sftp->hasUnsavedEdits()) {
+        event->ignore();
+        QPointer<MainWindow> self(this);
+        (void)m_sftp->requestCloseAll([self] {
+            if (!self) return;
+            self->m_closeApproved = true;
+            QTimer::singleShot(0, self, [self] {
+                if (self) self->close();
+            });
+        });
+        return;
+    }
+#endif
     m_largeTimer.stop();
     m_stressTimer.stop();
     m_settings.setWindowGeometry(saveGeometry());

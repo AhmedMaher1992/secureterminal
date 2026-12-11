@@ -349,7 +349,11 @@ private:
             fail(localError(SftpErrorKind::InvalidPath, "The remote file name is too long."));
             return Began::Error;
         }
-        auto opened = s.openWrite(*temp, true, 0644);
+        // Phase 13: a temporary that will replace an existing file starts user-only (0600, further narrowed by the
+        // server's umask) and gets the old file's bits just before the rename (finishUpload), so the new content is
+        // never readable by an account that could not read the old file: not during the upload and not in a temporary
+        // a cut connection leaves behind. A new file keeps the usual 0644 (umask applies).
+        auto opened = s.openWrite(*temp, true, copy->replace ? 0600 : 0644);
         if (std::holds_alternative<SftpError>(opened)) {
             fail(std::get<SftpError>(opened));
             return Began::Error;
@@ -607,6 +611,11 @@ private:
         copy->remoteFinal = *target;
         // The target was resolved (and its conflict decided) by the first attempt.
         copy->replace = m_req.isDirectory || m_req.conflict == ConflictPolicy::Overwrite;
+        if (copy->replace) {
+            // Phase 13: a partial made before rc3 (0644), or one whose target appeared since, is narrowed before more of
+            // the new content goes into it. finishUpload gives it the replaced file's bits before the rename.
+            (void)s.setPermissions(*partial, 0600);
+        }
         copy->localFinal = local;
         copy->expected = size;
         copy->copied = have;
@@ -682,7 +691,10 @@ private:
             if (std::holds_alternative<SftpFileInfo>(old)) {
                 const SftpFileInfo& info = std::get<SftpFileInfo>(old);
                 if (info.type == SftpFileType::Regular && info.permissions.known) {
-                    (void)s.setPermissions(c.remoteTemp, info.permissions.bits());
+                    if (SftpError e = s.setPermissions(c.remoteTemp, info.permissions.bits())) {
+                        // The file is replaced anyway: it stays user-only (0600), never more open than before.
+                        ST_WARN(kLog, "transfer {}: the replaced file's permission bits could not be kept ({})", m_id, e.message);
+                    }
                 }
             }
             // With posix-rename@openssh.com (OpenSSH) the rename replaces the file atomically: the old content stays

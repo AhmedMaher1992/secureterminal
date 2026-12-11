@@ -654,6 +654,15 @@ public:
         return docker(args, 60000);
     }
 
+    /// Starts a command inside the container in the background (`docker exec -d`) and returns at once (Phase 13: probes
+    /// that watch the server while a transfer runs).
+    bool execDetached(const QString& command, bool asRoot = false) const {
+        QStringList args = {"exec", "-d"};
+        if (!asRoot) args << "-u" << "tester";
+        args << m_name << "sh" << "-c" << command;
+        return docker(args, 60000).ok();
+    }
+
     /// The server's own SHA256 host-key fingerprint, computed inside the container by ssh-keygen.
     QString hostKeyFingerprint(const QString& type = "ed25519") const {
         const DockerResult r = exec(QString("ssh-keygen -lf /etc/ssh/ssh_host_%1_key.pub").arg(type), true);

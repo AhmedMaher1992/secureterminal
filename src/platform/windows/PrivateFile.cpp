@@ -120,4 +120,59 @@ bool isUserOnlyFile(const std::wstring& path, std::string* why, bool allowInheri
     return true;
 }
 
+bool isReparsePoint(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+bool isOwnedByCurrentUser(const std::wstring& path) {
+    std::vector<unsigned char> sidStorage;
+    PSID user = currentUserSid(sidStorage);
+    if (user == nullptr) return false;
+    // The object itself, never what a link points to.
+    HANDLE h = CreateFileW(path.c_str(), READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd);
+    CloseHandle(h);
+    const bool mine = rc == ERROR_SUCCESS && owner != nullptr && EqualSid(owner, user);
+    LocalFree(sd);
+    return mine;
+}
+
+namespace {
+bool removeTreeAt(const std::wstring& dir, int depth) {
+    if (depth > 64) return false;
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+    bool ok = true;
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring name = data.cFileName;
+            if (name == L"." || name == L"..") continue;
+            const std::wstring child = dir + L"\\" + name;
+            const DWORD a = data.dwFileAttributes;
+            if ((a & FILE_ATTRIBUTE_READONLY) != 0) SetFileAttributesW(child.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+            if ((a & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                // A junction or symbolic link: remove the link itself, never what it points to.
+                ok = ((a & FILE_ATTRIBUTE_DIRECTORY) != 0 ? RemoveDirectoryW(child.c_str()) : DeleteFileW(child.c_str())) && ok;
+            } else if ((a & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                ok = removeTreeAt(child, depth + 1) && ok;
+            } else {
+                ok = DeleteFileW(child.c_str()) && ok;
+            }
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    return RemoveDirectoryW(dir.c_str()) && ok;
+}
+}  // namespace
+
+bool removeTreeNoFollow(const std::wstring& path) {
+    if (path.empty() || isReparsePoint(path)) return false;
+    return removeTreeAt(path, 0);
+}
+
 }  // namespace st::platform::win

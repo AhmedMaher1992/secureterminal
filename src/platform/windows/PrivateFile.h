@@ -27,4 +27,13 @@ enum class NewFileAccess {
 /// `why` receives a short reason when it is not. For tests and the key generator's own check.
 [[nodiscard]] bool isUserOnlyFile(const std::wstring& path, std::string* why = nullptr, bool allowInherited = false);
 
+/// Phase 13: true for a junction, symbolic link or any other reparse point (the link itself is examined).
+[[nodiscard]] bool isReparsePoint(const std::wstring& path);
+/// Phase 13: true when the current user owns `path` itself (a link is not followed).
+[[nodiscard]] bool isOwnedByCurrentUser(const std::wstring& path);
+/// Phase 13: deletes the folder `path` and everything below it without ever following a junction or symbolic link:
+/// a link found inside is removed as a link, its target is never entered. `path` itself must not be a link (false).
+/// True when everything was removed.
+[[nodiscard]] bool removeTreeNoFollow(const std::wstring& path);
+
 }  // namespace st::platform::win

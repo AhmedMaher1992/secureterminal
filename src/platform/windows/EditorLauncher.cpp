@@ -47,11 +47,27 @@ std::optional<std::wstring> editorCommandLine(const std::wstring& program, const
     return L"\"" + program + L"\" \"" + file + L"\"";
 }
 
+bool isLaunchableProgram(const std::wstring& program) {
+    // Fully qualified: "C:\..." or "\\server\share\..." (a bare name, "dir\x.exe", "\x.exe" or "C:x.exe" would be
+    // resolved against the current folder or drive).
+    const bool drive = program.size() > 3 && ((program[0] >= L'A' && program[0] <= L'Z') || (program[0] >= L'a' && program[0] <= L'z')) &&
+                       program[1] == L':' && program[2] == L'\\';
+    const bool unc = program.size() > 2 && program[0] == L'\\' && program[1] == L'\\';
+    if (!drive && !unc) return false;
+    // Only a program file: CreateProcessW starts a .bat or .cmd through cmd.exe, which would parse the file name.
+    if (program.size() < 5 || _wcsicmp(program.c_str() + program.size() - 4, L".exe") != 0) return false;
+    for (const wchar_t c : program) {
+        if (c < 0x20 || c == L'"' || c == L'*' || c == L'?' || c == L'<' || c == L'>' || c == L'|') return false;
+    }
+    const DWORD attributes = GetFileAttributesW(program.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
 LaunchResult launchEditor(const std::wstring& program, const std::wstring& file) {
     LaunchResult r;
-    const DWORD attributes = GetFileAttributesW(program.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        r.error = makeWinError("the editor program was not found", ERROR_FILE_NOT_FOUND);
+    // Phase 13: checked here, not only in Options: settings.ini can be edited by hand.
+    if (!isLaunchableProgram(program)) {
+        r.error = makeWinError("the editor must be an existing program file (.exe) given with its full path", ERROR_BAD_EXE_FORMAT);
         return r;
     }
     const auto line = editorCommandLine(program, file);

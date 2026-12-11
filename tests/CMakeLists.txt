@@ -175,7 +175,7 @@ if(ST_HAVE_SSH)
     add_dependencies(test_editor_launcher st_argv_probe)
     set_property(TEST test_editor_launcher APPEND PROPERTY ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${_ssh_bin}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
-    st_add_test(test_remote_edit_docker st_ui st_sessions st_sftp st_ssh)
+    st_add_test(test_remote_edit_docker st_ui st_sessions st_sftp st_ssh st_app st_conn st_xfer)
     target_compile_definitions(test_remote_edit_docker PRIVATE
         ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py"
         ST_SSH_DOCKER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ssh/docker")

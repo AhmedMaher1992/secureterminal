@@ -32,6 +32,20 @@ server never has a half-written file, and the file keeps its permissions (a scri
 If the connection is lost during an upload, the file on the server keeps its previous content; the upload is retried
 when the browser has reconnected.
 
-The private folder is deleted when you close the SFTP browser, or at the next start if SecureTerminal did not end
-normally. Save your work in the editor before you close the browser. Files whose names Windows cannot hold safely
-(see above) cannot be edited this way.
+Until the upload is done, the new content is readable only by your account on the server: the temporary file is created
+for you alone and gets the file's own permissions just before it replaces the file.
+
+**Closing with changes that were not uploaded.** If you close the SFTP browser's tab, or SecureTerminal itself, while an
+edited file has changes that are not on the server (an upload failed, the connection is down, or you kept the server's
+version), you are asked first:
+
+* **Upload Now** uploads them (the usual question comes if the server's version changed) and then closes;
+* **Save Copies...** saves them in a folder you choose (a file that is already there is never replaced: the copy is
+  called, for example, `notes (2).txt`) and then closes;
+* **Discard Changes** deletes your local copies and closes;
+* **Cancel** closes nothing.
+
+The private folder is deleted when you close the browser and nothing in it is unsaved. If SecureTerminal ends without
+being able to ask (it crashed or was ended by Windows), the changed files stay in the folder, and the next start offers
+them: **Save Copies...**, **Discard** or **Decide Later** (they are offered again next time). Files whose names Windows
+cannot hold safely (see above) cannot be edited this way.

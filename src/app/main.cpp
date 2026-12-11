@@ -32,6 +32,7 @@
 #include "ui/MainWindow.h"
 #ifdef ST_HAVE_SSH
 #include "ui/RemoteEditor.h"
+#include "ui/UnsavedEdits.h"
 #endif
 
 namespace {
@@ -357,6 +358,16 @@ int main(int argc, char* argv[]) {
             }
         }
     }
+#ifdef ST_HAVE_SSH
+    // Phase 13: edited remote files whose changes an earlier run did not upload (it crashed, was killed, or closed
+    // without being able to ask) were kept by removeStaleFolders() above; offer them (not modal for the application).
+    if (!parser.isSet(smokeTest) && !parser.isSet(grabOption)) {
+        if (const auto recovered = st::ui::RemoteEditManager::recoverableEdits(); !recovered.isEmpty()) {
+            ST_WARN("app", "{} edited remote file(s) from an earlier run were not uploaded; offering them", recovered.size());
+            (void)st::ui::offerRecoveredEdits(window.get(), recovered);
+        }
+    }
+#endif
     if (parser.isSet(crashTestOption)) {
         const QString kind = parser.value(crashTestOption);
         if (!parser.isSet(diagnosticsOption)) {

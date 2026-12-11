@@ -23,7 +23,9 @@ namespace ag = st::ssh::agent;
 namespace {
 const char* kHop =
     "timeout 20 ssh -v -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 "
-    "tester@hopb 'echo HOP_$(hostname)_$((20+22))' 2>/tmp/hop.log; echo HOPRC=$?\r";
+    // HOP""RC: the shell prints HOPRC, the echoed command line does not contain it (Phase 13: the wait below used to be
+    // satisfied by the echo of the command itself).
+    "tester@hopb 'echo HOP_$(hostname)_$((20+22))' 2>/tmp/hop.log; echo HOP\"\"RC=$?\r";
 }
 
 class TestAgentDocker : public QObject {
@@ -108,7 +110,7 @@ private slots:
         QVERIFY(rig.notices.join("\n").contains("The server is using the forwarded agent"));
         QVERIFY(docker({"logs", m_b.name()}).err.contains("Accepted publickey for tester"));
         // The remote side may list keys but never change the agent: ssh-add -D (remove all) is refused locally.
-        rig.type("ssh-add -l | cut -c1-40; ssh-add -D; echo DELRC=$?\r");
+        rig.type("ssh-add -l | cut -c1-40; ssh-add -D; echo DEL\"\"RC=$?\r");  // see kHop: the echo must not match
         QTRY_VERIFY_WITH_TIMEOUT(screenContains(rig.term(), "DELRC="), 20000);
         QVERIFY(screenContains(rig.term(), "ED25519") || screenContains(rig.term(), "256 SHA256"));
         QVERIFY2(screenContains(rig.term(), "DELRC=1"), screenText(rig.term()).c_str());

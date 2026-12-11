@@ -68,7 +68,10 @@ public:
     /// Automatic reconnect countdown shown above the listing (nullptr hides it).
     void setReconnectScheduler(ReconnectScheduler* scheduler);
     [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
-    void setTitle(const QString& title) { m_title = title; }
+    void setTitle(const QString& title) {
+        m_title = title;
+        m_editor->setServerLabel(title);  // Phase 13: named in the manifest of edited files
+    }
     [[nodiscard]] const QString& title() const noexcept { return m_title; }
 
     [[nodiscard]] SftpBrowserDialogs& dialogs() noexcept { return m_dialogs; }
