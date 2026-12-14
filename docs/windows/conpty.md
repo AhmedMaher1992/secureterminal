@@ -75,8 +75,9 @@ row of a two-row console. Reason: the console host of Windows Server 2022 (10.0.
 26300) throws typed input away when the console was one row high, the prompt did not fit on that row, and the console
 grew again: the shell shows an empty prompt and the typed line is gone. Measured on GitHub's `windows-2022` runner with a
 program that uses `ConPtySession` alone (input sent after or between the resizes): `1x1, 2x1, 120x30` lost the input in
-116 of 120 runs, every other one-row width up to 20 columns in 80 to 100 % of them, 80 and 120 columns (the prompt fits)
-in none; with two and with three rows nothing was lost in 640 runs each.
+116 of 120 runs, other one-row widths up to 10 columns in 80 to 100 % of the runs, 20 columns in half to all of them, 80
+and 120 columns (the prompt fits) in none; with two and with three rows nothing was lost in 640 runs each. All numbers:
+[phase14-report.md](../phase14-report.md).
 
 ## Shell discovery
 
