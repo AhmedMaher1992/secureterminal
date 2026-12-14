@@ -222,6 +222,18 @@ private slots:
         const QString sftp = read(QStringLiteral("docs/user/sftp.md"));
         QVERIFY(sftp.contains(QStringLiteral("keeps its permissions, on the server and on this computer")));
         QVERIFY(sftp.contains(QStringLiteral("refuses to restore them, the status bar says so")));
+        // 3.1: what was never checked by a person is said in the README and in the user guide.
+        for (const QString& page : {QStringLiteral("README.md"), QStringLiteral("docs/user/README.md")}) {
+            const QString text = read(page);
+            const qsizetype at = text.indexOf(QStringLiteral("## Known limitations"));
+            QVERIFY2(at >= 0, qPrintable(page));
+            const QString section = text.mid(at, 2200);
+            for (const QString& t : {QStringLiteral("never checked by a person"), QStringLiteral("screen reader"), QStringLiteral("physical high-DPI monitor"),
+                                     QStringLiteral("serial hardware"), QStringLiteral("Windows OpenSSH agent and Pageant"), QStringLiteral("Docker")}) {
+                QVERIFY2(section.contains(t, Qt::CaseInsensitive), qPrintable(page + QStringLiteral(": ") + t));
+            }
+        }
+        QVERIFY(read(QStringLiteral("SECURITY.md")).contains(QStringLiteral("## Supported versions")));
     }
 
     void phase13ChangesAreDocumented() {

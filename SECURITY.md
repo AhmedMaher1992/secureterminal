@@ -67,6 +67,16 @@ anyone who builds and signs their own release.
 Crash records (1.0.0-rc2) stay on the machine: a minidump and a short text record in the log folder; nothing is sent.
 See [Troubleshooting](docs/user/troubleshooting.md) for what they contain.
 
+## Supported versions
+
+| Version | Security fixes |
+|---|---|
+| 1.0.x (the newest release) | yes |
+| 1.0.0-rc1, -rc2, -rc3 and earlier builds | no: install 1.0.0 |
+
+There is one maintained line. A fix is published as a new release; older ones are not patched. SecureTerminal does not
+check for updates by itself: watch the repository's releases.
+
 ## Reporting a vulnerability
 
 Do not open a public issue. Report it privately through GitHub's private vulnerability reporting:

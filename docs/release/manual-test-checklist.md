@@ -1,4 +1,4 @@
-# Manual test checklist (release candidate)
+# Manual test checklist
 
 Checks that need hardware, another program or an interactive desktop, and so are not part of the automated suite.
 Record for each: date, tester, Windows build, SecureTerminal version (**Help > About SecureTerminal**, *Copy*), result

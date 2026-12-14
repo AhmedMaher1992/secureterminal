@@ -17,6 +17,25 @@ Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros a
 | [Keyboard shortcuts](shortcuts.md) | Every default shortcut and how to change them |
 | [Troubleshooting](troubleshooting.md) | Common problems and where to look |
 
-Conventions: menu commands are written as **Menu > Command**, keys as <kbd>Ctrl+Shift+T</kbd>. Every menu path and
+## Known limitations
+
+These things were **never checked by a person**, only by automated tests with stand-ins:
+
+* **A screen reader** (Narrator, NVDA): names, roles and the terminal's text are checked automatically, the experience is
+  not.
+* **A physical high-DPI monitor**: checked in screenshots at 100, 150 and 200 % that were made on a 125 % monitor.
+* **Real serial hardware**: the serial code is tested with a simulated port.
+* **The real Windows OpenSSH agent and Pageant**: agent support is tested with stand-ins for both.
+
+The tests against a real Linux server (SSH, SFTP, Telnet, ZMODEM) run in Docker containers, and only on the developer's
+computer before a release, not in the project's public CI. Windows 10 itself was not tested, only Windows 11 and Windows
+Server 2022.
+
+If one of these does not work for you, please open an issue at
+<https://github.com/AhmedMaher1992/secureterminal/issues>.
+
+## Conventions
+
+Menu commands are written as **Menu > Command**, keys as <kbd>Ctrl+Shift+T</kbd>. Every menu path and
 shortcut in these pages is checked against the application by `test_user_docs`. Security notes for administrators:
 [SECURITY.md](../../SECURITY.md) (installed next to `securet.exe`, like `CHANGELOG.md`).

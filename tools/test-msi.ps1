@@ -26,7 +26,8 @@ param(
     [string]$Wxs = 'packaging\wix\SecureTerminal.wxs',
     # The release's display version (default: from the MSI's file name, SecureTerminal-<version>-x64.msi).
     [string]$DisplayVersion = '',
-    # Earlier release MSIs to upgrade from, each in turn (Phase 12: rc1 -> rc2; Phase 13: rc1 and rc2 -> rc3).
+    # Earlier release MSIs to upgrade from, each in turn (Phase 12: rc1 -> rc2; Phase 13: rc1 and rc2 -> rc3; Phase 14: rc1,
+    # rc2 and rc3 -> 1.0.0).
     [string[]]$PreviousMsi = @(),
     [string]$Icon = 'src\app\resources\securet.ico'
 )

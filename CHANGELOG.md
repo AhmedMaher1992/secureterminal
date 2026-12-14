@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.0 (Phase 14)
+
+The first final release. Fixes only since 1.0.0-rc3; no new features.
+
+### Fixed since 1.0.0-rc3
+
+* **Local shells in a very small pane**: after a pane was only one row high, the console of some Windows versions (found
+  on Windows Server 2022) threw away what you typed next. The console now always has at least two rows.
+* **Resumed uploads**: a new file whose upload continued after a lost connection ended up readable only by your account
+  (0600) instead of with the usual permissions (0644), also inside a folder upload. A resumed upload that replaces a file
+  still keeps that file's permissions, and its new content is never readable by others before that.
+* **Permissions that cannot be restored**: when a server refuses to give a replaced file its old permissions, the
+  transfer's *Status* (and for an edited file the status bar) says so; before, only the log did.
+* **Downloads that replace a file on this computer** keep that file's access rights (a file only you could open became
+  readable by everyone with access to its folder), and the old content stays until the new file is complete.
+
+### Verified
+
+* The libssh 0.11.1 source archive carries a good signature by the libssh release key (see `THIRD-PARTY-NOTICES.txt`).
+
+### Known limitations
+
+Some things were never checked by a person, only by automated tests or not at all: a screen reader, a physical
+high-DPI monitor, real serial hardware, and the real Windows OpenSSH agent and Pageant. See *Known limitations* in the
+user guide.
+
+### The way to 1.0.0
+
+What was added and fixed in the release candidates:
+[1.0.0-rc3](https://github.com/AhmedMaher1992/secureterminal/blob/main/CHANGELOG.md#100-rc3-phase-13-release-candidate) ·
+[1.0.0-rc2](https://github.com/AhmedMaher1992/secureterminal/blob/main/CHANGELOG.md#100-rc2-phase-12-release-candidate) ·
+[1.0.0-rc1](https://github.com/AhmedMaher1992/secureterminal/blob/main/CHANGELOG.md#100-rc1-phase-11-release-candidate).
+
 ## 1.0.0-rc3 (Phase 13, release candidate)
 
 A fixes-only release candidate, and the first public one (https://github.com/AhmedMaher1992/secureterminal).

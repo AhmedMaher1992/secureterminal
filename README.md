@@ -4,7 +4,7 @@ A native terminal and SSH client for Windows 10/11 (x64), written in C++20 with 
 SFTP and port forwarding, Telnet, raw TCP and serial connections, tabs and split panes, saved sessions, macros and
 X/Y/ZMODEM transfers. Passwords are kept in Windows Credential Manager, never in files or logs.
 
-**Status: 1.0.0-rc3, a release candidate.** Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
+**Status: 1.0.0, the first final release** ([what is not verified](#known-limitations)). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
 [CI](.github/workflows/ci.yml) on GitHub's Windows runner builds Debug and Release and runs every suite that needs no
 Linux container; the suites against a real Linux OpenSSH server, telnetd and lrzsz run in Docker and only locally,
 because GitHub's Windows runners cannot run Linux containers ([Tests](#tests)). Linux and macOS are future targets.
@@ -37,7 +37,7 @@ Software or its SecureCRT product; names of other products are used only to desc
   session export/import without secrets, command palette, customisable shortcuts, broadcast input, macros and a
   button bar, logon actions, terminal logging.
 * **Accessibility**: names and roles for every control and the terminal's visible text through UI Automation, checked
-  automatically ([docs/windows/accessibility.md](docs/windows/accessibility.md)); a screen-reader pass is still to do.
+  automatically ([docs/windows/accessibility.md](docs/windows/accessibility.md)); not tried with a screen reader yet.
 
 Details for users are in the [user guide](docs/user/README.md); measured numbers are in
 [docs/performance.md](docs/performance.md).
@@ -61,6 +61,24 @@ Get-FileHash .\SecureTerminal-<version>-x64.msi -Algorithm SHA256
 The hash must equal the file's line in `SHA256SUMS.txt`. More in [Getting started](docs/user/getting-started.md).
 Each release also has an SBOM (`.cdx.json`) and `SecureTerminal-<version>-third-party-sources.zip` with the source of the
 LGPL libraries it ships ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
+
+## Known limitations
+
+These things were **never checked by a person**:
+
+* **A screen reader** (Narrator, NVDA). Automated checks prove that every control has a name and a role and that the
+  terminal's text can be read through UI Automation, not that SecureTerminal is pleasant to use with one.
+* **A physical high-DPI monitor.** Every window was looked at in screenshots at 100, 150 and 200 %, made by scaling on a
+  125 % monitor; moving the window between monitors with different scales was not tried.
+* **Real serial hardware.** The serial code is tested against a simulated port only.
+* **The real Windows OpenSSH agent and Pageant.** Agent support is tested against stand-ins for both.
+
+**The Docker suites run only locally**: the tests against a real Linux OpenSSH server, telnetd and lrzsz are part of each
+release's local verification, but not of the public CI, whose runners cannot run Linux containers. All tests ran on
+Windows 11 and (in CI) Windows Server 2022; Windows 10 itself was not tested.
+
+The steps for checking these by hand are in the
+[manual test checklist](docs/release/manual-test-checklist.md); reports are welcome.
 
 ## Building on Windows
 
