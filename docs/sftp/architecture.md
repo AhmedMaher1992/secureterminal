@@ -33,8 +33,20 @@ file's permission bits, and with `posix-rename@openssh.com` (which libssh's `sft
 over the old file atomically; the old file is removed first only on servers without that extension. Phase 13: such a
 temporary is created with mode 0600 (the server's umask narrows it further) and gets the old file's bits only just before
 the rename, so the new content is never readable by an account that could not read the old file, also not in a temporary
-left behind by a cut connection; a resumed upload narrows its partial to 0600 before writing more. New files are created
-0644 as before.
+left behind by a cut connection. New files are created 0644 as before.
+
+Phase 14: a resumed upload narrows its partial to 0600 only when a file of the target's name exists at that moment and the
+partial is open to others (before, it always did, so a resumed *new* file ended as 0600); if the server refuses to narrow
+it, the upload starts again in a 0600 temporary. When the old bits cannot be restored, the file stays 0600 and
+`TransferProgress::permissionsLost` counts it: the transfer's result and the editor's status message say so.
+
+**Local files (Phase 14).** A download that replaces a local file works the same way: the `.stpart` is created with a
+user-only access list, and `platform/windows/PrivateFile::replaceFileKeepingAccess` puts it in place with `ReplaceFileW`,
+which leaves the old content until that moment and keeps the old file's access list, attributes and encryption (the list
+is compared afterwards and written again if it differs). Where `ReplaceFileW` is not supported, the list is copied to
+the new file before a rename. Rights that cannot be restored are reported like those of an upload. A new file inherits
+from its folder. Volumes without access lists (FAT, exFAT) have nothing to keep. If a network share refuses to create a
+file with an access list, the temporary inherits the folder's rights, as before Phase 14 (logged).
 
 ## Decision: separate SSH connection (Option A)
 
@@ -100,7 +112,7 @@ Status after Phase 8b; items that Phase 9 addresses say so and are updated when 
 * Requests are synchronous libssh SFTP calls, one 32 KiB block in flight per transfer (no read-ahead/pipelining), so a
   single transfer's throughput is bounded by the round-trip time; up to 2 transfers run in parallel by default.
 * Permissions editor is octal text only (no ACLs). Downloads keep the remote modification time; uploads and ownership
-  are not adjusted.
+  are not adjusted (a local file that is replaced by a download belongs to the current user afterwards).
 * Symlinks are listed but never followed in recursive transfers or deletes (skipped and counted).
 * No remote editing. Resume covers single files and (Phase 10) directory transfers.
   Automatic reconnect follows the saved session's policy ([ssh/reconnect.md](../ssh/reconnect.md)).

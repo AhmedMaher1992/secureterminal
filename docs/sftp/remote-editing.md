@@ -53,6 +53,8 @@ thread), `platform/windows/EditorLauncher.{h,cpp}`, `platform/windows/PrivateFil
 * Owner and group of a replaced file are those of the uploading account, so the old file's group bits apply to that
   account's group afterwards (SFTP cannot change the owner, and the group only for a group the account belongs to).
 * Phase 13 (rc2 review): closing no longer deletes changes that were not uploaded (see Clean-up above).
-* Downloads (not part of editing): the local `.stpart` is created in the destination folder and inherits that folder's
-  permissions, the same as the finished file; when a download replaces an existing local file, the new file has the
-  folder's inherited permissions, not those of the file it replaced (open item of Phase 13).
+* Phase 14: if the server refuses to restore the old permission bits, the uploaded file stays 0600 and the status
+  message says *Uploaded X, but the server refused to restore its old permissions ...*
+  (`refusedPermissionBitsAreInTheStatusMessage`).
+* Downloads that replace a local file keep that file's access rights since Phase 14
+  ([architecture.md](architecture.md)).

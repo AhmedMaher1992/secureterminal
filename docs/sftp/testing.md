@@ -29,3 +29,8 @@ MSYS sshd) skips itself after a 15 s probe because that sshd never runs shell co
   25,856 KiB and resumed at 29,120 KiB; download interrupted at 30,112 KiB and resumed at 33,152 KiB); sha256 equal on both
   sides, no temporaries left. A source changed during the outage and a partial whose last byte was flipped both restart
   and end with the correct content.
+* Phase 14, `test_sftp_resume_docker`: modes after a resumed upload (new file and folder 0644 like an uninterrupted one,
+  replaced 0750 and 0600 files keep their mode, the replacement of a 0600 file is never readable by the account
+  `nobody`, a 0600 file that appears during the outage is not exposed) and a server that refuses permission changes
+  (`internal-sftp -P setstat,fsetstat`). `test_sftp_service` (also in CI): access lists of local files replaced by
+  downloads, the old file during repeated connection cuts, and a target that is open in another program.

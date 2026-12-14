@@ -548,7 +548,9 @@ void RemoteEditManager::onTransfer(const TransferProgress& p) {
         item->request = m_connection ? m_connection->stat(item->remote, true) : 0;
         if (item->request == 0) item->stage = Stage::Pending;  // the new base is unknown: check again at the next chance
         const QString remote = q(item->remote.str());
-        const QString text = tr("Uploaded %1.").arg(item->name);
+        const QString text = p.permissionsLost == 0
+                                 ? tr("Uploaded %1.").arg(item->name)
+                                 : tr("Uploaded %1, but the server refused to restore its old permissions: only your account can open it now.").arg(item->name);
         emit uploaded(remote, true, {});
         emit message(text);
         emit busyChanged();

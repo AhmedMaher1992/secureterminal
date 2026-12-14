@@ -27,6 +27,20 @@ enum class NewFileAccess {
 /// `why` receives a short reason when it is not. For tests and the key generator's own check.
 [[nodiscard]] bool isUserOnlyFile(const std::wstring& path, std::string* why = nullptr, bool allowInherited = false);
 
+/// Phase 14: gives an existing file the access rights of a UserOnly file. nullopt on success (also on a file system
+/// without access rights, such as FAT, where there is nothing to restrict).
+[[nodiscard]] std::optional<WinError> restrictToUser(const std::wstring& path);
+
+struct FileReplacement {
+    std::optional<WinError> error;  // set: nothing was replaced, the old file is in place and `replacement` still exists
+    bool accessKept = true;         // false: the file was replaced, but the old access rights could not be restored
+};
+/// Phase 14: moves `replacement` over `target` (same folder). The old content stays in place until this moment, and the
+/// file keeps the old one's access rights: ReplaceFileW (which also keeps its attributes and encryption), or where that
+/// is not supported an access list copied to `replacement` followed by a rename. A target that does not exist is a
+/// plain rename. If the rights cannot be copied, the file keeps those of `replacement` (create that one UserOnly).
+[[nodiscard]] FileReplacement replaceFileKeepingAccess(const std::wstring& target, const std::wstring& replacement);
+
 /// Phase 13: true for a junction, symbolic link or any other reparse point (the link itself is examined).
 [[nodiscard]] bool isReparsePoint(const std::wstring& path);
 /// Phase 13: true when `path` itself (a link is not followed) is owned by the current user or by the process token's

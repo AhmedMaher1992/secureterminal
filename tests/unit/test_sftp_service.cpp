@@ -4,7 +4,11 @@
 #include <QRegularExpression>
 
 #include "common/Logger.h"
+#include "platform/windows/PrivateFile.h"
 #include "sftp_fixture.h"
+
+#include <aclapi.h>
+#include <sddl.h>
 
 using namespace sftptest;
 using namespace st::sftp;
@@ -13,6 +17,35 @@ using sshtest::PyServer;
 namespace {
 constexpr const char* kPassword = "ZXQ-SFTP-PW-5d21c9-Hunter2";
 constexpr const char* kFileSentinel = "ZXQ-FILE-CONTENT-SENTINEL-77f0a3";
+
+std::wstring nativePath(const QString& path) { return QDir::toNativeSeparators(path).toStdWString(); }
+
+// The file's access list as SDDL text ("D:P(A;;FA;;;S-1-5-...)"); "P" marks a list that inherits nothing.
+// The "AI" flag is left out: it records how Windows last computed the list and gives nobody any access.
+QString accessList(const QString& path) {
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetNamedSecurityInfoW(nativePath(path).c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr, &sd) != ERROR_SUCCESS) return {};
+    LPWSTR text = nullptr;
+    QString out;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr)) {
+        out = QString::fromWCharArray(text);
+        out.replace(QRegularExpression(QStringLiteral("^D:(P?)(AR)?(AI)?")), QStringLiteral("D:\\1"));
+        LocalFree(text);
+    }
+    LocalFree(sd);
+    return out;
+}
+bool setAccessList(const QString& path, const wchar_t* sddl) {
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) return false;
+    const bool ok = SetFileSecurityW(nativePath(path).c_str(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sd) != 0;
+    LocalFree(sd);
+    return ok;
+}
+QByteArray contents(const QString& path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<cannot be read>");
+}
 }  // namespace
 
 class SftpServiceTest : public QObject {
@@ -587,6 +620,136 @@ private slots:
         QCOMPARE(localText(local("conf_down (1).txt")), QByteArray("NEW"));
         QCOMPARE(download(ConflictPolicy::Overwrite).state, TransferState::Completed);
         QCOMPARE(localText(target), QByteArray("NEW"));
+    }
+
+    // Phase 14 (2.3): a download that replaces a local file keeps that file's access rights, as uploads do.
+    void downloadsKeepTheReplacedFilesAccessRights() {
+        const QString d = fresh();
+        QVERIFY(writeFile(m_root + "/" + d + "/doc.txt", "downloaded"));
+        auto rig = connect(m_main);
+        QVERIFY(rig->ready());
+        const auto download = [&](const QString& target, ConflictPolicy policy) {
+            TransferRequest r;
+            r.direction = TransferDirection::Download;
+            r.remotePath = rp("/" + d + "/doc.txt");
+            r.localPath = target.toStdString();
+            r.conflict = policy;
+            return rig->waitTransfer(rig->transfer(r));
+        };
+        // A file only this user can open.
+        const QString mine = local("mine.txt");
+        QVERIFY(!st::platform::win::writeNewFile(nativePath(mine), "old", st::platform::win::NewFileAccess::UserOnly));
+        QCOMPARE(download(mine, ConflictPolicy::Overwrite).state, TransferState::Completed);
+        QCOMPARE(contents(mine), QByteArray("downloaded"));
+        std::string why;
+        QVERIFY2(st::platform::win::isUserOnlyFile(nativePath(mine), &why), why.c_str());
+        // An access list of its own: the same list afterwards, entry for entry.
+        const QString custom = local("custom.txt");
+        QVERIFY(writeFile(custom, "old"));
+        QVERIFY(setAccessList(custom, L"D:P(A;;FA;;;OW)(A;;FA;;;BA)(A;;FR;;;WD)"));
+        const QString before = accessList(custom);
+        QVERIFY(before.contains("WD"));
+        QCOMPARE(download(custom, ConflictPolicy::Overwrite).state, TransferState::Completed);
+        QCOMPARE(contents(custom), QByteArray("downloaded"));
+        QCOMPARE(accessList(custom), before);
+        // A file that inherits from its folder goes on inheriting; a new file inherits as it always did.
+        const QString plain = local("plain.txt");
+        QVERIFY(writeFile(plain, "old"));
+        const QString inherited = accessList(plain);
+        QCOMPARE(download(plain, ConflictPolicy::Overwrite).state, TransferState::Completed);
+        QCOMPARE(contents(plain), QByteArray("downloaded"));
+        QCOMPARE(accessList(plain), inherited);
+        const QString brandNew = local("brandnew.txt");
+        QCOMPARE(download(brandNew, ConflictPolicy::Fail).state, TransferState::Completed);
+        QCOMPARE(accessList(brandNew), inherited);
+        QCOMPARE(QDir(m_work).entryList({"*.stpart"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+    }
+
+    // 2.3: the connection is cut while a user-only file is being replaced (the server drops it every 256 KiB): the old
+    // file stays as it was until the last resumed attempt is complete, and the new content is never in a file that
+    // more accounts can open than the old one.
+    void aCutDownloadLeavesTheOldFileIntactAndPrivate() {
+        const QString d = fresh();
+        const QByteArray data = pseudoRandom(900 * 1024);
+        QVERIFY(writeFile(m_root + "/" + d + "/drop_after_secret.bin", data));
+        const QString target = local("secret.bin");
+        QVERIFY(!st::platform::win::writeNewFile(nativePath(target), "old secret", st::platform::win::NewFileAccess::UserOnly));
+        const QString before = accessList(target);
+        TransferRequest request;
+        request.direction = TransferDirection::Download;
+        request.remotePath = rp("/" + d + "/drop_after_secret.bin");
+        request.localPath = target.toStdString();
+        request.conflict = ConflictPolicy::Overwrite;
+        int cuts = 0;
+        TransferProgress p;
+        for (int attempt = 0; attempt < 12; ++attempt) {
+            auto rig = connect(m_main);
+            QVERIFY(rig->ready());
+            p = rig->waitTransfer(rig->transfer(request));
+            if (p.state == TransferState::Completed) break;
+            ++cuts;
+            QCOMPARE(p.error.kind, SftpErrorKind::ConnectionLost);
+            QCOMPARE(contents(target), QByteArray("old secret"));
+            QCOMPARE(accessList(target), before);
+            QVERIFY(p.resume.has_value());
+            std::string why;
+            QVERIFY2(st::platform::win::isUserOnlyFile(nativePath(QString::fromStdString(p.resume->partialPath)), &why), why.c_str());
+            request.resume = p.resume;
+        }
+        QCOMPARE(p.state, TransferState::Completed);
+        QVERIFY2(cuts >= 2, "the server was expected to cut the connection more than once");
+        QVERIFY(p.resumedFrom > 0);
+        QCOMPARE(contents(target), data);
+        QCOMPARE(accessList(target), before);
+        QCOMPARE(QDir(m_work).entryList({"*.stpart"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+    }
+
+    // 2.3: the file to be replaced is open in another program: the download fails, the old file stays as it was.
+    void aDownloadOntoAFileInUseLeavesItAlone() {
+        const QString d = fresh();
+        QVERIFY(writeFile(m_root + "/" + d + "/busy.txt", "downloaded"));
+        const QString target = local("busy.txt");
+        QVERIFY(!st::platform::win::writeNewFile(nativePath(target), "in use", st::platform::win::NewFileAccess::UserOnly));
+        auto rig = connect(m_main);
+        QVERIFY(rig->ready());
+        TransferRequest r;
+        r.direction = TransferDirection::Download;
+        r.remotePath = rp("/" + d + "/busy.txt");
+        r.localPath = target.toStdString();
+        r.conflict = ConflictPolicy::Overwrite;
+        const HANDLE open = CreateFileW(nativePath(target).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(open != INVALID_HANDLE_VALUE);
+        const TransferProgress failed = rig->waitTransfer(rig->transfer(r));
+        CloseHandle(open);
+        QCOMPARE(failed.state, TransferState::Failed);
+        QCOMPARE(failed.error.kind, SftpErrorKind::LocalIo);
+        QCOMPARE(contents(target), QByteArray("in use"));
+        QCOMPARE(QDir(m_work).entryList({"*.stpart"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+        QCOMPARE(rig->waitTransfer(rig->transfer(r)).state, TransferState::Completed);
+        QCOMPARE(contents(target), QByteArray("downloaded"));
+        QVERIFY(st::platform::win::isUserOnlyFile(nativePath(target)));
+    }
+
+    // 2.3, the second way: ReplaceFileW fails while another program (a virus scanner, say) has the new file open; the
+    // copied access list and a rename do the same job.
+    void replacingWorksWhileAnotherProgramReadsTheNewFile() {
+        const QString target = local("scanned.txt");
+        const QString fresh = local("scanned.new");
+        QVERIFY(writeFile(target, "old"));
+        QVERIFY(setAccessList(target, L"D:P(A;;FA;;;OW)(A;;FA;;;BA)(A;;FR;;;WD)"));
+        const QString before = accessList(target);
+        QVERIFY(!st::platform::win::writeNewFile(nativePath(fresh), "new", st::platform::win::NewFileAccess::UserOnly));
+        const HANDLE scanner = CreateFileW(nativePath(fresh).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(scanner != INVALID_HANDLE_VALUE);
+        QVERIFY(!ReplaceFileW(nativePath(target).c_str(), nativePath(fresh).c_str(), nullptr, 0, nullptr, nullptr));  // the premise
+        QCOMPARE(contents(target), QByteArray("old"));
+        const auto result = st::platform::win::replaceFileKeepingAccess(nativePath(target), nativePath(fresh));
+        CloseHandle(scanner);
+        QVERIFY(!result.error);
+        QVERIFY(result.accessKept);
+        QCOMPARE(contents(target), QByteArray("new"));
+        QCOMPARE(accessList(target), before);
+        QVERIFY(!QFileInfo::exists(fresh));
     }
 
     void directoriesUploadAndDownloadWithStructureIntact() {

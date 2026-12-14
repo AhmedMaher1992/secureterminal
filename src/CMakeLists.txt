@@ -240,6 +240,7 @@ if(ST_HAVE_SSH)
         sftp/SftpTransferModel.h)
     target_include_directories(st_sftp PUBLIC ${ST_SRC_DIR})
     target_link_libraries(st_sftp PUBLIC st_sftp_core st_ssh st_security st_common Qt6::Core ws2_32)
+    target_link_libraries(st_sftp PRIVATE st_platform_windows)  # Phase 14: local files keep their access rights
     st_apply_compiler_settings(st_sftp)
 endif()
 # Forwarding (Phase 7). The pure part (rules, state machine, SOCKS5 parser) has no libssh dependency.

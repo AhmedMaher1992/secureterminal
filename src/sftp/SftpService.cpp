@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "common/Logger.h"
+#include "platform/windows/PrivateFile.h"
 #include "sftp/SftpSession.h"
 #include "ssh/AuthorizedKeys.h"
 #include "ssh/SshConnection.h"
@@ -124,6 +125,7 @@ public:
     [[nodiscard]] std::uint64_t total() const noexcept { return m_total; }
     [[nodiscard]] std::uint32_t files() const noexcept { return m_files; }
     [[nodiscard]] std::uint32_t skipped() const noexcept { return m_skipped; }
+    [[nodiscard]] std::uint32_t permissionsLost() const noexcept { return m_permissionsLost; }
     [[nodiscard]] const std::string& current() const noexcept { return m_current; }
     [[nodiscard]] double rate() const noexcept { return m_rate; }
     [[nodiscard]] std::chrono::milliseconds elapsed() const {
@@ -257,6 +259,7 @@ private:
         }
         m_conflict = m_req.conflict;
         if (m_req.resume && m_req.resume->directory) {
+            m_permissionsLost = m_req.resume->permissionsLost;
             const ResumeInfo& r = *m_req.resume;
             m_resumedTree = true;
             m_conflict = r.conflict;
@@ -426,7 +429,15 @@ private:
         fs::create_directories(local.parent_path(), ec);
         copy->localFinal = local;
         copy->localTemp = local.parent_path() / toLocal("." + toUtf8(local.filename()) + "." + randomHex() + ".stpart");
-        copy->out.open(copy->localTemp, std::ios::binary | std::ios::trunc);
+        // Phase 14: like an upload, a temporary that will replace an existing file can be opened by this user only, from
+        // its creation on; finishDownload gives it the old file's access rights. A new file inherits from its folder.
+        if (copy->replace) {
+            if (const auto e = st::platform::win::writeNewFile(copy->localTemp.wstring(), {}, st::platform::win::NewFileAccess::UserOnly)) {
+                // Some network shares refuse access lists: the folder's permissions apply there, as before Phase 14.
+                ST_WARN(kLog, "transfer {}: the temporary file could not be made private ({})", m_id, e->describe());
+            }
+        }
+        copy->out.open(copy->localTemp, std::ios::binary | std::ios::app);
         if (!copy->out) {
             fail(localError(SftpErrorKind::LocalIo, "Cannot create the local file \"" + toUtf8(local.filename()) + "\" (is the folder writable?)."));
             return Began::Error;
@@ -547,6 +558,12 @@ private:
         }
         copy->localFinal = toLocal(r.targetPath);
         copy->localTemp = partial;
+        if (fs::exists(copy->localFinal, ec)) {
+            // The partial of an older version, or one whose target appeared since the first attempt.
+            if (const auto e = st::platform::win::restrictToUser(partial.wstring())) {
+                return restart(s, r, "the partial file could not be made private: " + e->describe());
+            }
+        }
         copy->out.open(partial, std::ios::binary | std::ios::app);
         if (!copy->out) {
             fail(localError(SftpErrorKind::LocalIo, "Cannot reopen the partial download \"" + toUtf8(partial.filename()) + "\"."));
@@ -591,6 +608,22 @@ private:
         if (!readLocal(local, have - k, mine, k) || !readRemote(s, *partial, have - k, theirs, k) || mine != theirs) {
             return restart(s, r, "the end of the remote partial does not match the local file");
         }
+        const bool replacing = m_req.isDirectory || m_req.conflict == ConflictPolicy::Overwrite;
+        if (replacing) {
+            // Phase 13/14: when a file will be replaced, a partial that other accounts can read (the target appeared
+            // after the first attempt, or the partial is of an older version) is narrowed before more of the new content
+            // goes into it; finishUpload gives it the replaced file's bits. Without a file of that name this is a new
+            // file, and the partial keeps the bits it was created with.
+            bool exists = false, isDir = false;
+            if (auto e = remoteExists(s, *target, exists, isDir)) {
+                fail(*e);
+                return Began::Error;
+            }
+            const SftpPermissions& bits = std::get<SftpFileInfo>(pinfo).permissions;
+            if (exists && (!bits.known || (bits.bits() & 077) != 0) && s.setPermissions(*partial, 0600)) {
+                return restart(s, r, "the server refused to make the partial file private");
+            }
+        }
         auto opened = s.openExisting(*partial);
         if (std::holds_alternative<SftpError>(opened)) {
             fail(std::get<SftpError>(opened));
@@ -610,12 +643,7 @@ private:
         copy->remoteTemp = *partial;
         copy->remoteFinal = *target;
         // The target was resolved (and its conflict decided) by the first attempt.
-        copy->replace = m_req.isDirectory || m_req.conflict == ConflictPolicy::Overwrite;
-        if (copy->replace) {
-            // Phase 13: a partial made before rc3 (0644), or one whose target appeared since, is narrowed before more of
-            // the new content goes into it. finishUpload gives it the replaced file's bits before the rename.
-            (void)s.setPermissions(*partial, 0600);
-        }
+        copy->replace = replacing;
         copy->localFinal = local;
         copy->expected = size;
         copy->copied = have;
@@ -692,10 +720,18 @@ private:
                 const SftpFileInfo& info = std::get<SftpFileInfo>(old);
                 if (info.type == SftpFileType::Regular && info.permissions.known) {
                     if (SftpError e = s.setPermissions(c.remoteTemp, info.permissions.bits())) {
-                        // The file is replaced anyway: it stays user-only (0600), never more open than before.
+                        // The file is replaced anyway: it stays user-only (0600), never more open than before. The user is
+                        // told in the transfer's result (Phase 14).
+                        ++m_permissionsLost;
                         ST_WARN(kLog, "transfer {}: the replaced file's permission bits could not be kept ({})", m_id, e.message);
                     }
+                } else if (info.type == SftpFileType::Regular) {
+                    ++m_permissionsLost;
+                    ST_WARN(kLog, "transfer {}: the server did not say which permission bits the replaced file has", m_id);
                 }
+            } else if (const SftpError& e = std::get<SftpError>(old); e.kind != SftpErrorKind::NotFound) {
+                ++m_permissionsLost;
+                ST_WARN(kLog, "transfer {}: the replaced file's permission bits could not be read ({})", m_id, e.message);
             }
             // With posix-rename@openssh.com (OpenSSH) the rename replaces the file atomically: the old content stays
             // in place until the new one is complete, also when the connection drops. Only servers without it need
@@ -726,9 +762,14 @@ private:
         }
         c.remote.reset();
         std::error_code ec;
-        fs::rename(c.localTemp, c.localFinal, ec);  // replaces an existing file on Windows
-        if (ec) {
-            return failCopy(s, localError(SftpErrorKind::LocalIo, "Could not move the downloaded file into place.", ec.message()));
+        // Phase 14: an existing file keeps its access rights, and its content until this moment.
+        const auto replaced = st::platform::win::replaceFileKeepingAccess(c.localFinal.wstring(), c.localTemp.wstring());
+        if (replaced.error) {
+            return failCopy(s, localError(SftpErrorKind::LocalIo, "Could not move the downloaded file into place.", replaced.error->describe()));
+        }
+        if (!replaced.accessKept) {
+            ++m_permissionsLost;
+            ST_WARN(kLog, "transfer {}: the replaced local file's access rights could not be kept", m_id);
         }
         if (c.remoteModified) {  // keep the remote modification time (best effort)
             const auto ft = std::chrono::clock_cast<fs::file_time_type::clock>(std::chrono::sys_seconds(std::chrono::seconds(*c.remoteModified)));
@@ -921,6 +962,7 @@ private:
         r.rootTarget = download ? m_req.localPath : m_req.remotePath.str();
         r.conflict = m_conflict;
         r.completed = m_completed;
+        r.permissionsLost = m_permissionsLost;
         r.fileRelative = file ? (file.value().fileRelative.empty() ? m_rel : file.value().fileRelative) : std::string();
         return r;
     }
@@ -997,6 +1039,7 @@ private:
     std::string m_current;
     std::uint64_t m_done = 0, m_total = 0;
     std::uint32_t m_files = 0, m_skipped = 0;
+    std::uint32_t m_permissionsLost = 0;  // replaced files whose old permissions could not be restored (Phase 14)
     SftpError m_error;
     std::string m_kept;
     std::optional<ResumeInfo> m_resume;
@@ -1519,6 +1562,7 @@ void SftpService::stepTransfers(SftpSession& session, SftpTransferManager& manag
         manager.update(job.id(), job.done(), job.total(), job.files(), job.skipped(), job.current(), job.rate(), job.elapsed());
         item->progress.resumedFrom = job.resumedFrom();
         item->progress.restarted = job.restarted();
+        item->progress.permissionsLost = job.permissionsLost();
         if (result == Job::Result::Done) {
             ST_INFO(kLog, "transfer {} completed: {} bytes, {} files, {} skipped", job.id(), job.done(), job.files(), job.skipped());
             manager.complete(job.id());

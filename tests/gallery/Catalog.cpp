@@ -109,6 +109,27 @@ QByteArray logScreen() {
     return s;
 }
 
+// The first screen of an SSH login (Phase 14): invented host, user and files.
+QByteArray sshScreen() {
+    const QByteArray prompt = "\x1b[1;32mdeploy@app-server\x1b[0m:\x1b[1;34m/srv/app\x1b[0m$ ";
+    QByteArray s = "Welcome to app-server.\r\n\r\n";
+    s += prompt + "ls --color\r\n";
+    s += "\x1b[1;34mconfig\x1b[0m  \x1b[1;34mlogs\x1b[0m  \x1b[1;34mreleases\x1b[0m  deploy.conf  \x1b[1;32mpromote.sh\x1b[0m\r\n";
+    s += prompt + "systemctl status app\r\n";
+    s += "\x1b[1;32m\xe2\x97\x8f\x1b[0m app.service - Demo application\r\n";
+    s += "     Loaded: loaded (enabled)\r\n";
+    s += "     Active: \x1b[1;32mactive (running)\x1b[0m; 6 days ago\r\n";
+    s += "     Memory: 184.2M\r\n\r\n";
+    s += prompt + "tail -n 5 logs/app.log\r\n";
+    s += "09:14:02 \x1b[32mINFO \x1b[0m listening on port 8080\r\n";
+    s += "09:14:07 \x1b[32mINFO \x1b[0m 12 workers ready\r\n";
+    s += "09:20:31 \x1b[33mWARN \x1b[0m slow query (412 ms)\r\n";
+    s += "09:20:32 \x1b[32mINFO \x1b[0m cache warmed\r\n";
+    s += "09:31:55 \x1b[32mINFO \x1b[0m release 1.4.2 is live\r\n";
+    s += prompt;
+    return s;
+}
+
 QByteArray switchScreen() {
     return QByteArray("\r\nUser Access Verification\r\n\r\ncore-switch-1 (lab) - authorised use only\r\n\r\nUsername: ");
 }
@@ -264,6 +285,22 @@ Env::Env(bool firstRun) : m_firstRun(firstRun) {
         local.local.shell = LocalShellKind::WindowsPowerShell;
         (void)m_manager->createSession(local);
 
+        // Phase 14: a local shell whose prompt is fixed text, so no picture shows a folder of this machine.
+        SavedSession command;
+        command.name = "Command Prompt";
+        command.protocol = Protocol::LocalShell;
+        command.local.shell = LocalShellKind::Cmd;
+        QDir project(m_dir.filePath(QStringLiteral("project")));
+        for (const char* f : {"src/main.cpp", "src/parser.cpp", "src/parser.h", "tests/test_parser.cpp", "CMakeLists.txt", "README.md"}) {
+            project.mkpath(QFileInfo(QString::fromLatin1(f)).path());
+            QFile file(project.filePath(QString::fromLatin1(f)));
+            if (file.open(QIODevice::WriteOnly)) file.write("// TODO: handle an empty line\r\n");
+        }
+        command.local.workingDirectory = QDir::toNativeSeparators(project.path()).toStdString();
+        command.local.workingDirMode = st::sessions::WorkingDirMode::Configured;
+        command.local.environment = {{"PROMPT", "C:\\project$G"}};
+        (void)m_manager->createSession(command);
+
         Macro deploy;
         deploy.name = "Deploy latest build";
         deploy.description = "Promote the newest build after the prompt appears";
@@ -377,8 +414,12 @@ quint16 Env::sshPort(QString* why) {
             ssh_key_free(key);
         }
     }
+    {
+        QFile screen(m_dir.filePath(QStringLiteral("ssh-screen.txt")));
+        if (screen.open(QIODevice::WriteOnly)) screen.write(sshScreen());
+    }
     auto server = std::make_unique<sshtest::PyServer>();
-    if (!server->start({QStringLiteral("--authorized-keys"), m_dir.filePath(QStringLiteral("authorized_keys")),
+    if (!server->start({QStringLiteral("--screen"), m_dir.filePath(QStringLiteral("ssh-screen.txt")), QStringLiteral("--authorized-keys"), m_dir.filePath(QStringLiteral("authorized_keys")),
                         QStringLiteral("--host-key"), m_dir.filePath(QStringLiteral("hostkey")), QStringLiteral("--password"),
                         QString::fromLatin1(kPassword), QStringLiteral("--kbdint"), QStringLiteral("--sftp-root"), root,
                         QStringLiteral("--sftp-delay-ms"), QStringLiteral("15")})) {
@@ -513,6 +554,40 @@ std::vector<Entry> entries() {
         env.prepareWorkspace();
         return env.window().buttonBar();
     });
+    // Phase 14: the README's first picture. Every name in it is invented (see sshScreen and the Command Prompt session).
+    add(QStringLiteral("main-window-ssh"), QStringLiteral("Main window: an SSH session next to a local shell"), false, [](Env& env) -> QWidget* {
+        if (env.sshPort() == 0) return nullptr;
+        auto& controller = env.window().controller();
+        const auto shows = [&](const QString& text) {
+            for (auto* v : env.window().findChildren<st::ui::TerminalView*>()) {
+                if (v->isVisible() && v->visibleText().contains(text)) return true;
+            }
+            return false;
+        };
+        env.window().openSavedSession(env.sessionId(QStringLiteral("app-server (SSH)")), st::ui::Placement::NewTab);
+        if (!waitFor([&] { return shows(QStringLiteral("release 1.4.2 is live")); }, 20000)) return nullptr;
+        env.window().openSavedSession(env.sessionId(QStringLiteral("Command Prompt")), st::ui::Placement::NewPane);
+        if (!waitFor([&] { return shows(QStringLiteral("C:\\project>")); }, 20000)) return nullptr;
+        const auto panes = controller.workspace().paneOrder(controller.workspace().activeTabId());
+        const auto type = [&](const char* line) { controller.routeKeyboardInput(panes.back(), QByteArray(line) + '\r'); };
+        type("title Command Prompt& cls");
+        settle(500);
+        type("dir /b src");
+        settle(500);
+        type("findstr /n TODO src\\parser.cpp");
+        settle(500);
+        type("echo Ready to build.");
+        if (!waitFor([&] { return shows(QStringLiteral("Ready to build.")); }, 10000)) return nullptr;
+        settle(500);
+        controller.focusPane(panes.front());
+        settle(300);
+        return &env.window();
+    }, true);
+    out.back().close = [](Env& env) {  // the next entries expect the earlier tabs in front
+        auto& controller = env.window().controller();
+        controller.closeTab(controller.workspace().activeTabId());
+        settle(500);
+    };
     // Phase 13: the first tab when its shell cannot be started (error and shell chooser instead of the demo).
     add(QStringLiteral("shell-not-found"), QStringLiteral("A local shell that could not be started: the message and another shell to pick"), false,
         [](Env& env) -> QWidget* {

@@ -213,6 +213,17 @@ private slots:
     }
 
     // Phase 13: what the rc2 review changed is in the guide with the words the program uses.
+    void phase14ChangesAreDocumented() {
+        const auto read = [](const QString& rel) {
+            QFile f(QStringLiteral(ST_DOCS_DIR "/") + rel);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).simplified() : QString();
+        };
+        // 2.1 to 2.3: what happens to the permissions of replaced files, and how the user learns that they were lost.
+        const QString sftp = read(QStringLiteral("docs/user/sftp.md"));
+        QVERIFY(sftp.contains(QStringLiteral("keeps its permissions, on the server and on this computer")));
+        QVERIFY(sftp.contains(QStringLiteral("refuses to restore them, the status bar says so")));
+    }
+
     void phase13ChangesAreDocumented() {
         const auto read = [](const QString& rel) {
             QFile f(QStringLiteral(ST_DOCS_DIR "/") + rel);

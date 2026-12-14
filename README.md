@@ -12,7 +12,7 @@ because GitHub's Windows runners cannot run Linux containers ([Tests](#tests)). 
 SecureTerminal is an independent open-source project. It is not affiliated with, endorsed by or connected to VanDyke
 Software or its SecureCRT product; names of other products are used only to describe compatibility.
 
-![Main window: a session tree and two panes side by side](docs/images/main-window.png)
+![Main window: an SSH session next to a local shell, with the session tree on the left](docs/images/main-window.png)
 
 ![SFTP browser with two uploads in progress](docs/images/sftp-browser.png)
 

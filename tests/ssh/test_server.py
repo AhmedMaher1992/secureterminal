@@ -47,6 +47,7 @@ def parse_args():
     p.add_argument("--authorized-keys", default=None, help="authorized_keys file for public-key authentication")
     p.add_argument("--sftp-root", default=None, help="serve this directory over SFTP (chroot)")
     p.add_argument("--sftp-delay-ms", type=int, default=0, help="delay added to every SFTP read/write")
+    p.add_argument("--screen", default=None, help="file whose content a shell session shows instead of READY (screenshot gallery)")
     p.add_argument("--forwarding", action="store_true", help="allow direct-tcpip (client -L/-D, jump hosts) and tcpip-forward (-R)")
     p.add_argument("--no-remote-forward", action="store_true", help="with --forwarding: refuse tcpip-forward requests")
     p.add_argument("--no-direct", action="store_true", help="with --forwarding: refuse direct-tcpip channel requests")
@@ -177,6 +178,9 @@ class TestSFTPServer(asyncssh.SFTPServer):
         self._check(newpath)
         return super().rename(oldpath, newpath)
 
+SCREEN = None  # --screen: the fixed first screen of a shell session
+
+
 async def handle_session(process):
     size = process.get_terminal_size()
     term = process.get_terminal_type()
@@ -185,14 +189,15 @@ async def handle_session(process):
         out.write("NO-PTY\r\n")
         process.exit(1)
         return
-    out.write("READY\r\n")
+    out.write(SCREEN if SCREEN is not None else "READY\r\n")
     line = ""
     while not process.stdin.at_eof():
         try:
             data = await process.stdin.read(1)
         except asyncssh.TerminalSizeChanged as e:
             size = (e.width, e.height, e.pixwidth, e.pixheight)
-            out.write(f"RESIZE {e.width}x{e.height}\r\n")
+            if SCREEN is None:
+                out.write(f"RESIZE {e.width}x{e.height}\r\n")
             continue
         except (asyncssh.BreakReceived, asyncssh.SignalReceived):
             continue
@@ -244,6 +249,10 @@ async def handle_session(process):
 
 async def main():
     args = parse_args()
+    if args.screen:
+        global SCREEN
+        with open(args.screen, encoding="utf-8", newline="") as f:
+            SCREEN = f.read()
     if not os.path.exists(args.host_key):
         key = asyncssh.generate_private_key(args.host_key_type)
         key.write_private_key(args.host_key)

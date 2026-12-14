@@ -376,6 +376,34 @@ private slots:
         (void)m_srv.exec(QStringLiteral("rm -f '%1/keys.txt'").arg(kDir));
     }
 
+    // Phase 14 (2.2): the server refuses to restore the edited file's permission bits: the status message says so.
+    void refusedPermissionBitsAreInTheStatusMessage() {
+        const auto refuse = [this](bool on) {
+            return m_srv.exec(QStringLiteral("sed -i 's/^Subsystem sftp .*/Subsystem sftp internal-sftp%1/' /etc/ssh/sshd_config && kill -HUP 1 && sleep 1")
+                                  .arg(on ? QStringLiteral(" -P setstat,fsetstat") : QString()), true).ok();
+        };
+        QVERIFY(putRemote(QStringLiteral("shared.txt"), "one\n", QStringLiteral("664")));
+        QVERIFY(refuse(true));
+        const bool opened = openBrowser();
+        QString local;
+        const bool editing = opened && openForEdit(QStringLiteral("shared.txt"), local);
+        QStringList texts;
+        bool uploadedOk = false;
+        if (editing) {
+            connect(editor(), &st::ui::RemoteEditManager::message, this, [&](const QString& t) { texts << t; });
+            QSignalSpy uploaded(editor(), &st::ui::RemoteEditManager::uploaded);
+            uploadedOk = writeLocal(local, "two\n") && uploaded.wait(30000) && uploaded.at(0).at(1).toBool();
+            QTest::qWait(300);
+        }
+        closeBrowser();
+        QVERIFY(refuse(false));
+        QVERIFY(editing);
+        QVERIFY(uploadedOk);
+        QCOMPARE(*remote(QStringLiteral("shared.txt")), QByteArray("two\n"));
+        QCOMPARE(m_srv.exec(QStringLiteral("stat -c %a '%1/shared.txt'").arg(kDir)).out.trimmed(), QByteArray("600"));
+        QVERIFY2(!texts.filter(QStringLiteral("permissions")).isEmpty(), qPrintable(texts.join(QStringLiteral(" | "))));
+    }
+
     // 1.2: changes that were not uploaded survive the application's shutdown and the stale-folder clean-up of the
     // next start.
     void shutdownKeepsChangesThatWereNotUploaded() {

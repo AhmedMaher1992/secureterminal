@@ -147,6 +147,7 @@ struct ResumeInfo {
     ConflictPolicy conflict = ConflictPolicy::Fail;
     std::vector<CompletedFile> completed;
     std::string fileRelative;
+    std::uint32_t permissionsLost = 0;  // carried over: see TransferProgress::permissionsLost
 };
 
 /// Upload: `localPath` is the source (file or directory), `remotePath` the full destination path.
@@ -171,6 +172,9 @@ struct TransferProgress {
     std::uint64_t bytesTotal = 0;  // 0 = unknown
     std::uint32_t filesDone = 0;
     std::uint32_t filesSkipped = 0;  // conflicts (Skip) and symlinks/special files that are never transferred
+    /// Phase 14: replaced files whose old permissions could not be restored. They stay as they were written, readable
+    /// and writable by the user's own account only (uploads: mode 0600), never more open than before.
+    std::uint32_t permissionsLost = 0;
     double bytesPerSecond = 0;
     std::chrono::milliseconds elapsed{0};
     SftpError error;             // Failed / Cancelled

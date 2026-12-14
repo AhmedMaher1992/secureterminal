@@ -204,3 +204,10 @@ label became the terminal view), `main.cpp` (new options), the CMake target list
 | Unsaved remote edits | Never deleted without a decision: a question at close, a manifest for the next start | rc2 deleted changes that were not uploaded when the browser closed ([sftp/remote-editing.md](sftp/remote-editing.md)) |
 | First tab without a shell | A failed local-shell pane with the error and a shell chooser; the loopback demo only on request | rc2 showed a canned "$ echo hello" that looked like a working shell |
 
+# Phase 14 decisions (1.0.0)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Smallest console | The pseudoconsole gets at least two rows, whatever the pane's size | With one row, the console host of Windows Server 2022 threw typed input away after the pane grew again (116 of 120 runs; 0 of 640 with two rows). The fix belongs in the product: a user can make a pane that small ([windows/conpty.md](windows/conpty.md)) |
+| Replacing local files | `ReplaceFileW` on a user-only temporary, access list compared afterwards; a copied list and a rename as the fallback | A rename gave the file its folder's rights (a user-only file became readable by others); `ReplaceFileW` also keeps attributes and encryption, and the old content stays until the new one is complete |
+| A partial upload that cannot be narrowed | Start again in a 0600 temporary | Continuing would put the new content of a private file where other accounts can read it |

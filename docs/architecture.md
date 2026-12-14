@@ -198,7 +198,9 @@ through `TargetDialog`. Details and the security review: [sessions/macros.md](se
   them. The remote-changed question re-checks the item, the connection generation and the manager after it returns.
   Details: [sftp/remote-editing.md](sftp/remote-editing.md).
 * **Uploads that replace a file** (`SftpService`): the temporary is created 0600 and gets the old bits just before the
-  rename.
+  rename. Phase 14: downloads treat local files the same way (`PrivateFile::replaceFileKeepingAccess`), and
+  `TransferProgress::permissionsLost` reports rights that could not be restored ([sftp/architecture.md](sftp/architecture.md)).
+* **Console size** (Phase 14, `ConPtySession`): never fewer than two rows ([windows/conpty.md](windows/conpty.md)).
 * **Terminal accessibility** (`ui/terminal/TerminalAccessible`): `QAccessibleTextInterface` over the visible rows (UIA Text
   pattern); `st_uia_walk` and `st_gallery --uia` check the whole UI ([windows/accessibility.md](windows/accessibility.md)).
 * **History index** (`terminal/core/Scrollback`): a ring of fixed 32,752-byte blocks instead of `std::deque<LineRef>`

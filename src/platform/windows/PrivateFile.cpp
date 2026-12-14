@@ -7,6 +7,7 @@
 #include <aclapi.h>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace st::platform::win {
@@ -118,6 +119,105 @@ bool isUserOnlyFile(const std::wstring& path, std::string* why, bool allowInheri
         if (!EqualSid(const_cast<DWORD*>(&allowed->SidStart), user)) return fail("another account has access");
     }
     return true;
+}
+
+namespace {
+
+/// False on file systems that store no access rights (FAT, exFAT); true when that cannot be determined.
+bool volumeHasAccessLists(const std::wstring& path) {
+    wchar_t root[MAX_PATH + 1];
+    if (!GetVolumePathNameW(path.c_str(), root, MAX_PATH + 1)) return true;
+    DWORD flags = 0;
+    if (!GetVolumeInformationW(root, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0)) return true;
+    return (flags & FILE_PERSISTENT_ACLS) != 0;
+}
+
+/// The access list of a file and whether it is protected from inheritance.
+class AccessList {
+public:
+    AccessList() = default;
+    ~AccessList() { LocalFree(m_sd); }
+    AccessList(const AccessList&) = delete;
+    AccessList& operator=(const AccessList&) = delete;
+
+    bool read(const std::wstring& path) {
+        LocalFree(m_sd);
+        m_sd = nullptr;
+        m_dacl = nullptr;
+        SECURITY_DESCRIPTOR_CONTROL control = 0;
+        DWORD revision = 0;
+        if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &m_dacl, nullptr, &m_sd) != ERROR_SUCCESS ||
+            !GetSecurityDescriptorControl(m_sd, &control, &revision)) {
+            return false;
+        }
+        m_protected = (control & SE_DACL_PROTECTED) != 0;
+        return true;
+    }
+    [[nodiscard]] DWORD applyTo(const std::wstring& path) const {
+        // Inherited entries are not written: an unprotected list gets them from the folder again.
+        std::wstring name = path;
+        return SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT,
+                                     DACL_SECURITY_INFORMATION | (m_protected ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION),
+                                     nullptr, nullptr, m_dacl, nullptr);
+    }
+    [[nodiscard]] bool sameAs(const AccessList& other) const {
+        if (m_protected != other.m_protected || (m_dacl == nullptr) != (other.m_dacl == nullptr)) return false;
+        if (m_dacl == nullptr) return true;
+        if (m_dacl->AceCount != other.m_dacl->AceCount) return false;
+        for (DWORD i = 0; i < m_dacl->AceCount; ++i) {
+            void* a = nullptr;
+            void* b = nullptr;
+            if (!GetAce(m_dacl, i, &a) || !GetAce(other.m_dacl, i, &b)) return false;
+            const WORD size = static_cast<ACE_HEADER*>(a)->AceSize;
+            if (size != static_cast<ACE_HEADER*>(b)->AceSize || std::memcmp(a, b, size) != 0) return false;
+        }
+        return true;
+    }
+
+private:
+    PSECURITY_DESCRIPTOR m_sd = nullptr;
+    PACL m_dacl = nullptr;  // inside m_sd; null when the file has no list (everyone has access)
+    bool m_protected = false;
+};
+
+}  // namespace
+
+std::optional<WinError> restrictToUser(const std::wstring& path) {
+    if (!volumeHasAccessLists(path)) return std::nullopt;
+    SECURITY_DESCRIPTOR sd{};
+    std::vector<unsigned char> sidStorage;
+    std::vector<unsigned char> aclStorage;
+    if (auto e = userOnlyDescriptor(sd, sidStorage, aclStorage, false)) return e;
+    std::wstring name = path;
+    const DWORD rc = SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                           reinterpret_cast<PACL>(aclStorage.data()), nullptr);
+    if (rc != ERROR_SUCCESS) return makeWinError("restricting the file's access rights", rc);
+    return std::nullopt;
+}
+
+FileReplacement replaceFileKeepingAccess(const std::wstring& target, const std::wstring& replacement) {
+    FileReplacement result;
+    const auto rename = [&] {
+        if (!MoveFileExW(replacement.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) result.error = makeWinErrorFromLastError("replacing the file");
+    };
+    if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        rename();
+        return result;
+    }
+    const bool lists = volumeHasAccessLists(target);
+    AccessList old;
+    const bool known = lists && old.read(target);
+    // A link is replaced by a rename, as before: ReplaceFileW is for regular files.
+    if (!isReparsePoint(target) && ReplaceFileW(target.c_str(), replacement.c_str(), nullptr, 0, nullptr, nullptr)) {
+        AccessList now;
+        if (lists && !(known && now.read(target) && now.sameAs(old))) result.accessKept = known && old.applyTo(target) == ERROR_SUCCESS;
+        return result;
+    }
+    // Not supported here (some network shares), the file is in use, or the target is a link. If ReplaceFileW already took
+    // the old file away (documented for its last steps), the complete new file still gets the name.
+    result.accessKept = !lists || (known && old.applyTo(replacement) == ERROR_SUCCESS);
+    rename();
+    return result;
 }
 
 bool isReparsePoint(const std::wstring& path) {

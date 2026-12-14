@@ -97,7 +97,7 @@ if(ST_HAVE_SSH)
     set_tests_properties(test_ssh_integration test_ssh_realworld PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
 
     # SFTP (Phase 6): service integration tests against the asyncssh SFTP test server (no external machine needed).
-    st_add_test(test_sftp_service st_sftp st_ssh)
+    st_add_test(test_sftp_service st_sftp st_ssh st_platform_windows)
     target_compile_definitions(test_sftp_service PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
     target_link_libraries(test_sftp_service PRIVATE psapi)
     set_property(TEST test_sftp_service APPEND PROPERTY ENVIRONMENT_MODIFICATION

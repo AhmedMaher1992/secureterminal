@@ -35,6 +35,14 @@ QString SftpTransferModel::describe(const TransferProgress& p) {
     } else if (p.restarted) {
         text += tr(" (restarted: the source changed since the interruption)");
     }
+    if (p.permissionsLost > 0 && isFinal(p.state)) {
+        // Phase 14: the file was replaced, but not with its old permissions.
+        text += p.direction == TransferDirection::Upload
+                    ? tr(" — the server refused to restore the old permissions of %n replaced file(s): only your account can open them now", nullptr,
+                         static_cast<int>(p.permissionsLost))
+                    : tr(" — the old permissions of %n replaced file(s) could not be restored: check who can open them", nullptr,
+                         static_cast<int>(p.permissionsLost));
+    }
     if (p.state == TransferState::Failed && p.resume) {
         text += tr(" — will resume after reconnecting");
     }

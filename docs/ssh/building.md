@@ -8,7 +8,8 @@ Disable explicitly with `-DST_ENABLE_SSH=OFF`.
 
 1. Download the release archives into one folder, `ARCHIVES`: `mbedtls-3.6.2.tar.bz2`
    (<https://github.com/Mbed-TLS/mbedtls/releases>) and `libssh-0.11.1.tar.xz` (<https://www.libssh.org/files/0.11/>).
-   Verify the published signatures/hashes. The script checks both archives against the SHA-256 values it contains (the
+   Verify the published signatures/hashes (libssh: `libssh-0.11.1.tar.xz.asc` with the libssh release key, fingerprint
+   `88A2 28D8 9B07 C2C7 7D0C 7809 03D5 DF8C FDD3 E8E7`; `gpg --verify` reported a good signature on 2026-12-14). The script checks both archives against the SHA-256 values it contains (the
    same as in `THIRD-PARTY-NOTICES.txt`) and stops on a mismatch.
 2. From a shell with the MSVC environment loaded (CMake, Ninja, Python and `tar` on PATH):
 
