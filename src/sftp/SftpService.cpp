@@ -11,7 +11,6 @@
 #include <unordered_map>
 
 #include "common/Logger.h"
-#include "platform/windows/PrivateFile.h"
 #include "sftp/SftpSession.h"
 #include "ssh/AuthorizedKeys.h"
 #include "ssh/SshConnection.h"
@@ -111,8 +110,8 @@ class SftpService::Job {
 public:
     enum class Result { More, Done, Failed };
 
-    Job(TransferId id, TransferRequest request, std::size_t chunk)
-        : m_id(id), m_req(std::move(request)), m_buffer(chunk), m_started(Clock::now()), m_sample(m_started), m_lastEmit(m_started) {}
+    Job(TransferId id, TransferRequest request, std::size_t chunk, LocalFiles& localFiles)
+        : m_id(id), m_req(std::move(request)), m_localFiles(localFiles), m_buffer(chunk), m_started(Clock::now()), m_sample(m_started), m_lastEmit(m_started) {}
 
     [[nodiscard]] TransferId id() const noexcept { return m_id; }
     [[nodiscard]] bool started() const noexcept { return m_began; }
@@ -432,9 +431,9 @@ private:
         // Phase 14: like an upload, a temporary that will replace an existing file can be opened by this user only, from
         // its creation on; finishDownload gives it the old file's access rights. A new file inherits from its folder.
         if (copy->replace) {
-            if (const auto e = st::platform::win::writeNewFile(copy->localTemp.wstring(), {}, st::platform::win::NewFileAccess::UserOnly)) {
+            if (const auto e = m_localFiles.createPrivate(copy->localTemp)) {
                 // Some network shares refuse access lists: the folder's permissions apply there, as before Phase 14.
-                ST_WARN(kLog, "transfer {}: the temporary file could not be made private ({})", m_id, e->describe());
+                ST_WARN(kLog, "transfer {}: the temporary file could not be made private ({})", m_id, *e);
             }
         }
         copy->out.open(copy->localTemp, std::ios::binary | std::ios::app);
@@ -560,8 +559,8 @@ private:
         copy->localTemp = partial;
         if (fs::exists(copy->localFinal, ec)) {
             // The partial of an older version, or one whose target appeared since the first attempt.
-            if (const auto e = st::platform::win::restrictToUser(partial.wstring())) {
-                return restart(s, r, "the partial file could not be made private: " + e->describe());
+            if (const auto e = m_localFiles.restrictToUser(partial)) {
+                return restart(s, r, "the partial file could not be made private: " + *e);
             }
         }
         copy->out.open(partial, std::ios::binary | std::ios::app);
@@ -763,9 +762,9 @@ private:
         c.remote.reset();
         std::error_code ec;
         // Phase 14: an existing file keeps its access rights, and its content until this moment.
-        const auto replaced = st::platform::win::replaceFileKeepingAccess(c.localFinal.wstring(), c.localTemp.wstring());
+        const auto replaced = m_localFiles.replaceKeepingAccess(c.localFinal, c.localTemp);
         if (replaced.error) {
-            return failCopy(s, localError(SftpErrorKind::LocalIo, "Could not move the downloaded file into place.", replaced.error->describe()));
+            return failCopy(s, localError(SftpErrorKind::LocalIo, "Could not move the downloaded file into place.", *replaced.error));
         }
         if (!replaced.accessKept) {
             ++m_permissionsLost;
@@ -1034,6 +1033,7 @@ private:
 
     TransferId m_id;
     TransferRequest m_req;
+    LocalFiles& m_localFiles;  // the service's, which outlives every job
     std::vector<char> m_buffer;
     bool m_began = false;
     std::string m_current;
@@ -1073,7 +1073,9 @@ SftpService::SftpService(st::ssh::SshSessionConfig config, std::shared_ptr<st::s
       m_hostKeys(std::move(hostKeys)),
       m_interaction(std::move(interaction)),
       m_callbacks(std::move(callbacks)),
-      m_options(options) {}
+      m_options(std::move(options)) {
+    if (!m_options.localFiles) m_options.localFiles = systemLocalFiles();
+}
 
 SftpService::~SftpService() {
     requestDisconnect();
@@ -1531,7 +1533,7 @@ void SftpService::emitTransfer(SftpTransferManager& manager, TransferId id) {
 void SftpService::stepTransfers(SftpSession& session, SftpTransferManager& manager, std::vector<std::unique_ptr<Job>>& jobs,
                                 std::stop_token stop, SftpError& fatal) {
     for (TransferId id : manager.promote()) {
-        jobs.push_back(std::make_unique<Job>(id, manager.find(id)->request, m_options.chunkBytes));
+        jobs.push_back(std::make_unique<Job>(id, manager.find(id)->request, m_options.chunkBytes, *m_options.localFiles));
         emitTransfer(manager, id);
     }
     // Round-robin: every active job gets one chunk per turn.

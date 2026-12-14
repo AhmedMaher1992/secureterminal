@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0 (in development)
+
+### Fixed since 1.0.0
+
+* **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.
+
 ## 1.0.0 (Phase 14)
 
 The first final release. Fixes only since 1.0.0-rc3; no new features.

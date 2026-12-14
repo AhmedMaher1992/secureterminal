@@ -5,7 +5,10 @@
 // every 30 s and runs a macro every 20 s. Every minute it samples the process: private bytes, kernel handles, GDI and
 // USER objects. Targets S1-S5 were written before the first run (build/p12/notes.md, docs/phase12-report.md).
 //
-//   st_soak --out <dir> [--minutes N] [--warmup N]
+//   st_soak --out <dir> [--minutes N] [--warmup N] [--lines-per-second N] [--scrollback N]
+//
+// The judged window starts at --warmup; without it, after the panes' histories are full (Phase 15, Judge.h). A pane that
+// this program disconnected and is about to reconnect is in its planned gap, not down.
 //
 // Writes <dir>/soak.csv, <dir>/soak.md (the table and the verdicts) and <dir>/events.txt. Exit code 0 when every target
 // is met. Docker with the test image must be running (ST_TEST_DOCKER_OFFLINE=1 keeps it to the layer cache).
@@ -29,6 +32,7 @@
 #include <cstdio>
 #include <map>
 
+#include "Judge.h"
 #include "app/Settings.h"
 #include "security/InMemoryCredentialStore.h"
 #include "sessions/SessionManager.h"
@@ -54,6 +58,7 @@ struct Sample {
     DWORD user = 0;
     int panes = 0;
     int running = 0;
+    int gap = 0;  // Phase 15: ended by the soak itself, its reconnect is due or under way
     std::size_t history = 0;  // Phase 13: history lines of all panes together
     QString activity;
 };
@@ -359,7 +364,10 @@ int main(int argc, char** argv) {
         return i >= 0 && i + 1 < args.size() ? args[i + 1] : fallback;
     };
     const int minutes = value(QStringLiteral("--minutes"), QStringLiteral("60")).toInt();
-    const int warmup = value(QStringLiteral("--warmup"), QStringLiteral("10")).toInt();
+    const soak::Window window0 = soak::defaultWindow(minutes, value(QStringLiteral("--scrollback"), QStringLiteral("100000")).toInt(),
+                                                     std::max(1, value(QStringLiteral("--lines-per-second"), QStringLiteral("1")).toInt()));
+    const bool givenWarmup = args.contains(QStringLiteral("--warmup"));
+    const int warmup = givenWarmup ? value(QStringLiteral("--warmup"), QString()).toInt() : window0.from;
     const QString out = value(QStringLiteral("--out"), QStringLiteral("soak"));
 #ifdef _DEBUG
     if (args.contains(QStringLiteral("--alloc-stacks"))) _CrtSetAllocHook(allocHook);
@@ -513,6 +521,22 @@ int main(int argc, char** argv) {
     std::optional<st::workspace::TabId> extraTab;
     std::vector<Sample> samples;
     int rotate = 0;
+    soak::PlannedGaps gaps;
+    QElapsedTimer gapClock;
+    gapClock.start();
+    const auto countPanes = [&](Sample& s) {
+        s.panes = s.running = s.gap = 0;
+        for (const auto& group : {local, sshPanes, telnetPanes}) {
+            for (PaneId p : group) {
+                ++s.panes;
+                const auto* pane = c.workspace().pane(p);
+                const bool running = pane != nullptr && (pane->status == st::workspace::PaneStatus::Running ||
+                                                         pane->status == st::workspace::PaneStatus::Connecting);
+                if (gaps.inGap(p, running, gapClock.elapsed())) ++s.gap;
+                else if (running) ++s.running;
+            }
+        }
+    };
 
     QTimer sftpTimer, macroTimer, reconnectTimer, splitTimer, tabTimer, sampleTimer;
     // Splits and extra tabs are closed again after 20 s (half the interval in --focus runs).
@@ -553,9 +577,11 @@ int main(int argc, char** argv) {
         const QString only = value(QStringLiteral("--focus"), QString());  // reconnect-ssh / reconnect-telnet: one kind only
         const bool doSsh = only != QLatin1String("reconnect-telnet");
         const bool doTelnet = only != QLatin1String("reconnect-ssh");
+        if (doSsh) gaps.begin(s, gapClock.elapsed());
+        if (doTelnet) gaps.begin(t, gapClock.elapsed());
         if (auto* a = c.terminal(s); doSsh && a != nullptr && a->session() != nullptr) a->session()->sendBytes(QByteArray("\x03"));
         if (auto* a = c.terminal(t); doTelnet && a != nullptr && a->session() != nullptr) a->session()->sendBytes(QByteArray("\x03" "exit\r"));
-        QTimer::singleShot(4000, [&, s, t, doSsh, doTelnet] {
+        QTimer::singleShot(static_cast<int>(soak::PlannedGaps::kPauseMs), [&, s, t, doSsh, doTelnet] {
             std::vector<PaneId> which;
             if (doSsh) which.push_back(s);
             if (doTelnet) which.push_back(t);
@@ -590,14 +616,10 @@ int main(int argc, char** argv) {
         Sample s = sampleNow(static_cast<int>(samples.size()));  // samples[0] is minute 0
         for (const auto& group : {local, sshPanes, telnetPanes}) {
             for (PaneId p : group) {
-                ++s.panes;
                 if (auto* t = c.terminal(p); t != nullptr && t->session() != nullptr) s.history += t->session()->terminal().scrollback().size();
-                if (const auto* pane = c.workspace().pane(p); pane != nullptr &&
-                    (pane->status == st::workspace::PaneStatus::Running || pane->status == st::workspace::PaneStatus::Connecting)) {
-                    ++s.running;
-                }
             }
         }
+        countPanes(s);
         s.activity = QStringLiteral("up %1, down %2, macros %3, reconnects %4, splits %5, tabs %6").arg(uploads).arg(downloads).arg(macros)
                          .arg(reconnects).arg(splits).arg(tabs);
         samples.push_back(s);
@@ -619,9 +641,9 @@ int main(int argc, char** argv) {
             note(QStringLiteral("minute %1 heap: %2; history %3 lines, %4 MB").arg(s.minute).arg(heapCensus(out, s.minute)).arg(lines)
                      .arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 2));
         }
-        std::printf("minute %2d: private %.1f MB, handles %lu, GDI %lu, USER %lu, panes running %d/%d, %s\n", s.minute, s.privateMb,
+        std::printf("minute %2d: private %.1f MB, handles %lu, GDI %lu, USER %lu, panes running %d/%d (%d in a planned reconnect), %s\n", s.minute, s.privateMb,
                     static_cast<unsigned long>(s.handles), static_cast<unsigned long>(s.gdi), static_cast<unsigned long>(s.user), s.running,
-                    s.panes, qPrintable(s.activity));
+                    s.panes, s.gap, qPrintable(s.activity));
         std::fflush(stdout);
     });
     // --focus <sftp|macro|reconnect|split|tab|none>: only that activity, every --focus-interval ms (leak hunting; the
@@ -648,20 +670,24 @@ int main(int argc, char** argv) {
     QFile csv(QDir(out).filePath(QStringLiteral("soak.csv")));
     csv.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text);
     QTextStream cs(&csv);
-    cs << "minute,private_mb,handles,gdi,user,panes_running,history_lines,activity\n";
+    cs << "minute,private_mb,handles,gdi,user,panes_running,planned_reconnect,history_lines,activity\n";
     for (const auto& s : samples) {
-        cs << s.minute << "," << QString::number(s.privateMb, 'f', 2) << "," << s.handles << "," << s.gdi << "," << s.user << "," << s.running << ","
+        cs << s.minute << "," << QString::number(s.privateMb, 'f', 2) << "," << s.handles << "," << s.gdi << "," << s.user << "," << s.running << "," << s.gap << ","
            << s.history << ",\""
            << s.activity << "\"\n";
     }
     QFile md(QDir(out).filePath(QStringLiteral("soak.md")));
     md.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text);
     QTextStream ms(&md);
-    ms << "| minute | private MB | handles | GDI | USER | panes running | history lines |\n| --- | --- | --- | --- | --- | --- | --- |\n";
+    ms << "| minute | private MB | handles | GDI | USER | panes running | planned reconnect | history lines |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n";
     for (const auto& s : samples) {
         ms << "| " << s.minute << " | " << QString::number(s.privateMb, 'f', 1) << " | " << s.handles << " | " << s.gdi << " | " << s.user << " | "
-           << s.running << "/" << s.panes << " | " << s.history << " |\n";
+           << s.running << "/" << s.panes << " | " << s.gap << " | " << s.history << " |\n";
     }
+    ms << "\nJudged window: minute " << warmup << " to the end ("
+       << (givenWarmup ? "given on the command line" : window0.historiesFull ? "default: the histories are full before it starts"
+                                                                             : "default: this run is too short for the histories to fill up, so their growth is judged too")
+       << ").\n";
     std::vector<double> x, mb, h, g, u;
     for (const auto& s : samples) {
         if (s.minute < warmup) continue;
@@ -693,9 +719,10 @@ int main(int argc, char** argv) {
     verdict("S3 GDI objects", g, 10.0, 10.0, "objects");
     verdict("S4 USER objects", u, 10.0, 10.0, "objects");
     const Sample& end = samples.back();
-    const bool s5 = end.running == end.panes && uploads > 0 && downloads > 0 && macros > 0 && reconnects > 0 && splits > 0 && tabs > 0;
+    // A pane in the gap this program made itself is not down (Phase 15); one that did not come back in time is.
+    const bool s5 = end.running + end.gap == end.panes && uploads > 0 && downloads > 0 && macros > 0 && reconnects > 0 && splits > 0 && tabs > 0;
     allMet = allMet && s5;
-    ms << "\nS5 panes running at the end " << end.running << "/" << end.panes << "; " << end.activity << "; loop problems " << problems << ": "
+    ms << "\nS5 panes running at the end " << end.running << "/" << end.panes << " (" << end.gap << " more in a planned reconnect); " << end.activity << "; loop problems " << problems << ": "
        << (s5 ? "met" : "**missed**") << "\n";
     ms.flush();
     std::printf("%s\n", allMet ? "all targets met" : "a target was missed (see soak.md)");

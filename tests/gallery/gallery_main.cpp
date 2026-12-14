@@ -28,9 +28,22 @@
 #include <cstdio>
 
 #include "Catalog.h"
+#include "Contrast.h"
 #include "ui/terminal/TerminalView.h"
 
 namespace {
+
+// Phase 15: the small marks of the window (dock buttons, menu arrows) as painted, with their contrast; below 3:1 is a
+// problem of this run.
+int reportMarks(QWidget* w, const QString& entry, QTextStream& index) {
+    int low = 0;
+    for (const auto& m : contrast::marksOf(w->window())) {
+        const bool bad = m.ratio < contrast::kMinimum;
+        low += bad ? 1 : 0;
+        index << entry << "\tcontrast\t" << QString::number(m.ratio, 'f', 2) << (bad ? "\tPROBLEM too low\t" : "\t") << m.name << "\n";
+    }
+    return low;
+}
 
 int sheets(const QString& dir, const QStringList& tags) {
     QDir base(dir);
@@ -189,6 +202,7 @@ int main(int argc, char** argv) {
                 const QPixmap pix = w->grab();
                 pix.save(QDir(out).filePath(e.name + QStringLiteral(".png")));
                 index << e.name << "\t" << w->width() << "x" << w->height() << "\t" << pix.width() << "x" << pix.height() << "\n";
+                failures += reportMarks(w, e.name, index);
                 if (uia) uiaWalk(w, e.name, *uia);
             });
             if (!problem.isEmpty()) {
@@ -218,6 +232,7 @@ int main(int argc, char** argv) {
             }
             index << e.name << "\t" << w->width() << "x" << w->height() << "\t" << pix.width() << "x" << pix.height() << "\t"
                   << w->metaObject()->className() << "\n";
+            failures += reportMarks(w, e.name, index);
             if (uia) uiaWalk(w, e.name, *uia);
         });
         if (!problem.isEmpty() || !saved) {

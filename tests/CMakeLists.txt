@@ -50,6 +50,10 @@ st_add_test(test_settings st_app)
 st_add_test(test_transport st_terminal)
 st_add_test(test_recorder st_terminal)
 st_add_test(test_secret_prompt st_terminal)
+st_add_test(test_layering Qt6::Core)
+target_compile_definitions(test_layering PRIVATE ST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+st_add_test(test_soak_judge Qt6::Core)
+target_include_directories(test_soak_judge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 st_add_test(test_sshconfig st_ssh_core st_security)
 st_add_test(test_hostkeys st_security)
 st_add_test(test_portability st_sessions)
@@ -420,11 +424,16 @@ endif()
 
 # Phase 12 part 2.4: what rc1 showed badly on a real display (tab titles, first start, padding, scroll bar colours).
 st_add_test(test_tab_title st_ui)
+# Phase 15: marks and themes (readable dock buttons and arrows in both colour schemes).
+st_add_test(test_theme_ui st_ui st_sessions st_app st_conn st_xfer)
+target_include_directories(test_theme_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_property(TEST test_theme_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 st_add_test(test_first_run_ui st_ui st_sessions st_app st_conn st_xfer)
 set_property(TEST test_first_run_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 if(ST_HAVE_SSH)
     set_property(TEST test_first_run_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_tab_title APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_theme_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
 
 # Phase 12 part 3.1: crash records of the real application (diagnostics-only crash switch).

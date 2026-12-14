@@ -24,7 +24,12 @@ Common                     src/common    Logger, Redaction (std-only, no Qt)
 
 Directories are created only when they contain code. Dependencies point downward only:
 `ui -> terminal (session) -> terminal/core -> (nothing)`, `ui -> app -> common`. The engine
-(`terminal/core`) depends on nothing but the C++ standard library: no Qt, no transport, no UI.
+(`terminal/core`) depends on nothing but the C++ standard library: no Qt, no transport, no UI. `test_layering` checks the
+includes of each folder against these rules.
+
+Where a portable layer needs something from Windows it owns a small interface and a platform file implements it:
+`conn/SerialPort.h` and, since Phase 15, `sftp/LocalFiles.h` (access rights of downloaded files, implemented by
+`platform/windows/SftpLocalFiles.cpp` in the target `st_sftp_localfiles`).
 
 CMake targets mirror these layers, including optional SSH transport/SFTP/forwarding targets and the
 SSH-independent `st_forwarding_core` and `st_sshimport` parser/model targets.

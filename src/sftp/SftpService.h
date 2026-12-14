@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "security/HostKeyStore.h"
+#include "sftp/LocalFiles.h"
 #include "sftp/SftpTransferManager.h"
 #include "sftp/SftpTypes.h"
 #include "ssh/SshConfig.h"
@@ -67,6 +68,7 @@ struct SftpServiceOptions {
     std::size_t chunkBytes = 32 * 1024;               // one buffer of this size per active transfer, nothing larger
     std::chrono::milliseconds progressInterval{100};  // per-transfer progress throttle (~10 updates/s)
     std::chrono::milliseconds idleCheck{500};         // idle disconnect detection
+    std::shared_ptr<LocalFiles> localFiles;           // access rights of downloaded files; null = the system's
 };
 
 /// One SFTP connection: a dedicated SSH connection (own TCP socket, own libssh session, own worker thread) that is

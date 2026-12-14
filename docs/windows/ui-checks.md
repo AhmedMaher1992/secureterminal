@@ -47,4 +47,10 @@ Runs the catalogue at 100, 150 and 200 % (`QT_SCALE_FACTOR` = target / the monit
 an `index.txt` per run and one contact sheet per entry. The findings of Phase 12 and what was changed are in the Phase 12
 report.
 
+Phase 15: each visited window is also searched for small marks a person has to find (the float and close buttons of
+docks, the menu arrow of tool buttons, widgets with the property `stMark`). Their contrast is measured in the pixels that
+were really painted (`tests/gallery/Contrast.h`) and written to `index.txt`; less than 3:1 is a problem of the run. The
+platform style painted these marks at 1.26 to 1.42:1 in the dark scheme; `ui/AppStyle` draws them in the palette's text
+colour instead (10.6:1 and more in both schemes).
+
 Phase 13: the UI Automation walk of the same windows (names, roles, focus, the terminal's text) is described in [accessibility.md](accessibility.md).

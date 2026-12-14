@@ -44,6 +44,7 @@
 #include "terminal/core/Harness.h"
 #include "ui/ActiveTerminal.h"
 #include "conn/SerialTransport.h"
+#include "ui/AppStyle.h"
 #include "ui/ButtonBar.h"
 #include "ui/CommandPalette.h"
 #include "ui/DialogRules.h"
@@ -88,6 +89,7 @@ Placement toPlacement(int mode) {
 }  // namespace
 
 MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(parent), m_settings(settings) {
+    installAppStyle();
     setWindowTitle(tr("SecureTerminal"));
     resize(1100, 700);
 

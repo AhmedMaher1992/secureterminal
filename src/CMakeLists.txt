@@ -216,6 +216,7 @@ endif()
 
 # SFTP (Phase 6). The pure part (paths, value types, transfer scheduling) has no libssh dependency.
 add_library(st_sftp_core STATIC
+    sftp/LocalFiles.h
     sftp/SftpPath.cpp
     sftp/SftpPath.h
     sftp/SftpTransferManager.cpp
@@ -225,6 +226,13 @@ add_library(st_sftp_core STATIC
 target_include_directories(st_sftp_core PUBLIC ${ST_SRC_DIR})
 target_link_libraries(st_sftp_core PUBLIC st_ssh_core)
 st_apply_compiler_settings(st_sftp_core)
+
+# The Windows side of sftp/LocalFiles.h (Phase 15): access rights of downloaded files. The only place where the SFTP
+# layer and the platform meet.
+add_library(st_sftp_localfiles STATIC platform/windows/SftpLocalFiles.cpp)
+target_include_directories(st_sftp_localfiles PUBLIC ${ST_SRC_DIR})
+target_link_libraries(st_sftp_localfiles PUBLIC st_sftp_core PRIVATE st_platform_windows)
+st_apply_compiler_settings(st_sftp_localfiles)
 
 if(ST_HAVE_SSH)
     add_library(st_sftp STATIC
@@ -240,7 +248,7 @@ if(ST_HAVE_SSH)
         sftp/SftpTransferModel.h)
     target_include_directories(st_sftp PUBLIC ${ST_SRC_DIR})
     target_link_libraries(st_sftp PUBLIC st_sftp_core st_ssh st_security st_common Qt6::Core ws2_32)
-    target_link_libraries(st_sftp PRIVATE st_platform_windows)  # Phase 14: local files keep their access rights
+    target_link_libraries(st_sftp PRIVATE st_sftp_localfiles)  # systemLocalFiles()
     st_apply_compiler_settings(st_sftp)
 endif()
 # Forwarding (Phase 7). The pure part (rules, state machine, SOCKS5 parser) has no libssh dependency.
@@ -345,6 +353,8 @@ add_library(st_ui STATIC
     ui/TabTitle.cpp
     ui/DialogRules.cpp
     ui/ThemeColors.cpp
+    ui/AppStyle.cpp
+    ui/AppStyle.h
     ui/WorkspaceView.h
     ui/TerminalDemos.cpp
     ui/TerminalDemos.h

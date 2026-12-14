@@ -4,8 +4,9 @@ A native terminal and SSH client for Windows 10/11 (x64), written in C++20 with 
 SFTP and port forwarding, Telnet, raw TCP and serial connections, tabs and split panes, saved sessions, macros and
 X/Y/ZMODEM transfers. Passwords are kept in Windows Credential Manager, never in files or logs.
 
-**Status: 1.0.0, the first final release** ([what is not verified](#known-limitations)). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
-[CI](.github/workflows/ci.yml) on GitHub's Windows runner builds Debug and Release and runs every suite that needs no
+**Status: 1.0.0 is the current release** ([what is not verified](#known-limitations)); `main` is 1.1 in development
+([roadmap](docs/roadmap.md)). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
+[CI](.github/workflows/ci.yml) on GitHub's Windows runners (Server 2022 and 2025) builds Debug and Release and runs every suite that needs no
 Linux container; the suites against a real Linux OpenSSH server, telnetd and lrzsz run in Docker and only locally,
 because GitHub's Windows runners cannot run Linux containers ([Tests](#tests)). Linux and macOS are future targets.
 
@@ -132,6 +133,8 @@ Please do not open a public issue. Use GitHub's private vulnerability reporting:
 *Security* tab). See [SECURITY.md](SECURITY.md) for what to include and what SecureTerminal does and does not protect.
 
 ## Documentation
+
+**Index of every page:** [docs/README.md](docs/README.md). **What is planned:** [roadmap](docs/roadmap.md).
 
 **Users:** [user guide](docs/user/README.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md).
 **Design:** [architecture](docs/architecture.md) · [threading](docs/threading.md) · [decisions](docs/decisions.md) ·
