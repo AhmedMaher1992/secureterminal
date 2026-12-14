@@ -114,6 +114,7 @@ private:
     QComboBox* m_folder = nullptr;
     QComboBox* m_protocol = nullptr;
     QComboBox* m_profile = nullptr;
+    QComboBox* m_tabColor = nullptr;
     QCheckBox* m_enabled = nullptr;
     QPlainTextEdit* m_notes = nullptr;
     QStackedWidget* m_connectionStack = nullptr;

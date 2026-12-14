@@ -93,6 +93,11 @@ normal end; at any other moment it is unexpected and follows the reconnect polic
 use" and invalid serial settings are not.
 
 
+## Phase 15: tab colour
+
+Schema v12 adds `sessions.tab_color`, one of eight names or empty ([workspace/windows.md](../workspace/windows.md)). Export
+format 4 carries it.
+
 ## Phase 10: macros and buttons
 
 Schema v11 adds `macros`, `macro_steps` and `macro_buttons`; export/import is format version 3 (1 and 2 still read).

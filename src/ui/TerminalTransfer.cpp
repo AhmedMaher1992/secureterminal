@@ -35,6 +35,10 @@ QString formatRate(double bytesPerSecond) { return formatBytes(static_cast<std::
 }  // namespace
 
 TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
+    return defaults(DialogParent([parent] { return parent; }));
+}
+
+TerminalTransferDialogs TerminalTransferDialogs::defaults(DialogParent parent) {
     TerminalTransferDialogs d;
     d.confirmDetected = [parent](bool remoteSends) {
         QMessageBox box(QMessageBox::Question, QObject::tr("ZMODEM transfer"),
@@ -42,7 +46,7 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
                                                   "Receive them? You choose the folder next, and every file is confirmed.")
                                     : QObject::tr("The remote side is waiting for files (ZMODEM receive).\n\n"
                                                   "Send files from this computer? You pick the files next; nothing else is read."),
-                        QMessageBox::NoButton, parent);
+                        QMessageBox::NoButton, parent());
         QPushButton* yes = box.addButton(remoteSends ? QObject::tr("Receive files...") : QObject::tr("Choose files..."), QMessageBox::AcceptRole);
         QPushButton* no = box.addButton(QObject::tr("Decline"), QMessageBox::RejectRole);
         box.setDefaultButton(no);
@@ -51,17 +55,17 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
         return box.clickedButton() == yes;
     };
     d.pickFolder = [parent] {
-        return QFileDialog::getExistingDirectory(parent, QObject::tr("Receive files into"), Preferences::instance().downloadFolder());
+        return QFileDialog::getExistingDirectory(parent(), QObject::tr("Receive files into"), Preferences::instance().downloadFolder());
     };
     d.pickFiles = [parent](bool single) {
         if (single) {
-            const QString f = QFileDialog::getOpenFileName(parent, QObject::tr("Send a file (XMODEM)"));
+            const QString f = QFileDialog::getOpenFileName(parent(), QObject::tr("Send a file (XMODEM)"));
             return f.isEmpty() ? QStringList() : QStringList{f};
         }
-        return QFileDialog::getOpenFileNames(parent, QObject::tr("Send files"));
+        return QFileDialog::getOpenFileNames(parent(), QObject::tr("Send files"));
     };
     d.pickSaveFile = [parent] {
-        return QFileDialog::getSaveFileName(parent, QObject::tr("Receive into file (XMODEM)"), Preferences::instance().downloadFolder());
+        return QFileDialog::getSaveFileName(parent(), QObject::tr("Receive into file (XMODEM)"), Preferences::instance().downloadFolder());
     };
     d.confirmFile = [parent](const QString& name, qint64 size, bool exists, const QString& folder) {
         const QString what = size >= 0 ? QObject::tr("\"%1\" (%2)").arg(name, formatBytes(static_cast<std::uint64_t>(size)))
@@ -69,7 +73,7 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(QWidget* parent) {
         QMessageBox box(exists ? QMessageBox::Warning : QMessageBox::Question, QObject::tr("Receive file"),
                         exists ? QObject::tr("The remote side sends %1.\n\nA file with this name already exists in\n%2").arg(what, QDir::toNativeSeparators(folder))
                                : QObject::tr("The remote side sends %1.\n\nSave it in\n%2 ?").arg(what, QDir::toNativeSeparators(folder)),
-                        QMessageBox::NoButton, parent);
+                        QMessageBox::NoButton, parent());
         TerminalTransferDialogs::FileAnswer answer;
         QPushButton* receive = nullptr;
         QPushButton* all = nullptr;

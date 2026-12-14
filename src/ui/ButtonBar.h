@@ -27,6 +27,8 @@ class ButtonBar : public QToolBar {
 public:
     ButtonBar(st::sessions::SessionManager* manager, WorkspaceController& controller, QWidget* parent = nullptr);
     ~ButtonBar() override;
+    /// The window whose active pane the buttons act on (default: the active window).
+    void setWindow(st::workspace::WindowId window);
 
     /// Re-reads buttons and macros (also done on every change the session manager reports).
     void reload();
@@ -56,6 +58,8 @@ signals:
 
 private:
     void rebuild();
+    [[nodiscard]] st::workspace::PaneId activePane() const;
+    st::workspace::WindowId m_window = st::workspace::kNoId;
     void act(const st::sessions::MacroButton& button, const std::vector<st::workspace::PaneId>& targets);
     [[nodiscard]] std::optional<std::string> activeSessionId() const;
     [[nodiscard]] std::optional<std::vector<st::workspace::PaneId>> chooseTargets(const QString& what);

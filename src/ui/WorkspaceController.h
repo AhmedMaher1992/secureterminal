@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QByteArray>
+#include <QPoint>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -18,9 +19,11 @@
 #include "ssh/Reconnect.h"
 #include "conn/ConnConfig.h"
 #include "ssh/SshConfig.h"
+#include "ui/DialogParent.h"
 #include "ui/TerminalTransfer.h"
 #include "workspace/WorkspaceModel.h"
 
+class QMenu;
 class QWidget;
 
 namespace st::security {
@@ -58,7 +61,17 @@ enum class Placement {
     NewPane       // splits the active pane; the new pane is active
 };
 
-enum class BroadcastMode { Disabled, ActivePane, SelectedPanes, EntireWorkspace };
+/// EntireWorkspace reaches the panes of the window in which the user types ("This Window" since there can be several);
+/// AllWindows is a choice of its own, so a window hidden behind another never receives input by surprise.
+enum class BroadcastMode { Disabled, ActivePane, SelectedPanes, EntireWorkspace, AllWindows };
+
+/// What a tab or a pane header shows next to the connection state (docs/workspace/windows.md, "Marks on tabs").
+struct PaneMarks {
+    bool newOutput = false;  // output arrived since the pane was last visible
+    int idleMinutes = 0;     // > 0: connected without output for at least the configured time
+    bool locked = false;
+    [[nodiscard]] bool operator==(const PaneMarks&) const = default;
+};
 
 /// How many SSH connection attempts may be in flight at once; the rest wait in a FIFO queue (pane status "Queued").
 struct LaunchPolicy {
@@ -70,6 +83,7 @@ struct RestoreReport {
     bool attempted = false;
     bool skipped = false;          // nothing to restore, or the stored layout was unusable
     QString reason;
+    int windows = 0;
     int tabs = 0;
     int panes = 0;
     int missingSessions = 0;       // panes whose saved session no longer exists
@@ -94,14 +108,21 @@ struct MissingDecision {
 class WorkspaceController : public QObject {
     Q_OBJECT
 public:
+    enum class LogCommand { Start, TogglePause, Stop };
+    Q_ENUM(LogCommand)
     explicit WorkspaceController(QObject* parent = nullptr);
     ~WorkspaceController() override;
 
     // ---- environment (not owned)
-    void setSessionManager(st::sessions::SessionManager* manager) noexcept { m_manager = manager; }
+    void setSessionManager(st::sessions::SessionManager* manager);
     void setShells(std::vector<st::shell::ShellInfo> shells) { m_shells = std::move(shells); }
+    [[nodiscard]] const std::vector<st::shell::ShellInfo>& shells() const noexcept { return m_shells; }
     void setDataDirectory(const QString& dir);
-    void setDialogParent(QWidget* parent) noexcept { m_dialogParent = parent; }
+    /// The window a pane's dialogs open over (asked when a dialog opens; kNoId: no particular pane).
+    void setDialogParent(std::function<QWidget*(st::workspace::PaneId)> parent) { m_dialogParent = std::move(parent); }
+    void setDialogParent(QWidget* parent) {
+        m_dialogParent = [parent](st::workspace::PaneId) { return parent; };
+    }
     void setLaunchPolicy(LaunchPolicy policy) noexcept { m_policy = policy; }
     [[nodiscard]] const LaunchPolicy& launchPolicy() const noexcept { return m_policy; }
     // Direction used when a launch is placed into a NewPane (default: the new pane goes to the right).
@@ -126,6 +147,42 @@ public:
     std::optional<st::workspace::PaneId> openRawTcp(const st::conn::RawTcpConfig& config, Placement placement = Placement::NewTab);
     std::optional<st::workspace::PaneId> openSerial(const st::conn::SerialConfig& config, Placement placement = Placement::NewTab);
 
+    // ---- windows (Phase 15). Every window shows tabs of the one workspace; a move changes only where a pane is shown.
+    /// A new, empty window (it becomes the active one); whoever shows windows creates the widget on windowOpened().
+    std::optional<st::workspace::WindowId> openWindow();
+    /// Where the window that is opened next should appear (a tab was dropped there); whoever creates it asks once.
+    void setNextWindowPosition(std::optional<QPoint> position) { m_nextWindowPosition = position; }
+    [[nodiscard]] std::optional<QPoint> nextWindowPosition() const noexcept { return m_nextWindowPosition; }
+    /// Closes the window's tabs, then the window. The only window stays (it just loses its tabs).
+    void closeWindow(st::workspace::WindowId window);
+    /// The window the user works in now: launches go there.
+    void setActiveWindow(st::workspace::WindowId window);
+    /// Minimised or hidden windows show nothing: output in them counts as new.
+    void setWindowVisible(st::workspace::WindowId window, bool visible);
+    /// Moves keep the pane ids, the terminals and everything that belongs to the connections. A window that loses its
+    /// last tab this way is closed, unless it is the only one.
+    bool moveTabToWindow(st::workspace::TabId tab, st::workspace::WindowId window, std::optional<int> index = std::nullopt);
+    bool moveTabToNewWindow(st::workspace::TabId tab);
+    bool movePaneToNewTab(st::workspace::PaneId pane, st::workspace::WindowId window = st::workspace::kNoId, std::optional<int> index = std::nullopt);
+    bool movePaneToNewWindow(st::workspace::PaneId pane);
+    bool movePaneNextTo(st::workspace::PaneId pane, st::workspace::PaneId target, st::workspace::SplitDirection direction, bool before = false);
+
+    enum class CloneTo { NewTab, Split, NewWindow };
+    /// A second connection to the same target: the saved session, the Quick Connect configuration (which never holds a
+    /// secret) or the local shell. Authentication runs again by the usual rules. nullopt: nothing to clone.
+    std::optional<st::workspace::PaneId> clone(st::workspace::PaneId pane, CloneTo where);
+    [[nodiscard]] bool canClone(st::workspace::PaneId pane) const;
+
+    [[nodiscard]] PaneMarks marks(st::workspace::PaneId pane) const;
+    /// The marks of a tab: any pane's new output and lock, and idle when every connected pane is.
+    [[nodiscard]] PaneMarks tabMarks(st::workspace::TabId tab) const;
+    /// Minutes without output after which a connected pane counts as idle (0 = never).
+    void setIdleMinutes(int minutes);
+    /// One round of the once-a-second check (called by its timer; tests call it with their own clock).
+    void updateMarks(std::int64_t nowMs);
+    /// The colour chosen in the pane's saved session.
+    [[nodiscard]] st::sessions::TabColor paneColor(st::workspace::PaneId pane) const;
+
     // ---- tabs and panes
     /// Splits the active pane; the new pane holds a new default local terminal.
     std::optional<st::workspace::PaneId> splitActivePane(st::workspace::SplitDirection direction);
@@ -135,7 +192,7 @@ public:
     void closeOtherTabs(st::workspace::TabId keep);
     void closeTabsToLeft(st::workspace::TabId tab);
     void closeTabsToRight(st::workspace::TabId tab);
-    void closeAllTabs();
+    void closeAllTabs(st::workspace::WindowId window = st::workspace::kNoId);  // default: of the active window
     bool reopenClosedTab();
     [[nodiscard]] bool canReopenClosedTab() const noexcept { return !m_closedTabs.empty(); }
     void activateTab(st::workspace::TabId tab);
@@ -166,6 +223,8 @@ public:
     void setCleartextSecretConfirmation(CleartextSecretConfirmation confirm) { m_confirmCleartextSecret = std::move(confirm); }
     /// File transfers (X/Y/ZMODEM): the questions every terminal asks, and ZMODEM auto-detection (offers only).
     void setTransferDialogs(TerminalTransferDialogs dialogs);
+    /// The same per pane, so a question opens over the window the pane is in.
+    void setTransferDialogsFactory(std::function<TerminalTransferDialogs(st::workspace::PaneId)> factory);
     void setTransferAutoDetect(bool on);
     [[nodiscard]] bool transferAutoDetect() const noexcept { return m_transferAutoDetect; }
     void setBroadcastMode(BroadcastMode mode);
@@ -197,8 +256,14 @@ public:
 
     // ---- persistence and lifecycle
     using MissingHandler = std::function<MissingDecision(const MissingSession&)>;
+    /// Adds what only the window itself knows (position, always on top) to its part of a snapshot.
+    using WindowStateSource = std::function<void(st::workspace::WindowId, st::workspace::WindowSnapshot&)>;
+    void setWindowStateSource(WindowStateSource source) { m_windowState = std::move(source); }
+    [[nodiscard]] st::workspace::WorkspaceSnapshot snapshotWorkspace() const;
     bool saveWorkspace();
     RestoreReport restoreWorkspace(const MissingHandler& handler = {});
+    /// Opens every window and tab of a snapshot next to what is open (an empty active window is used for the first one).
+    RestoreReport openSnapshot(st::workspace::WorkspaceSnapshot snapshot, const MissingHandler& handler = {});
     /// Stops accepting launches and asks every terminal to stop (non-blocking). Idempotent.
     void shutdown();
     /// Destroys every terminal (after shutdown()). The workspace becomes empty and no signals are emitted.
@@ -213,6 +278,8 @@ public:
     [[nodiscard]] int queuedLaunches() const noexcept { return static_cast<int>(m_queue.size()); }
     [[nodiscard]] int pendingRestoreLaunches() const noexcept { return static_cast<int>(m_restoreQueue.size()); }
     [[nodiscard]] QString tabTitle(st::workspace::TabId tab) const;
+    /// 1-based position of a window, for texts that name it.
+    [[nodiscard]] int windowNumber(st::workspace::WindowId window) const;
     /// The host-key store terminals use; SFTP browsers share it (one trust database, one policy).
     [[nodiscard]] std::shared_ptr<st::security::HostKeyStore> hostKeyStore() { return hostKeys(); }
     /// The unsaved SSH configuration of a Quick Connect pane (never contains secrets); nullopt for any other pane.
@@ -221,6 +288,18 @@ public:
     [[nodiscard]] st::sessions::TerminalProfile defaultProfile() const;
 
 signals:
+    void windowOpened(st::workspace::WindowId window);
+    void windowClosed(st::workspace::WindowId window);
+    /// A restored window's stored position and flags (after windowOpened and before its tabs appear).
+    void windowStateRestored(st::workspace::WindowId window, const st::workspace::WindowSnapshot& state);
+    void activeWindowChanged(st::workspace::WindowId window);
+    /// The tab (with its terminals, untouched) left one window for another; emitted once the model has changed.
+    void tabWindowChanged(st::workspace::TabId tab, st::workspace::WindowId from, st::workspace::WindowId to);
+    void paneMarksChanged(st::workspace::PaneId pane);
+    /// The terminal's context menu is about to open: the window adds its commands.
+    void paneMenuRequested(st::workspace::PaneId pane, QMenu* menu);
+    /// The pane's own menu asked for terminal logging.
+    void loggingRequested(st::workspace::PaneId pane, st::ui::WorkspaceController::LogCommand command);
     /// The pane's connection is (or is no longer) unencrypted; `description` is the permanent indicator's text.
     void paneSecurityChanged(st::workspace::PaneId pane, bool unencrypted, const QString& description);
     void tabAdded(st::workspace::TabId tab);
@@ -275,7 +354,7 @@ private:
     void reconnectInPlace(st::workspace::PaneId pane);
     void startLogonActions(st::workspace::PaneId pane);
     /// The unencrypted-connection question before a saved secret is sent (logon actions and macro credential steps).
-    bool confirmCleartextSecret(const QString& session, const QString& connection);
+    bool confirmCleartextSecret(st::workspace::PaneId pane, const QString& session, const QString& connection);
     [[nodiscard]] std::optional<st::ssh::ReconnectSettings> reconnectSettingsFor(st::workspace::PaneId pane) const;
     void afterTabClosed(st::workspace::TabId tab, bool remember);
     void rememberClosedTab(st::workspace::TabId tab);
@@ -286,6 +365,29 @@ private:
 
     st::workspace::Workspace m_ws;
     std::unordered_map<st::workspace::PaneId, std::unique_ptr<ActiveTerminal>> m_terminals;
+    struct Activity {
+        quint64 bytes = 0;        // received when last looked
+        std::int64_t since = -1;  // time of the last change (or of the connection); -1: not connected
+        PaneMarks marks;
+    };
+    std::unordered_map<st::workspace::PaneId, Activity> m_activity;
+    std::unordered_map<st::workspace::PaneId, st::sessions::TabColor> m_colors;
+    std::unordered_set<st::workspace::WindowId> m_hiddenWindows;
+    int m_idleMinutes = 10;
+    std::optional<QPoint> m_nextWindowPosition;
+    QTimer m_marksTimer;
+    WindowStateSource m_windowState;
+    std::function<TerminalTransferDialogs(st::workspace::PaneId)> m_transferDialogsFactory;
+    int m_sessionObserver = 0;
+    void refreshColors();
+    void afterMove(st::workspace::WindowId from);
+    void emitActive(st::workspace::WindowId window);
+    [[nodiscard]] bool isViewed(st::workspace::PaneId pane) const;
+    void markSeen(st::workspace::TabId tab);
+    /// Before another tab or window comes to the front: what the visible panes showed until now has been seen.
+    void syncViewed();
+    [[nodiscard]] std::vector<st::workspace::PaneId> broadcastTargets(st::workspace::PaneId source) const;
+    [[nodiscard]] QWidget* dialogParentFor(st::workspace::PaneId pane) const { return m_dialogParent ? m_dialogParent(pane) : nullptr; }
     std::unordered_map<st::workspace::PaneId, Origin> m_origins;
     std::deque<st::workspace::PaneId> m_queue;          // SSH launches waiting for a slot
     std::deque<st::workspace::PaneId> m_restoreQueue;   // panes waiting to be started after a restore
@@ -301,7 +403,7 @@ private:
     st::sessions::SessionManager* m_manager = nullptr;
     std::vector<st::shell::ShellInfo> m_shells;
     QString m_dataDir;
-    QWidget* m_dialogParent = nullptr;
+    std::function<QWidget*(st::workspace::PaneId)> m_dialogParent;
     std::shared_ptr<st::security::HostKeyStore> m_hostKeys;
     LaunchPolicy m_policy;
     st::workspace::SplitDirection m_newPaneDirection = st::workspace::SplitDirection::Vertical;

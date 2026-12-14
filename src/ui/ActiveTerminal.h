@@ -11,6 +11,7 @@
 #include "sessions/Model.h"
 #include "ssh/Reconnect.h"
 #include "ssh/SshConfig.h"
+#include "ui/DialogParent.h"
 #include "ui/terminal/TerminalPalette.h"
 #include "ui/terminal/TerminalView.h"
 #include "workspace/WorkspaceModel.h"
@@ -77,7 +78,7 @@ public:
     /// Starts an SSH connection. Calling it again after the previous connection ended replaces the transport and keeps
     /// the terminal (screen and scrollback): this is how an automatic reconnect continues in the same pane.
     void startSsh(const st::ssh::SshSessionConfig& config, std::shared_ptr<st::security::HostKeyStore> hostKeys,
-                  st::security::SecureString password, st::security::SecureString passphrase, QWidget* dialogParent,
+                  st::security::SecureString password, st::security::SecureString passphrase, DialogParent dialogParent,
                   std::vector<std::pair<st::security::SecureString, st::security::SecureString>> hopSecrets = {});
     /// Starts a Telnet, raw TCP or serial connection (Phase 10). Like startSsh, calling it again after the previous
     /// connection ended keeps the screen and scrollback. `unencrypted` marks the pane for the permanent indicator.

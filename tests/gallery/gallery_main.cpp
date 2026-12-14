@@ -29,6 +29,7 @@
 
 #include "Catalog.h"
 #include "Contrast.h"
+#include "platform/windows/CrashHandler.h"
 #include "ui/terminal/TerminalView.h"
 
 namespace {
@@ -167,6 +168,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     QDir().mkpath(out);
+    // A crash leaves the application's own crash record in the output folder (Phase 15: an abort had no message at all).
+    (void)st::platform::win::installCrashHandler({QDir::toNativeSeparators(QDir(out).absolutePath()).toStdWString(), "gallery", "test"});
     QFile indexFile(QDir(out).filePath(QStringLiteral("index.txt")));
     if (!indexFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) return 2;
     QTextStream index(&indexFile);

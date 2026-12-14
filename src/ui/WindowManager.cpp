@@ -1,0 +1,260 @@
+#include "ui/WindowManager.h"
+
+#include <QApplication>
+#include <QScreen>
+#include <QStyleHints>
+#include <QTimer>
+#include <algorithm>
+
+#include "app/Settings.h"
+#include "common/Logger.h"
+#include "ui/ActiveTerminal.h"
+#include "ui/MainWindow.h"
+#include "ui/Preferences.h"
+#include "ui/TerminalTransfer.h"
+#include "ui/WorkspaceController.h"
+#ifdef ST_HAVE_SSH
+#include "sftp/SftpTransferModel.h"
+#include "ui/ForwardingController.h"
+#include "ui/SftpBrowser.h"
+#include "ui/SftpController.h"
+#endif
+
+namespace st::ui {
+
+using namespace st::workspace;
+
+WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_settings(settings), m_first(first) {
+    m_windows.emplace_back(first);
+    const auto options = m_settings.uiOptions();
+    if (options.theme != QLatin1String("system")) applyTheme(options.theme);
+
+    m_controller = new WorkspaceController(this);
+    m_controller->setShells(st::shell::discoverShells(st::shell::systemDiscoveryEnvironment()));
+    const auto parentOf = [this](PaneId pane) -> QWidget* {
+        MainWindow* w = pane != kNoId ? windowOfPane(pane) : nullptr;
+        return w != nullptr ? w : activeWindow();
+    };
+    m_controller->setDialogParent(parentOf);
+    // X/Y/ZMODEM: modal questions over the window that shows the pane.
+    m_controller->setTransferDialogsFactory([parentOf](PaneId pane) {
+        return TerminalTransferDialogs::defaults(DialogParent([parentOf, pane] { return parentOf(pane); }));
+    });
+    m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
+    m_controller->setIdleMinutes(options.idleMinutes);
+    m_controller->setWindowStateSource([this](WindowId id, WindowSnapshot& state) {
+        if (const MainWindow* w = window(id)) {
+            state.geometry = w->saveGeometry().toBase64().toStdString();
+            state.alwaysOnTop = w->alwaysOnTop();
+        }
+    });
+    connect(m_controller, &WorkspaceController::windowOpened, this, &WindowManager::onWindowOpened);
+    connect(m_controller, &WorkspaceController::windowClosed, this, &WindowManager::onWindowClosed);
+    connect(m_controller, &WorkspaceController::windowStateRestored, this, [this](WindowId id, const WindowSnapshot& state) {
+        MainWindow* w = window(id);
+        if (w == nullptr) return;
+        // restoreGeometry() itself moves a window whose screen is gone onto one that exists.
+        if (!state.geometry.empty()) w->restoreGeometry(QByteArray::fromBase64(QByteArray::fromStdString(state.geometry)));
+        w->setAlwaysOnTop(state.alwaysOnTop);
+    });
+    connect(m_controller, &WorkspaceController::activeWindowChanged, this, [this](WindowId id) {
+        // A tab or pane moved there, or a session was opened there: that window comes to the front.
+        MainWindow* w = window(id);
+        if (w != nullptr && w->isVisible() && !w->isActiveWindow() && QApplication::activeModalWidget() == nullptr &&
+            qobject_cast<MainWindow*>(QApplication::activeWindow()) != nullptr) {
+            w->raise();
+            w->activateWindow();
+        }
+    });
+
+    Preferences::instance().setConfirmMultilinePaste(options.confirmMultilinePaste);
+    Preferences::instance().setDownloadFolder(options.downloadFolder);
+    Preferences::instance().setTerminalPadding(options.terminalPadding);
+    // "Don't ask again" in a paste confirmation changes the preference: stored here.
+    connect(&Preferences::instance(), &Preferences::changed, this,
+            [this] { m_settings.setConfirmMultilinePaste(Preferences::instance().confirmMultilinePaste()); });
+
+#ifdef ST_HAVE_SSH
+    const DialogParent front = [this]() -> QWidget* { return activeWindow(); };
+    m_sftp = new SftpController(this);
+    m_sftp->setDialogParent(front);
+    m_sftp->setHostKeyProvider([this] { return m_controller->hostKeyStore(); });
+    m_forwarding = new ForwardingController(this);
+    m_forwarding->setDialogParent(front);
+    m_forwarding->setHostKeyProvider([this] { return m_controller->hostKeyStore(); });
+    m_transfers = new st::sftp::SftpTransferModel(this);
+    connect(m_controller, &WorkspaceController::transferProgress, this, [this](PaneId pane, const st::sftp::TransferProgress& p) {
+        const bool fresh = m_transfers->find(p.id) == nullptr;
+        m_transferPanes[p.id] = pane;
+        m_transfers->update(p);
+        if (MainWindow* w = fresh ? windowOfPane(pane) : nullptr) w->showTerminalTransfers();
+    });
+    // A tab that moves with a transfer under way: its new window shows the list, too.
+    connect(m_controller, &WorkspaceController::tabWindowChanged, this, [this](TabId tab, WindowId, WindowId to) {
+        for (PaneId pane : m_controller->workspace().paneOrder(tab)) {
+            const ActiveTerminal* t = m_controller->terminal(pane);
+            if (t == nullptr || !t->transfer()->active()) continue;
+            if (MainWindow* w = window(to)) w->showTerminalTransfers();
+        }
+    });
+#endif
+    // Windows ends the session (log off, shut down): keep every window for the next start before any of them closes.
+    connect(qApp, &QGuiApplication::commitDataRequest, this, [this](QSessionManager&) {
+        ST_INFO("app", "the Windows session is ending");
+        m_sessionEnding = true;
+        m_controller->saveWorkspace();
+    });
+}
+
+WindowManager::~WindowManager() {
+    // The first window (which owns this object) is being destroyed: the others go with it. The connections' views are
+    // released before the controllers, as WorkspaceView expects.
+    for (auto* list : {&m_windows, &m_closed}) {
+        for (const auto& w : std::vector<QPointer<MainWindow>>(std::move(*list))) {
+            if (w && w != m_first) delete w.data();
+        }
+        list->clear();
+    }
+}
+
+void WindowManager::setSessionManager(st::sessions::SessionManager* manager) {
+    m_manager = manager;
+    m_controller->setSessionManager(manager);
+#ifdef ST_HAVE_SSH
+    m_sftp->setSessionManager(manager);
+    m_forwarding->setSessionManager(manager);
+#endif
+}
+
+#ifdef ST_HAVE_SSH
+void WindowManager::cancelTransfer(std::uint64_t id) {
+    const auto it = m_transferPanes.find(id);
+    if (it == m_transferPanes.end()) return;
+    ActiveTerminal* term = m_controller->terminal(it->second);
+    if (term != nullptr && term->transfer()->progress().id == id) term->transfer()->cancel();
+}
+#endif
+
+std::vector<MainWindow*> WindowManager::windows() const {
+    std::vector<MainWindow*> out;
+    for (const auto& w : m_windows) {
+        if (w) out.push_back(w);
+    }
+    return out;
+}
+
+MainWindow* WindowManager::window(WindowId id) const {
+    for (const auto& w : m_windows) {
+        if (w && w->windowId() == id) return w;
+    }
+    return nullptr;
+}
+
+MainWindow* WindowManager::windowOfPane(PaneId pane) const { return window(m_controller->workspace().windowOfPane(pane)); }
+
+MainWindow* WindowManager::activeWindow() const {
+    if (MainWindow* w = window(m_controller->workspace().activeWindowId())) return w;
+    return m_windows.empty() ? nullptr : m_windows.front().data();
+}
+
+MainWindow* WindowManager::newWindow() {
+    const auto id = m_controller->openWindow();
+    return id ? window(*id) : nullptr;
+}
+
+void WindowManager::onWindowOpened(WindowId id) {
+    // The model has made the new window the active one already: the window the user came from is the last one shown.
+    MainWindow* from = qobject_cast<MainWindow*>(QApplication::activeWindow());
+    if (from == nullptr || std::find(m_windows.begin(), m_windows.end(), from) == m_windows.end()) from = m_windows.empty() ? nullptr : m_windows.back().data();
+    const auto position = m_controller->nextWindowPosition();
+    auto* w = new MainWindow(*this, id);
+    m_windows.emplace_back(w);
+    w->setSessionManager(m_manager);
+    if (from != nullptr) {
+        w->setDiagnosticsVisible(from->diagnosticsVisible());
+        const QSize size = from->isMaximized() || from->isFullScreen() ? from->normalGeometry().size() : from->size();
+        w->resize(size);
+        QPoint at = position ? *position - QPoint(80, 16) : from->normalGeometry().topLeft() + QPoint(40, 40);
+        // Where it can be seen and moved: the title bar stays on the screen it appears on.
+        const QScreen* screen = QGuiApplication::screenAt(position.value_or(from->geometry().center()));
+        if (screen == nullptr) screen = from->screen();
+        const QRect area = screen->availableGeometry();
+        at.setX(std::clamp(at.x(), area.left(), std::max(area.left(), area.right() - 200)));
+        at.setY(std::clamp(at.y(), area.top(), std::max(area.top(), area.bottom() - 120)));
+        w->move(at);
+        if (from->isVisible()) w->show();
+    }
+    emit windowsChanged();
+}
+
+void WindowManager::onWindowClosed(WindowId id) {
+    MainWindow* w = window(id);
+    if (w == nullptr) return;
+    std::erase_if(m_windows, [w](const QPointer<MainWindow>& p) { return !p || p == w; });
+    // SFTP browsers and forwardings belong to no tab: they go on in another window.
+    if (MainWindow* heir = activeWindow()) w->handOverDocks(*heir);
+    std::erase_if(m_closed, [](const QPointer<MainWindow>& p) { return p.isNull(); });
+    m_closed.emplace_back(w);
+    w->release();
+    emit windowsChanged();
+}
+
+void WindowManager::applyTheme(const QString& theme) {
+    QGuiApplication::styleHints()->setColorScheme(theme == QLatin1String("dark")    ? Qt::ColorScheme::Dark
+                                                  : theme == QLatin1String("light") ? Qt::ColorScheme::Light
+                                                                                    : Qt::ColorScheme::Unknown);
+}
+
+void WindowManager::applyOptions(const OptionsDialog::Values& values) {
+    // Stored first, then applied to everything running: nothing waits for a restart.
+    const QString oldTheme = m_settings.uiOptions().theme;
+    m_settings.setUiOptions(values.ui);
+    m_settings.sync();
+    if (values.ui.theme != oldTheme) applyTheme(values.ui.theme);
+    m_controller->setTransferAutoDetect(values.ui.zmodemAutoDetect);
+    m_controller->setIdleMinutes(values.ui.idleMinutes);
+    Preferences::instance().setDownloadFolder(values.ui.downloadFolder);
+    Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
+    Preferences::instance().setTerminalPadding(values.ui.terminalPadding);
+#ifdef ST_HAVE_SSH
+    for (const auto id : m_sftp->ids()) {
+        if (SftpBrowser* b = m_sftp->browser(id)) b->remoteEditor()->setEditorProgram(values.ui.remoteEditor);
+    }
+#endif
+    st::log::logger().setLevel(values.ui.logLevel);
+    if (!values.ui.warnBeforeBroadcast) broadcastConfirmed = false;
+    for (MainWindow* w : windows()) w->optionsChanged(values);
+    emit optionsApplied();
+}
+
+bool WindowManager::quit() {
+    if (m_quitting) return true;
+#ifdef ST_HAVE_SSH
+    // Phase 13: edited remote files with changes that were not uploaded are never dropped silently. Ask first (the box
+    // is not modal for the application); quit() runs again when the answer allows it.
+    if (!m_editsDecided && m_sftp->hasUnsavedEdits()) {
+        (void)m_sftp->requestCloseAll([guard = QPointer<WindowManager>(this)] {
+            if (!guard) return;
+            guard->m_editsDecided = true;
+            QTimer::singleShot(0, guard, [guard] {
+                if (guard) guard->quit();
+            });
+        });
+        return false;
+    }
+#endif
+    m_quitting = true;
+    if (const MainWindow* w = activeWindow()) w->storeLayout();
+    // 1. save the layout (every window) and stop accepting launches, 2. ask every terminal to stop (non-blocking),
+    // 3. release them.
+#ifdef ST_HAVE_SSH
+    m_forwarding->shutdown();  // immediate: listeners close, workers are joined without waiting for I/O
+    m_sftp->shutdown();        // immediate: cancels transfers and shuts the sockets down
+#endif
+    m_controller->shutdown();
+    m_controller->destroyAllTerminals();
+    for (MainWindow* w : windows()) w->close();
+    return true;
+}
+
+}  // namespace st::ui

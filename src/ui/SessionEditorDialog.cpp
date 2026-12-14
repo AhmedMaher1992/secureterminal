@@ -1,5 +1,7 @@
 #include "ui/SessionEditorDialog.h"
 
+#include "ui/TabMarks.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -127,6 +129,10 @@ void SessionEditorDialog::buildGeneralTab(QTabWidget* tabs) {
             m_profile->addItem(q(p.name), q(p.id));
         }
     }
+    m_tabColor = new QComboBox(page);
+    m_tabColor->setObjectName(QStringLiteral("tabColor"));
+    for (const TabColor c : kTabColors) m_tabColor->addItem(tabColorIcon(c), tabColorName(c), static_cast<int>(c));
+    connect(m_tabColor, &QComboBox::currentIndexChanged, this, [this] { markDirty(); });
     m_enabled = new QCheckBox(tr("Enabled (a disabled session cannot be connected)"), page);
     m_notes = new QPlainTextEdit(page);
     m_notes->setMaximumHeight(90);
@@ -134,6 +140,7 @@ void SessionEditorDialog::buildGeneralTab(QTabWidget* tabs) {
     form->addRow(tr("Folder"), m_folder);
     form->addRow(tr("Protocol"), m_protocol);
     form->addRow(tr("Terminal profile"), m_profile);
+    form->addRow(tr("Tab colour"), m_tabColor);
     form->addRow(QString(), m_enabled);
     form->addRow(tr("Notes"), m_notes);
     tabs->addTab(scrolled(page), tr("General"));
@@ -619,6 +626,7 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_folder->setCurrentIndex(std::max(0, m_folder->findData(s.folderId ? q(*s.folderId) : QString())));
     m_protocol->setCurrentIndex(m_protocol->findData(static_cast<int>(s.protocol)));
     m_profile->setCurrentIndex(std::max(0, m_profile->findData(s.profileId ? q(*s.profileId) : QString())));
+    m_tabColor->setCurrentIndex(std::max(0, m_tabColor->findData(static_cast<int>(s.tabColor))));
     m_enabled->setChecked(s.enabled);
     m_notes->setPlainText(q(s.description));
 
@@ -761,6 +769,7 @@ SavedSession SessionEditorDialog::collect() const {
     s.protocol = static_cast<Protocol>(m_protocol->currentData().toInt());
     const QString profile = m_profile->currentData().toString();
     s.profileId = profile.isEmpty() ? std::nullopt : std::optional<Id>(u8(profile));
+    s.tabColor = static_cast<TabColor>(m_tabColor->currentData().toInt());
     s.enabled = m_enabled->isChecked();
     s.description = u8(m_notes->toPlainText());
 

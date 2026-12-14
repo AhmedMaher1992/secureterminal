@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "sftp/SftpTypes.h"
+#include "ui/DialogParent.h"
 #include "xfer/TransferWorker.h"
 #include "xfer/Zmodem.h"
 
@@ -41,6 +42,7 @@ struct TerminalTransferDialogs {
     };
     std::function<FileAnswer(const QString& name, qint64 size, bool exists, const QString& folder)> confirmFile;
 
+    [[nodiscard]] static TerminalTransferDialogs defaults(DialogParent parent);
     [[nodiscard]] static TerminalTransferDialogs defaults(QWidget* parent);
 };
 
@@ -60,6 +62,7 @@ public:
     ~TerminalTransfer() override;
 
     void setDialogs(TerminalTransferDialogs dialogs) { m_dialogs = std::move(dialogs); }
+    [[nodiscard]] const TerminalTransferDialogs& dialogs() const noexcept { return m_dialogs; }
     /// The transport of the current connection (nullptr: transfers are unavailable, e.g. a local shell).
     /// `escapeControl`: ZMODEM escapes every control character (a path that may translate CR/LF, such as Telnet).
     /// A running transfer is cancelled when the transport changes or its connection ends.

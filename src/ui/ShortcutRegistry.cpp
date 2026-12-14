@@ -62,6 +62,16 @@ const char* stableKey(ActionId id) {
         case ActionId::MacroCancel: return "macro.cancel";
         case ActionId::MacroManage: return "macro.manage";
         case ActionId::ToggleButtonBar: return "view.button-bar";
+        case ActionId::NewWindow: return "window.new";
+        case ActionId::CloseWindow: return "window.close";
+        case ActionId::MoveTabToNewWindow: return "tab.move-to-new-window";
+        case ActionId::MovePaneToNewTab: return "pane.move-to-new-tab";
+        case ActionId::MovePaneToNewWindow: return "pane.move-to-new-window";
+        case ActionId::CloneTab: return "session.clone-tab";
+        case ActionId::CloneSplit: return "session.clone-split";
+        case ActionId::CloneWindow: return "session.clone-window";
+        case ActionId::FullScreen: return "window.full-screen";
+        case ActionId::AlwaysOnTop: return "window.always-on-top";
     }
     return "";
 }
@@ -113,6 +123,16 @@ std::vector<ActionDef> build() {
         {ActionId::MacroCancel, Ses, "Macros: Cancel the Running Macro", {}},
         {ActionId::MacroManage, App, "Macros: Manage Macros and Buttons...", {}},
         {ActionId::ToggleButtonBar, App, "View: Button Bar", {}},
+        {ActionId::NewWindow, App, "New Window", {K(Qt::CTRL | Qt::SHIFT | Qt::Key_N)}},
+        {ActionId::CloseWindow, App, "Close Window", {K(Qt::ALT | Qt::Key_F4)}},
+        {ActionId::MoveTabToNewWindow, App, "Move Tab to New Window", {}},
+        {ActionId::MovePaneToNewTab, App, "Move Pane to New Tab", {}},
+        {ActionId::MovePaneToNewWindow, App, "Move Pane to New Window", {}},
+        {ActionId::CloneTab, Ses, "Clone to New Tab", {K(Qt::CTRL | Qt::SHIFT | Qt::Key_K)}},
+        {ActionId::CloneSplit, Ses, "Clone to Split", {}},
+        {ActionId::CloneWindow, Ses, "Clone to New Window", {}},
+        {ActionId::FullScreen, App, "Full Screen", {K(Qt::SHIFT | Qt::Key_F11)}},
+        {ActionId::AlwaysOnTop, App, "Always on Top", {}},
     };
     static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
                                                   "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};
@@ -326,6 +346,14 @@ ShortcutMap ShortcutMap::fromOverrides(const QMap<QString, QString>& overrides, 
         }
         wanted.emplace_back(*id, keys);
         map.m_keys[static_cast<int>(*id)].clear();  // free its defaults first so swaps between actions work
+    }
+    // A key the user chose before 1.1 wins over a default that 1.1 introduced: the new command starts without that key.
+    for (const auto& [id, keys] : wanted) {
+        for (const ActionDef& def : actionDefs()) {
+            if (def.id < ActionId::NewWindow || overrides.contains(QLatin1String(def.key))) continue;
+            auto& own = map.m_keys[static_cast<int>(def.id)];
+            own.removeIf([&keys = keys](const QKeySequence& k) { return keys.contains(k); });
+        }
     }
     for (const auto& [id, keys] : wanted) {
         if (const BindProblem p = map.setKeys(id, keys)) {

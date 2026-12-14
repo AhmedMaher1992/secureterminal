@@ -25,7 +25,9 @@ enum class ActionId {
     SerialToggleDtr, SerialToggleRts, SerialSendBreak,
     TransferReceiveZmodem, TransferSendZmodem, TransferReceiveYmodem, TransferSendYmodem, TransferReceiveXmodem, TransferSendXmodem,
     TransferCancel,
-    MacroRecord, MacroStopRecording, MacroCancel, MacroManage, ToggleButtonBar
+    MacroRecord, MacroStopRecording, MacroCancel, MacroManage, ToggleButtonBar,
+    NewWindow, CloseWindow, MoveTabToNewWindow, MovePaneToNewTab, MovePaneToNewWindow, CloneTab, CloneSplit, CloneWindow,
+    FullScreen, AlwaysOnTop
 };
 
 struct ActionDef {
@@ -85,7 +87,8 @@ public:
     /// actions that differ from their defaults appear.
     [[nodiscard]] QMap<QString, QString> overrides() const;
     /// Rebuilds a map from persisted overrides. Unknown actions, unparsable keys and entries that would be reserved,
-    /// text-producing or conflicting are dropped (the action keeps its default) and described in `rejected`.
+    /// text-producing or conflicting are dropped (the action keeps its default) and described in `rejected`. A key the
+    /// user chose beats a default that was added after 1.0 (the actions from NewWindow on).
     [[nodiscard]] static ShortcutMap fromOverrides(const QMap<QString, QString>& overrides, QStringList* rejected = nullptr);
 
     [[nodiscard]] bool operator==(const ShortcutMap& other) const { return m_keys == other.m_keys; }

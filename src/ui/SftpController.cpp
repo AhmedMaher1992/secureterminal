@@ -379,7 +379,7 @@ void SftpController::askAboutUnsaved(const QString& problem) {
         const auto prompt = m_unsavedPrompt;  // a copy: the prompt may outlive anything it touches
         prompt(files, problem, std::move(answer));
     } else {
-        askAboutUnsavedEdits(m_dialogParent, files, problem, std::move(answer));
+        askAboutUnsavedEdits(m_dialogParent ? m_dialogParent() : nullptr, files, problem, std::move(answer));
     }
 }
 

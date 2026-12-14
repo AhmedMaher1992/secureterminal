@@ -55,15 +55,26 @@ class ForwardingController;
 class ForwardingView;
 class TerminalView;
 class TerminalTransfer;
+class WindowManager;
 class WorkspaceView;
 
-/// The application window: builds the UI, connects actions (see ShortcutRegistry) to the WorkspaceController and shows
-/// state. It owns no terminals and no workspace structure; the controller owns those and the WorkspaceView renders them.
+/// A main window: builds the UI, connects actions (see ShortcutRegistry) to the WorkspaceController and shows the tabs of
+/// one window of the workspace. It owns no terminals and no workspace structure; the controller owns those and the
+/// WorkspaceView renders them. What exists once for all windows is in the WindowManager, which the first window creates.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    /// The first window.
     explicit MainWindow(app::Settings& settings, QWidget* parent = nullptr);
+    /// Another window (WindowManager).
+    MainWindow(WindowManager& app, st::workspace::WindowId window);
     ~MainWindow() override;
+
+    [[nodiscard]] WindowManager& app() noexcept { return *m_app; }
+    [[nodiscard]] st::workspace::WindowId windowId() const noexcept { return m_window; }
+    /// The active pane of this window (kNoId: no tab).
+    [[nodiscard]] st::workspace::PaneId activePane() const;
+    [[nodiscard]] st::workspace::TabId activeTab() const;
 
     [[nodiscard]] const std::vector<st::shell::ShellInfo>& shells() const noexcept { return m_shells; }
     [[nodiscard]] int tabCount() const;
@@ -80,7 +91,7 @@ public:
     [[nodiscard]] QDockWidget* forwardingDock() const noexcept { return m_fwdDock; }
     /// Terminal file transfers (X/Y/ZMODEM) of every pane.
     [[nodiscard]] QDockWidget* terminalTransfersDock() const noexcept { return m_xferDock; }
-    [[nodiscard]] st::sftp::SftpTransferModel* terminalTransferModel() const noexcept { return m_xferModel; }
+    [[nodiscard]] st::sftp::SftpTransferModel* terminalTransferModel() const noexcept;
     [[nodiscard]] QTableView* terminalTransferView() const noexcept { return m_xferView; }
     void cancelSelectedTerminalTransfers();
 #endif
@@ -149,10 +160,43 @@ public:
     /// Refreshes the enabled and checked states of the actions (also called by tests).
     void updateActions();
 
+    // ---- window state (Phase 15)
+    /// Changes the native window in place (no new window, no flicker).
+    void setAlwaysOnTop(bool on);
+    [[nodiscard]] bool alwaysOnTop() const noexcept { return m_alwaysOnTop; }
+    /// Hides the menu bar and the tool bars; tabs and the status bar (with the broadcast warning) stay.
+    void setFullScreen(bool on);
+
+    // ---- called by the WindowManager
+    void showTerminalTransfers();
+    /// Moves the SFTP browsers and forwardings of this window into `heir`'s docks.
+    void handOverDocks(MainWindow& heir);
+    /// The window is no longer part of the workspace: it closes (and deletes itself, unless it is the first one).
+    void release();
+    void storeLayout() const;
+    void optionsChanged(const OptionsDialog::Values& values);
+
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private:
+    void build();
+    /// Commands of this window act on this window, also when they are triggered while another one is active.
+    void claim();
+    [[nodiscard]] ActiveTerminal* currentTerminal() const;
+    void reportVisibility();
+    void fillMoveTabMenu(QMenu* menu, st::workspace::TabId tab);
+    void fillMovePaneMenu(QMenu* menu, st::workspace::PaneId pane);
+    /// Clone, move and window commands, for the context menus of tabs, pane headers and terminals.
+    void addPaneCommands(QMenu* menu, st::workspace::PaneId pane, bool tabLevel);
+    void showPaneMenu(st::workspace::PaneId pane, const QPoint& globalPos);
+#ifdef ST_HAVE_SSH
+    void addSftpTab(QWidget* browser, const QString& title);
+    void addForwardingTab(QWidget* view, const QString& title);
+#endif
     void buildActions();
     void buildMenus();
     void buildToolBar();
@@ -166,7 +210,6 @@ private:
     void startLogging(st::terminal::TerminalSession* session = nullptr);
     void toggleLoggingPause(st::terminal::TerminalSession* session = nullptr);
     void stopLogging(st::terminal::TerminalSession* session = nullptr);
-    void connectTerminalLoggingActions(st::workspace::TabId tab);
     void setBroadcastModeFromUi(st::ui::BroadcastMode mode);
     void chooseBroadcastPanes();
     void produceLargeOutput();
@@ -181,6 +224,18 @@ private:
     void openShortcutEditor();
 
     app::Settings& m_settings;
+    std::unique_ptr<WindowManager> m_owned;  // the first window only
+    WindowManager* m_app = nullptr;
+    st::workspace::WindowId m_window = st::workspace::kNoId;
+    bool m_released = false;
+    bool m_alwaysOnTop = false;
+    struct BeforeFullScreen {
+        bool maximized = false;
+        bool mainToolBar = true;
+        bool buttonBar = true;
+    };
+    std::optional<BeforeFullScreen> m_beforeFullScreen;
+    QMenu* m_sessionsMenu = nullptr;
     std::vector<st::shell::ShellInfo> m_shells;
     WorkspaceController* m_controller = nullptr;
     WorkspaceView* m_view = nullptr;
@@ -204,9 +259,7 @@ private:
     QDockWidget* m_sftpDock = nullptr;
     QTabWidget* m_sftpTabs = nullptr;
     QDockWidget* m_xferDock = nullptr;
-    st::sftp::SftpTransferModel* m_xferModel = nullptr;
     QTableView* m_xferView = nullptr;
-    std::unordered_map<std::uint64_t, st::workspace::PaneId> m_xferPanes;  // transfer id -> pane
 #endif
     QAction* m_xferAutoDetect = nullptr;
     ButtonBar* m_buttonBar = nullptr;
@@ -214,9 +267,7 @@ private:
     [[nodiscard]] std::optional<std::pair<std::string, QString>> activeSavedSession() const;
     std::unordered_map<int, QAction*> m_actions;
     QActionGroup* m_broadcastGroup = nullptr;
-    std::array<QAction*, 4> m_broadcastActions{};
-    bool m_broadcastConfirmationShown = false;
-    bool m_closeApproved = false;  // Phase 13: the unsaved-edits question allowed the close
+    std::array<QAction*, 5> m_broadcastActions{};
 
     QTimer m_statusTimer;
     QTimer m_largeTimer;

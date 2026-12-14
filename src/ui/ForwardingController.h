@@ -10,6 +10,7 @@
 
 #include "forwarding/ForwardingConnection.h"
 #include "ssh/Reconnect.h"
+#include "ui/DialogParent.h"
 
 class QWidget;
 
@@ -33,7 +34,7 @@ public:
     ~ForwardingController() override;
 
     void setSessionManager(st::sessions::SessionManager* manager) noexcept { m_manager = manager; }
-    void setDialogParent(QWidget* parent) noexcept { m_dialogParent = parent; }
+    void setDialogParent(DialogParent parent) { m_dialogParent = std::move(parent); }
     void setHostKeyProvider(std::function<std::shared_ptr<st::security::HostKeyStore>()> provider) { m_hostKeys = std::move(provider); }
 
     /// Opens (or focuses) the forwarding tab of a saved SSH session and connects. Rules start only on request, or
@@ -76,7 +77,7 @@ private:
     void retire(std::unique_ptr<st::forwarding::ForwardingConnection> connection, bool graceful);
 
     st::sessions::SessionManager* m_manager = nullptr;
-    QWidget* m_dialogParent = nullptr;
+    DialogParent m_dialogParent;
     std::function<std::shared_ptr<st::security::HostKeyStore>()> m_hostKeys;
     std::shared_ptr<st::security::HostKeyStore> m_ownedStore;
     std::vector<std::unique_ptr<Active>> m_active;

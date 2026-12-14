@@ -165,6 +165,13 @@ controller's keyboard and paste routing), `ui/ButtonBar` (a tool bar of `MainWin
 button and macro commands) and `ui/MacroDialogs`. A runner writes only to its own pane; other panes are reached only
 through `TargetDialog`. Details and the security review: [sessions/macros.md](sessions/macros.md).
 
+## Several windows (Phase 15)
+
+`ui/WindowManager` owns what exists once (the workspace, SFTP and forwarding controllers, the list of terminal transfers)
+and the list of `MainWindow`s; the first window creates it. The workspace model has a window level, and a tab or pane that
+moves keeps its ids and its `ActiveTerminal`: only the view around it is rebuilt. `ui/WorkspaceDrag` (dragging),
+`ui/WorkspaceTabBar`, `ui/TabMarks` (marks with their own shapes). Design: [workspace/windows.md](workspace/windows.md).
+
 ## Release engineering and review fixes (Phase 11)
 
 * **Matching terminal output** (`ui/OutputMatcher`, shared by `MacroRunner` and `LogonRunner`): plain UTF-8 window,

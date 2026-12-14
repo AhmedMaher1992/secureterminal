@@ -323,7 +323,7 @@ void ActiveTerminal::startLocal(const st::shell::LocalShellConfig& baseConfig) {
 
 #ifdef ST_HAVE_SSH
 void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shared_ptr<st::security::HostKeyStore> hostKeys,
-                              st::security::SecureString password, st::security::SecureString passphrase, QWidget* dialogParent,
+                              st::security::SecureString password, st::security::SecureString passphrase, DialogParent dialogParent,
                               std::vector<std::pair<st::security::SecureString, st::security::SecureString>> hopSecrets) {
     using st::ssh::SshState;
     using st::ssh::SshTransport;
@@ -339,7 +339,7 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     auto transport = std::make_unique<SshTransport>(cfg, std::move(hostKeys));
     SshTransport* ssh = transport.get();
     m_ssh = ssh;
-    new SshPromptHandler(ssh, dialogParent);  // parented to the transport; answers prompts with modal dialogs
+    new SshPromptHandler(ssh, std::move(dialogParent));  // parented to the transport; answers prompts with modal dialogs
     ssh->setCredentials(std::move(password), std::move(passphrase));
     for (std::size_t i = 0; i < hopSecrets.size(); ++i) {
         ssh->setHopCredentials(i, std::move(hopSecrets[i].first), std::move(hopSecrets[i].second));
@@ -406,7 +406,7 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
 }
 #else
 void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig&, std::shared_ptr<st::security::HostKeyStore>,
-                              st::security::SecureString, st::security::SecureString, QWidget*,
+                              st::security::SecureString, st::security::SecureString, DialogParent,
                               std::vector<std::pair<st::security::SecureString, st::security::SecureString>>) {
     fail(tr("This build does not include SSH support."));
 }

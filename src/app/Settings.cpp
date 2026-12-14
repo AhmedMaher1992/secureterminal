@@ -15,6 +15,8 @@ constexpr auto kPaste = "confirmations/multilinePaste";
 constexpr auto kBroadcast = "confirmations/broadcastWarning";
 constexpr auto kPadding = "terminal/padding";
 constexpr auto kRemoteEditor = "sftp/editor";
+constexpr auto kTheme = "window/theme";
+constexpr auto kIdleMinutes = "tabs/idleMinutes";
 }  // namespace
 
 Settings::Settings(const QString& iniPath) : m_settings(iniPath, QSettings::IniFormat) {}
@@ -52,6 +54,9 @@ UiOptions Settings::uiOptions() const {
     const int padding = m_settings.value(kPadding, o.terminalPadding).toInt(&ok);
     if (ok && padding >= 0 && padding <= 32) o.terminalPadding = padding;  // a hand-edited value out of range keeps the default
     o.remoteEditor = m_settings.value(kRemoteEditor).toString();
+    if (const QString theme = m_settings.value(kTheme).toString(); theme == QLatin1String("light") || theme == QLatin1String("dark")) o.theme = theme;
+    const int idle = m_settings.value(kIdleMinutes, o.idleMinutes).toInt(&ok);
+    if (ok && idle >= 0 && idle <= 24 * 60) o.idleMinutes = idle;
     return o;
 }
 
@@ -65,6 +70,8 @@ void Settings::setUiOptions(const UiOptions& o) {
     m_settings.setValue(kBroadcast, o.warnBeforeBroadcast);
     m_settings.setValue(kPadding, o.terminalPadding);
     m_settings.setValue(kRemoteEditor, o.remoteEditor);
+    m_settings.setValue(kTheme, o.theme);
+    m_settings.setValue(kIdleMinutes, o.idleMinutes);
 }
 
 void Settings::setButtonBarVisible(bool visible) { m_settings.setValue(kButtonBar, visible); }

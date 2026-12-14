@@ -10,6 +10,7 @@
 
 #include "security/HostKeyStore.h"
 #include "ssh/Reconnect.h"
+#include "ui/DialogParent.h"
 #include "ssh/SshConfig.h"
 #include "ui/UnsavedEdits.h"
 
@@ -44,7 +45,7 @@ public:
     ~SftpController() override;
 
     void setSessionManager(st::sessions::SessionManager* manager) noexcept { m_manager = manager; }
-    void setDialogParent(QWidget* parent) noexcept { m_dialogParent = parent; }
+    void setDialogParent(DialogParent parent) { m_dialogParent = std::move(parent); }
     /// The host-key store shared with the terminals (so an SFTP browser never creates a second trust database).
     void setHostKeyProvider(std::function<std::shared_ptr<st::security::HostKeyStore>()> provider) { m_hostKeys = std::move(provider); }
     /// Replaces the dialogs of newly created browsers (tests).
@@ -132,7 +133,7 @@ private:
     void finishClose();
 
     st::sessions::SessionManager* m_manager = nullptr;
-    QWidget* m_dialogParent = nullptr;
+    DialogParent m_dialogParent;
     std::function<std::shared_ptr<st::security::HostKeyStore>()> m_hostKeys;
     std::function<void(SftpBrowser&)> m_dialogsFactory;
     std::shared_ptr<st::security::HostKeyStore> m_ownedStore;

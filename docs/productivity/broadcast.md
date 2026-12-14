@@ -1,6 +1,6 @@
 # Synchronized input
 
-Use the **Broadcast Input** menu to choose Disabled, Active Pane, Selected Panes, or Entire Workspace. The first activation in an app run shows a warning. **Don't ask again** persists a preference to skip future warnings. While active, a red status banner names the mode. The command palette can toggle broadcast between Disabled and Entire Workspace.
+Use the **Broadcast Input** menu to choose Disabled, Active Pane, Selected Panes, This Window or All Windows. (Until 1.0 there was one window and *This Window* was called *Entire Workspace*; the mode never reaches another window by itself, see [windows](../workspace/windows.md).) The first activation in an app run shows a warning. **Don't ask again** persists a preference to skip future warnings. While active, a red status banner names the mode. The command palette can toggle broadcast between Disabled and This Window.
 
 Keyboard chords and paste text route from `TerminalView` through `WorkspaceController`; mouse reporting and focus events are not broadcast. Input is sent once per eligible target in the current order, and each target applies its own bracketed-paste mode. Disconnected or closed targets are skipped. Selected mode always includes the source pane to avoid typing into a hidden set while the focused pane receives nothing.
 

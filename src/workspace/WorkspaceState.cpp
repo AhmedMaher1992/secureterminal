@@ -150,13 +150,22 @@ std::string toJson(const TabSnapshot& snapshot) {
 
 std::string toJson(const WorkspaceSnapshot& snapshot) {
     QJsonObject o;
-    o["version"] = snapshot.version;
-    o["activeTab"] = snapshot.activeTab;
-    QJsonArray tabs;
-    for (const auto& t : snapshot.tabs) {
-        tabs.append(tabToJson(t));
+    o["version"] = 2;
+    o["activeWindow"] = snapshot.activeWindow;
+    QJsonArray windows;
+    for (const auto& w : snapshot.windows) {
+        QJsonObject wo;
+        wo["activeTab"] = w.activeTab;
+        QJsonArray tabs;
+        for (const auto& t : w.tabs) {
+            tabs.append(tabToJson(t));
+        }
+        wo["tabs"] = tabs;
+        if (!w.geometry.empty()) wo["geometry"] = QString::fromStdString(w.geometry);
+        if (w.alwaysOnTop) wo["alwaysOnTop"] = true;
+        windows.append(wo);
     }
-    o["tabs"] = tabs;
+    o["windows"] = windows;
     return QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString();
 }
 
@@ -179,26 +188,46 @@ std::optional<WorkspaceSnapshot> workspaceFromJson(std::string_view text, std::s
         return std::nullopt;
     }
     const QJsonObject o = doc->object();
-    if (o.value("version").toInt(0) != 1) {
+    const int version = o.value("version").toInt(0);
+    if (version != 1 && version != 2) {
         if (error) *error = "unsupported workspace version";
         return std::nullopt;
     }
-    const QJsonValue tabs = o.value("tabs");
-    if (!tabs.isArray() || tabs.toArray().size() > kMaxRestoredTabs) {
-        if (error) *error = "workspace has no valid tab list";
+    const auto fail = [&](const std::string& why) {
+        if (error) *error = why;
         return std::nullopt;
-    }
+    };
     WorkspaceSnapshot out;
-    for (const QJsonValue& v : tabs.toArray()) {
-        Parser p;
-        auto t = p.tab(v);
-        if (!t) {
-            if (error) *error = p.error;
-            return std::nullopt;
+    int tabTotal = 0;
+    // Version 1 (until 1.0) is one window whose members are at the top level.
+    const auto window = [&](const QJsonObject& wo) -> std::optional<std::string> {
+        const QJsonValue tabs = wo.value("tabs");
+        if (!tabs.isArray() || (tabTotal += static_cast<int>(tabs.toArray().size())) > kMaxRestoredTabs) return "workspace has no valid tab list";
+        WindowSnapshot w;
+        for (const QJsonValue& v : tabs.toArray()) {
+            Parser p;
+            auto t = p.tab(v);
+            if (!t) return p.error;
+            w.tabs.push_back(std::move(*t));
         }
-        out.tabs.push_back(std::move(*t));
+        w.activeTab = std::clamp(wo.value("activeTab").toInt(0), 0, std::max(0, static_cast<int>(w.tabs.size()) - 1));
+        const QString geometry = wo.value("geometry").toString();
+        if (geometry.size() <= kMaxGeometryChars) w.geometry = geometry.toStdString();
+        w.alwaysOnTop = wo.value("alwaysOnTop").toBool(false);
+        out.windows.push_back(std::move(w));
+        return std::nullopt;
+    };
+    if (version == 1) {
+        if (const auto why = window(o)) return fail(*why);
+        return out;
     }
-    out.activeTab = std::clamp(o.value("activeTab").toInt(0), 0, std::max(0, static_cast<int>(out.tabs.size()) - 1));
+    const QJsonValue windows = o.value("windows");
+    if (!windows.isArray() || windows.toArray().size() > kMaxWindows) return fail("workspace has no valid window list");
+    for (const QJsonValue& v : windows.toArray()) {
+        if (!v.isObject()) return fail("window is not an object");
+        if (const auto why = window(v.toObject())) return fail(*why);
+    }
+    out.activeWindow = std::clamp(o.value("activeWindow").toInt(0), 0, std::max(0, static_cast<int>(out.windows.size()) - 1));
     return out;
 }
 

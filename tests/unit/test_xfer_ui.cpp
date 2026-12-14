@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QTemporaryDir>
+#include <QCryptographicHash>
 #include <QtTest>
 
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/MainWindow.h"
+#include "ui/WindowManager.h"
 #include "ui/TerminalTransfer.h"
 #include "shell/ShellDiscovery.h"
 #include "ui/WorkspaceController.h"
@@ -555,6 +557,55 @@ private slots:
         QVERIFY(w.action(ActionId::TransferReceiveZmodem)->isEnabled());
         w.controller().shutdown();
         w.controller().destroyAllTerminals();
+    }
+
+    // Phase 15 (W3): the tab moves between two windows while a ZMODEM transfer runs in it; the file arrives complete and
+    // the list of transfers is in the window that has the pane.
+    void aTransferSurvivesMovingItsTabBetweenWindows() {
+        RemoteFiles remote;
+        remote.toSend = {{"moving.bin", randomBytes(24 * 1024 * 1024 + 5, 15)}};
+        auto engine = st::xfer::makeZmodemSender(remote);
+        RemoteRun run;
+        TcpPeer peer([&](net::SocketHandle s, TcpPeer& p) { runRemote(*engine, s, p, "$ sz moving.bin\r\n", run); });
+        st::app::Settings settings(m_dir.filePath("move.ini"));
+        MainWindow first(settings);
+        first.show();
+        const fs::path folder = freshFolder();
+        TerminalTransferDialogs d;
+        d.confirmDetected = [](bool) { return true; };
+        d.pickFolder = [&folder] { return QString::fromStdWString(folder.wstring()); };
+        d.confirmFile = [](const QString&, qint64, bool, const QString&) { return TerminalTransferDialogs::FileAnswer{Disposition::Write, false}; };
+        WorkspaceController& c = first.controller();
+        c.setTransferDialogs(d);
+        (void)c.openLoopback();
+        st::conn::RawTcpConfig raw;
+        raw.endpoint.host = "127.0.0.1";
+        raw.endpoint.port = peer.port();
+        const PaneId pane = *c.openRawTcp(raw);
+        MainWindow* second = first.app().newWindow();
+        (void)c.openLoopback();
+        ActiveTerminal* term = c.terminal(pane);
+        QTRY_VERIFY_WITH_TIMEOUT(term->transfer()->active() && term->transfer()->progress().bytesDone > 100000, 30000);
+        int moves = 0;
+        while (term->transfer()->active() && moves < 40) {
+            const bool inFirst = c.workspace().windowOfPane(pane) == first.windowId();
+            QVERIFY(c.moveTabToWindow(c.workspace().pane(pane)->tab, inFirst ? second->windowId() : first.windowId()));
+            ++moves;
+            if (moves == 1) {
+                QVERIFY(term->transfer()->active());
+                QVERIFY(second->terminalTransfersDock()->isVisible());
+                QCOMPARE(second->terminalTransferModel()->rowCount(), 1);
+            }
+            QTest::qWait(20);
+        }
+        qInfo("%d moves while the transfer ran", moves);
+        QVERIFY2(moves >= 5, qPrintable(QString::number(moves)));
+        QTRY_VERIFY_WITH_TIMEOUT(run.finished.load(), 60000);
+        QCOMPARE(run.state.load(), static_cast<int>(Engine::State::Done));
+        QTRY_VERIFY_WITH_TIMEOUT(!term->transfer()->active(), 10000);
+        const auto sha = [](const std::string& data) { return QCryptographicHash::hash(QByteArrayView(data.data(), static_cast<qsizetype>(data.size())), QCryptographicHash::Sha256); };
+        QCOMPARE(sha(readFile(folder / "moving.bin")), sha(remote.toSend[0].second));
+        QVERIFY(first.app().quit());
     }
 
     // The real questions: the file question names the file and the destination; for an existing file the default is

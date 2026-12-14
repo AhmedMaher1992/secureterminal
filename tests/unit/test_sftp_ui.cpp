@@ -6,6 +6,7 @@
 #include <QTreeView>
 #include <QElapsedTimer>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QSignalSpy>
@@ -21,7 +22,9 @@
 #include "sftp/SftpTransferModel.h"
 #include "drop_target.h"
 #include "sftp_fixture.h"
+#include "ui/ActiveTerminal.h"
 #include "ui/MainWindow.h"
+#include "ui/WindowManager.h"
 #include "ui/SessionBrowser.h"
 #include "ui/SftpBrowser.h"
 #include "ui/SftpController.h"
@@ -789,6 +792,101 @@ private slots:
         QVERIFY(w.close());
         QVERIFY2(t.elapsed() < 5000, qPrintable(QString::number(t.elapsed())));
         QCOMPARE(w.sftp().count(), 0);
+    }
+
+    // Phase 15: an SFTP browser opens in the window it was asked for in. When that window closes while another is open,
+    // the browser moves there and its transfer goes on; the same for a port forwarding.
+    void sftpBrowserAndForwardingMoveWhenTheirWindowCloses() {
+        auto credentials = std::make_shared<st::security::InMemoryCredentialStore>();
+        auto opened = st::sessions::SessionManager::open(std::filesystem::path(m_dir.path().toStdWString()) / L"handover.db", credentials);
+        QVERIFY(opened.ok());
+        auto manager = std::move(opened).value();
+        const QString dir = fresh();
+        st::sessions::SavedSession s;
+        s.name = "SSH move";
+        s.protocol = st::sessions::Protocol::Ssh;
+        s.ssh.host = "127.0.0.1";
+        s.ssh.port = m_server.port();
+        s.ssh.username = "tester";
+        s.ssh.auth = st::sessions::SshAuthMethod::Password;
+        s.ssh.hostKeyPolicy = st::sessions::KnownHostPolicy::AcceptNew;
+        s.ssh.sftpStartPath = ("/" + dir).toStdString();
+        const auto saved = manager->createSession(s);
+        QVERIFY(manager->setSecret(saved.value().id, st::security::SecureString(kPassword)).ok());
+        const QString id = QString::fromStdString(saved.value().id);
+
+        st::app::Settings settings(m_dir.filePath("handover.ini"));
+        MainWindow first(settings);
+        first.setDataDirectory(m_dir.path());
+        first.setSessionManager(manager.get());
+        first.sftp().setDialogsFactory([this](SftpBrowser& b) { wireDialogs(b); });
+        first.show();
+        MainWindow* second = first.app().newWindow();
+        auto* sessions = second->sessionBrowser();
+        QVERIFY(sessions != nullptr);
+        sessions->view()->setCurrentIndex(sessions->model()->indexOf(saved.value().id));
+        sessions->openSftpForSelected();
+        sessions->openForwardingForSelected();
+        QCOMPARE(second->sftpTabs()->count(), 1);
+        QCOMPARE(first.sftpTabs()->count(), 0);
+        QCOMPARE(second->forwardingTabs()->count(), 1);
+        auto* browser = qobject_cast<SftpBrowser*>(second->sftpTabs()->widget(0));
+        QTRY_VERIFY_WITH_TIMEOUT(browser->isReady() && listed(*browser, "/" + dir), 30000);
+        sftptest::writeLargeFile(m_work + "/handover.bin", 48ll << 20);
+        browser->uploadFiles({m_work + "/handover.bin"});
+        QTRY_VERIFY_WITH_TIMEOUT(browser->transferModel()->activeCount() == 1, 30000);
+        auto* connection = first.sftp().connection(first.sftp().ids().front());
+
+        second->close();
+        QCOMPARE(first.app().windows().size(), size_t(1));
+        QCOMPARE(first.sftpTabs()->count(), 1);
+        QCOMPARE(first.sftpTabs()->widget(0), static_cast<QWidget*>(browser));
+        QCOMPARE(first.sftpTabs()->tabText(0), QStringLiteral("SSH move"));
+        QVERIFY(first.sftpDock()->isVisible());
+        QCOMPARE(first.forwardingTabs()->count(), 1);
+        QCOMPARE(first.sftp().connection(first.sftp().ids().front()), connection);  // not reconnected
+        QVERIFY(browser->isReady());
+        QTRY_VERIFY_WITH_TIMEOUT(browser->transferModel()->activeCount() == 0, 120000);
+        QCOMPARE(QFileInfo(m_root + "/" + dir + "/handover.bin").size(), 48ll << 20);
+        QVERIFY(first.app().quit());
+        QFile::remove(m_work + "/handover.bin");
+    }
+
+    // Phase 15: a cloned Quick Connect pane asks for the password again: what was typed for the first connection is
+    // nowhere to be copied from. A saved session with a saved password does not ask (the usual rule).
+    void aCloneNeverUsesTheTypedPassword() {
+        st::app::Settings settings(m_dir.filePath("clone.ini"));
+        MainWindow w(settings);
+        w.setDataDirectory(m_dir.path());
+        w.show();
+        int asked = 0;
+        QTimer answer;
+        answer.setInterval(30);
+        connect(&answer, &QTimer::timeout, this, [&] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (dialog == nullptr) return;
+            ++asked;
+            dialog->setTextValue(QString::fromUtf8(kPassword));
+            dialog->accept();
+        });
+        answer.start();
+        auto config = sftptest::passwordConfig(m_server.port());
+        config.hostKeyPolicy = st::ssh::HostKeyPolicy::AcceptNew;
+        config.recordOutputPath = m_dir.filePath("record.bin").toStdString();
+        const auto original = w.controller().openSsh(config);
+        QVERIFY(original);
+        QTRY_VERIFY_WITH_TIMEOUT(w.controller().terminal(*original)->status() == st::workspace::PaneStatus::Running, 30000);
+        QCOMPARE(asked, 1);
+        const auto clone = w.controller().clone(*original, WorkspaceController::CloneTo::Split);
+        QVERIFY(clone);
+        // The configuration it starts from holds no secret, and the diagnostic recording stays with the first one.
+        const auto copied = w.controller().unsavedSshConfig(*clone);
+        QVERIFY(copied && copied->recordOutputPath.empty());
+        QTRY_VERIFY_WITH_TIMEOUT(w.controller().terminal(*clone)->status() == st::workspace::PaneStatus::Running, 30000);
+        QCOMPARE(asked, 2);  // asked again
+        QVERIFY(w.controller().terminal(*original)->status() == st::workspace::PaneStatus::Running);
+        answer.stop();
+        QVERIFY(w.app().quit());
     }
 
     // -------------------------------------------------------------------------------- coexistence

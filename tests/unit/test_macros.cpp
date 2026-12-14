@@ -243,7 +243,7 @@ private slots:
         auto db = st::storage::Database::open(path);
         const auto r = st::storage::migrate(*db, sessionMigrations());
         QCOMPARE(r.fromVersion, 10);
-        QCOMPARE(r.toVersion, 11);
+        QCOMPARE(r.toVersion, static_cast<int>(sessionMigrations().size()));
         QCOMPARE(db->queryInt("SELECT count(*) FROM telnet_settings").value_or(-1), std::int64_t(1));
         for (const char* table : {"macros", "macro_steps", "macro_buttons"}) {
             QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='") + table + "'").value_or(0),
@@ -275,7 +275,7 @@ private slots:
         const QByteArray json = exportSessions(*a.m);
         QVERIFY(!json.contains("SECRET-MACRO-77"));
         QVERIFY(!json.contains(QByteArray::fromStdString(credentialRef)));
-        QVERIFY(json.contains("\"version\": 3"));
+        QVERIFY(json.contains("\"version\": " + QByteArray::number(kExportVersion)));
         QVERIFY(json.contains("\"kind\": \"credential\""));
         QVERIFY(json.contains("\"macro\": \"Restart app\""));
 

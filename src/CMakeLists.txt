@@ -355,6 +355,15 @@ add_library(st_ui STATIC
     ui/ThemeColors.cpp
     ui/AppStyle.cpp
     ui/AppStyle.h
+    ui/TabMarks.cpp
+    ui/TabMarks.h
+    ui/WorkspaceDrag.cpp
+    ui/WorkspaceDrag.h
+    ui/WorkspaceTabBar.cpp
+    ui/WorkspaceTabBar.h
+    ui/WindowManager.cpp
+    ui/WindowManager.h
+    ui/DialogParent.h
     ui/WorkspaceView.h
     ui/TerminalDemos.cpp
     ui/TerminalDemos.h

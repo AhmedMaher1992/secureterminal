@@ -1,5 +1,7 @@
 # Workspace architecture (Phase 5)
 
+Phase 15 added several windows over one workspace, moving and cloning: [windows.md](windows.md).
+
 ```
 MainWindow            builds UI, binds QActions (ShortcutRegistry) to controller calls, shows status
    |

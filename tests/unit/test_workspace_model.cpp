@@ -1,5 +1,7 @@
 // Pure tests of the workspace model (no Qt widgets): tabs, split trees, focus, snapshots and JSON.
 #include <QtTest>
+#include <random>
+#include <set>
 
 #include "workspace/WorkspaceModel.h"
 #include "workspace/WorkspaceState.h"
@@ -293,7 +295,7 @@ private slots:
         Workspace w;
         const auto t = w.createTab(unsaved());
         QVERIFY(!w.snapshotTab(t.tab, true));
-        QCOMPARE(w.snapshot(true).tabs.size(), size_t(0));
+        QCOMPARE(w.snapshot(true).tabCount(), 0);
     }
 
     void jsonRoundTripKeepsLayoutOrderAndActiveState() {
@@ -313,11 +315,12 @@ private slots:
         std::string error;
         const auto parsed = workspaceFromJson(json, &error);
         QVERIFY2(parsed, error.c_str());
-        QCOMPARE(parsed->tabs.size(), size_t(2));
-        QCOMPARE(parsed->activeTab, 0);
+        QCOMPARE(parsed->windows.size(), size_t(1));
+        QCOMPARE(parsed->tabCount(), 2);
+        QCOMPARE(parsed->windows[0].activeTab, 0);
 
         Workspace r;
-        for (const auto& t : parsed->tabs) {
+        for (const auto& t : parsed->windows[0].tabs) {
             QVERIFY(r.importTab(t));
         }
         QVERIFY(!r.validate());
@@ -346,7 +349,9 @@ private slots:
 
     void malformedWorkspaceIsRejectedNotCrashed() {
         std::string error;
-        for (const char* bad : {"", "not json", "[]", "{}", "{\"version\":2,\"tabs\":[]}", "{\"version\":1}",
+        for (const char* bad : {"", "not json", "[]", "{}", "{\"version\":3,\"tabs\":[]}", "{\"version\":2,\"tabs\":[]}", "{\"version\":1}",
+                                "{\"version\":2,\"windows\":[3]}", "{\"version\":2,\"windows\":[{}]}",
+                                "{\"version\":2,\"windows\":[{\"tabs\":[{\"layout\":{\"type\":\"warp\"}}]}]}",
                                 "{\"version\":1,\"tabs\":[1]}",
                                 "{\"version\":1,\"tabs\":[{\"layout\":{\"type\":\"saved\"}}]}",
                                 "{\"version\":1,\"tabs\":[{\"layout\":{\"type\":\"split\",\"direction\":\"sideways\"}}]}",
@@ -371,7 +376,7 @@ private slots:
     void emptyWorkspaceRoundTrips() {
         const auto parsed = workspaceFromJson(toJson(Workspace().snapshot(true)));
         QVERIFY(parsed);
-        QCOMPARE(parsed->tabs.size(), size_t(0));
+        QCOMPARE(parsed->tabCount(), 0);
     }
 
     void outOfRangeRatioIsClampedOnLoad() {
@@ -380,7 +385,7 @@ private slots:
         const auto parsed = workspaceFromJson(json);
         QVERIFY(parsed);
         Workspace w;
-        const auto imported = w.importTab(parsed->tabs[0]);
+        const auto imported = w.importTab(parsed->windows[0].tabs[0]);
         QVERIFY(imported);
         QCOMPARE(w.tab(imported->tab)->root->ratio, kMaxRatio);
         QVERIFY(!w.validate());
@@ -396,6 +401,185 @@ private slots:
         QVERIFY(!w.importTab(half));
         QCOMPARE(w.tabs().size(), size_t(0));
         QCOMPARE(w.paneCount(), size_t(0));
+    }
+
+    // ------------------------------------------------------- several windows (Phase 15)
+
+    void windowsHaveTheirOwnTabsAndActiveTab() {
+        Workspace w;
+        const WindowId first = w.activeWindowId();
+        const auto a = w.createTab(local("A"));
+        const auto b = w.createTab(local("B"));
+        const WindowId second = *w.addWindow();
+        QCOMPARE(w.activeWindowId(), first);  // adding a window does not switch to it
+        QVERIFY(!w.validate());
+        const auto c = w.createTab(local("C"), std::nullopt, second);
+        QCOMPARE(w.activeWindowId(), second);
+        QCOMPARE(w.tab(c.tab)->window, second);
+        QCOMPARE(w.windowTabs(first), (std::vector<TabId>{a.tab, b.tab}));
+        QCOMPARE(w.windowTabs(second), (std::vector<TabId>{c.tab}));
+        QCOMPARE(w.activeTabId(first), b.tab);
+        QCOMPARE(w.activeTabId(), c.tab);
+        QCOMPARE(w.activePane(first), b.pane);
+        QCOMPARE(*w.tabIndex(c.tab), size_t(0));  // counted inside its own window
+        // Closing the last tab of a window keeps the window, empty.
+        QVERIFY(!w.closeTab(c.tab).empty());
+        QCOMPARE(w.activeTabId(second), kNoId);
+        QVERIFY(!w.validate());
+        QVERIFY(!w.removeWindow(first));  // it has tabs
+        QVERIFY(w.removeWindow(second));
+        QCOMPARE(w.activeWindowId(), first);
+        w.closeTab(a.tab);
+        w.closeTab(b.tab);
+        QVERIFY(!w.removeWindow(first));  // there is always one
+        QVERIFY(!w.validate());
+    }
+
+    void movingATabKeepsItsPanesAndLayout() {
+        Workspace w;
+        const WindowId first = w.activeWindowId();
+        const auto a = w.createTab(local("A"));
+        const auto b = w.createTab(local("B"));
+        const PaneId b2 = *w.splitPane(b.pane, SplitDirection::Vertical, saved("s1", "two"));
+        QVERIFY(w.renameTab(b.tab, "mine"));
+        const WindowId second = *w.addWindow();
+        const auto c = w.createTab(local("C"), std::nullopt, second);
+        QVERIFY(w.moveTabToWindow(b.tab, second, 0));
+        QVERIFY(!w.validate());
+        QCOMPARE(w.windowTabs(second), (std::vector<TabId>{b.tab, c.tab}));
+        QCOMPARE(w.paneOrder(b.tab), (std::vector<PaneId>{b.pane, b2}));
+        QCOMPARE(QString::fromStdString(w.displayTitle(b.tab)), QStringLiteral("mine"));
+        QCOMPARE(w.windowOfPane(b2), second);
+        QCOMPARE(w.activeTabId(second), b.tab);
+        QCOMPARE(w.activeTabId(first), a.tab);  // the neighbour took over where it left
+        QCOMPARE(w.activeWindowId(), second);
+        QVERIFY(!w.moveTabToWindow(b.tab, second));  // it is there already
+        QVERIFY(!w.moveTabToWindow(b.tab, 99));
+        QVERIFY(!w.moveTabToWindow(99, first));
+    }
+
+    void movingPanesBetweenTabsAndWindows() {
+        Workspace w;
+        const auto a = w.createTab(local("A"));
+        const PaneId a2 = *w.splitPane(a.pane, SplitDirection::Vertical, local("A2"));
+        const WindowId first = w.activeWindowId();
+        const WindowId second = *w.addWindow();
+        // Out of a split into a tab of its own in another window: the sibling takes the split's place.
+        const auto m = w.movePaneToNewTab(a2, second);
+        QVERIFY(m && !m->fromClosed && m->created);
+        QCOMPARE(m->from, a.tab);
+        QCOMPARE(w.paneOrder(a.tab), (std::vector<PaneId>{a.pane}));
+        QCOMPARE(w.paneOrder(m->to), (std::vector<PaneId>{a2}));
+        QCOMPARE(w.windowOfPane(a2), second);
+        QVERIFY(!w.validate());
+        QVERIFY(!w.movePaneToNewTab(a2, second));  // it already has a tab of its own there
+        // Back next to the other pane, above it: its tab closes.
+        const auto back = w.movePaneNextTo(a2, a.pane, SplitDirection::Horizontal, true);
+        QVERIFY(back && back->fromClosed && !back->created);
+        QCOMPARE(w.paneOrder(a.tab), (std::vector<PaneId>{a2, a.pane}));
+        QCOMPARE(w.tab(a.tab)->root->direction, SplitDirection::Horizontal);
+        QCOMPARE(w.activePane(first), a2);
+        QCOMPARE(w.activeTabId(second), kNoId);
+        QVERIFY(!w.validate());
+        // Inside one tab: the pane changes sides.
+        QVERIFY(w.movePaneNextTo(a2, a.pane, SplitDirection::Vertical, false));
+        QCOMPARE(w.paneOrder(a.tab), (std::vector<PaneId>{a.pane, a2}));
+        QVERIFY(!w.movePaneNextTo(a2, a2, SplitDirection::Vertical));
+        QVERIFY(!w.movePaneNextTo(a2, 99, SplitDirection::Vertical));
+        QVERIFY(!w.validate());
+    }
+
+    void aFullTabTakesNoFurtherPane() {
+        Workspace w;
+        const auto full = w.createTab(local());
+        PaneId last = full.pane;
+        for (int i = 1; i < kMaxPanesPerTab; ++i) last = *w.splitPane(last, SplitDirection::Vertical, local());
+        const auto other = w.createTab(local());
+        QVERIFY(!w.movePaneNextTo(other.pane, full.pane, SplitDirection::Vertical));
+        QCOMPARE(w.tabs().size(), size_t(2));  // and nothing was lost
+        QVERIFY(!w.validate());
+        // Moving inside the full tab is fine: the number of panes stays.
+        QVERIFY(w.movePaneNextTo(last, full.pane, SplitDirection::Horizontal));
+        QVERIFY(!w.validate());
+    }
+
+    void randomOperationsKeepEveryInvariant() {
+        std::mt19937 rng(20261214);
+        const auto pick = [&rng](std::size_t n) { return static_cast<std::size_t>(rng() % n); };
+        for (int round = 0; round < 40; ++round) {
+            Workspace w;
+            std::set<PaneId> alive;
+            for (int step = 0; step < 250; ++step) {
+                std::vector<PaneId> panes(alive.begin(), alive.end());
+                const PaneId pane = panes.empty() ? kNoId : panes[pick(panes.size())];
+                const PaneId other = panes.empty() ? kNoId : panes[pick(panes.size())];
+                const WindowId window = w.windows()[pick(w.windows().size())].id;
+                const auto dir = pick(2) == 0 ? SplitDirection::Horizontal : SplitDirection::Vertical;
+                switch (pick(10)) {
+                    case 0:
+                    case 1: alive.insert(w.createTab(local(), pick(4), window).pane); break;
+                    case 2:
+                    case 3:
+                        if (const auto p = w.splitPane(pane, dir, saved("x"))) alive.insert(*p);
+                        break;
+                    case 4: (void)w.movePaneToNewTab(pane, window, pick(4)); break;
+                    case 5: (void)w.movePaneNextTo(pane, other, dir, pick(2) == 0); break;
+                    case 6:
+                        if (pane != kNoId) (void)w.moveTabToWindow(w.pane(pane)->tab, window, pick(4));
+                        break;
+                    case 7: (void)w.addWindow(); break;
+                    case 8: (void)w.removeWindow(window); break;
+                    case 9:
+                        if (pick(2) == 0 && pane != kNoId) {
+                            for (PaneId gone : w.closeTab(w.pane(pane)->tab)) alive.erase(gone);
+                        } else if (w.closePane(pane)) {
+                            alive.erase(pane);
+                        }
+                        break;
+                }
+                const auto problem = w.validate();
+                QVERIFY2(!problem, problem ? problem->c_str() : "");
+                // No operation but closing loses a pane, and ids stay what they were.
+                QCOMPARE(w.paneCount(), alive.size());
+                for (PaneId id : alive) QVERIFY(w.pane(id) != nullptr);
+            }
+            const auto snap = w.snapshot(false);
+            QCOMPARE(snap.windows.size(), w.windows().size());
+        }
+    }
+
+    void windowsRoundTripAndVersion1IsOneWindow() {
+        Workspace w;
+        (void)w.createTab(saved("s1", "One"));
+        const WindowId second = *w.addWindow();
+        (void)w.createTab(saved("s2", "Two"), std::nullopt, second);
+        (void)w.createTab(local("cmd"), std::nullopt, second);
+        auto snap = w.snapshot(true);
+        QCOMPARE(snap.windows.size(), size_t(2));
+        snap.windows[1].geometry = "AdnQywADAAA=";
+        snap.windows[1].alwaysOnTop = true;
+        std::string error;
+        const auto back = workspaceFromJson(toJson(snap), &error);
+        QVERIFY2(back, error.c_str());
+        QCOMPARE(back->windows.size(), size_t(2));
+        QCOMPARE(back->activeWindow, 1);
+        QCOMPARE(back->windows[0].tabs.size(), size_t(1));
+        QCOMPARE(back->windows[1].tabs.size(), size_t(2));
+        QCOMPARE(back->windows[1].activeTab, 1);
+        QCOMPARE(back->windows[1].geometry, std::string("AdnQywADAAA="));
+        QVERIFY(back->windows[1].alwaysOnTop && !back->windows[0].alwaysOnTop);
+        // What 1.0 stored.
+        const auto old = workspaceFromJson(
+            R"({"version":1,"activeTab":1,"tabs":[{"activeLeaf":0,"layout":{"type":"local","shell":"cmd","title":"a"}},{"activeLeaf":0,"layout":{"type":"saved","session":"s9","title":"b"}}]})",
+            &error);
+        QVERIFY2(old, error.c_str());
+        QCOMPARE(old->windows.size(), size_t(1));
+        QCOMPARE(old->windows[0].activeTab, 1);
+        QCOMPARE(old->tabCount(), 2);
+        // Positions are opaque data of limited size; a huge one is dropped, not kept.
+        snap.windows[0].geometry.assign(kMaxGeometryChars + 1, 'A');
+        const auto capped = workspaceFromJson(toJson(snap), &error);
+        QVERIFY(capped && capped->windows[0].geometry.empty());
     }
 
     void singleTabSnapshotRoundTripsForReopen() {

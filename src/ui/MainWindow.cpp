@@ -34,6 +34,7 @@
 #include <QHeaderView>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include "app/Settings.h"
 #include "common/Logger.h"
@@ -70,6 +71,7 @@
 #include "ui/AboutDialog.h"
 #include "ui/Preferences.h"
 #include "app/Version.h"
+#include "ui/WindowManager.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalView.h"
 #ifdef ST_HAVE_SSH
@@ -90,22 +92,38 @@ Placement toPlacement(int mode) {
 
 MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(parent), m_settings(settings) {
     installAppStyle();
+    {
+        // Customised shortcuts (settings.ini [shortcuts]). Invalid, reserved or conflicting entries fall back to defaults.
+        QStringList rejected;
+        setActiveShortcuts(ShortcutMap::fromOverrides(m_settings.shortcutOverrides(), &rejected));
+        for (const QString& r : rejected) ST_WARN("ui", "ignored shortcut setting: {}", r.toStdString());
+    }
+    installDialogKeyboardRules();  // Tab leaves text fields and tables in every dialog (Phase 12)
+    m_owned = std::make_unique<WindowManager>(settings, this);
+    m_app = m_owned.get();
+    m_window = m_app->controller().workspace().activeWindowId();
+    build();
+    restoreGeometry(m_settings.windowGeometry());
+    restoreState(m_settings.windowState());
+}
+
+MainWindow::MainWindow(WindowManager& app, WindowId window) : m_settings(app.settings()), m_app(&app), m_window(window) {
+    build();
+    restoreState(m_settings.windowState());  // the arrangement of docks and bars, not the position
+}
+
+void MainWindow::build() {
     setWindowTitle(tr("SecureTerminal"));
     resize(1100, 700);
 
-    m_shells = st::shell::discoverShells(st::shell::systemDiscoveryEnvironment());
-
-    m_controller = new WorkspaceController(this);
-    m_controller->setShells(m_shells);
-    m_controller->setDialogParent(this);
-    m_view = new WorkspaceView(*m_controller, this);
+    m_controller = &m_app->controller();
+    m_shells = m_controller->shells();
+    m_view = new WorkspaceView(*m_controller, this, m_window);
     setCentralWidget(m_view);
 
 #ifdef ST_HAVE_SSH
     // SFTP browsers live in a dock of their own (they are not terminal panes) and have their own controller.
-    m_sftp = new SftpController(this);
-    m_sftp->setDialogParent(this);
-    m_sftp->setHostKeyProvider([this] { return m_controller->hostKeyStore(); });
+    m_sftp = &m_app->sftp();
     m_sftpTabs = new QTabWidget(this);
     m_sftpTabs->setTabsClosable(true);
     m_sftpTabs->setDocumentMode(true);
@@ -115,13 +133,10 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     addDockWidget(Qt::BottomDockWidgetArea, m_sftpDock);
     m_sftpDock->hide();
     connect(m_sftp, &SftpController::opened, this, [this](SftpController::Id id, SftpBrowser* browser, const QString& title) {
+        if (m_app->activeWindow() != this) return;  // it opens in the window it was asked for in
         browser->setProperty("sftpId", static_cast<qulonglong>(id));
         browser->remoteEditor()->setEditorProgram(m_settings.uiOptions().remoteEditor);
-        const int index = m_sftpTabs->addTab(browser, title);
-        m_sftpTabs->setCurrentIndex(index);
-        m_sftpDock->show();
-        m_sftpDock->raise();
-        connect(browser, &SftpBrowser::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
+        addSftpTab(browser, title);
     });
     connect(m_sftp, &SftpController::closed, this, [this](SftpController::Id id) {
         for (int i = 0; i < m_sftpTabs->count(); ++i) {
@@ -134,12 +149,12 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
             m_sftpDock->hide();
         }
     });
-    connect(m_sftp, &SftpController::errorOccurred, this, [this](const QString& m) { statusBar()->showMessage(m, 12000); });
+    connect(m_sftp, &SftpController::errorOccurred, this, [this](const QString& m) {
+        if (m_app->activeWindow() == this) statusBar()->showMessage(m, 12000);
+    });
 
     // Port forwarding is its own subsystem with its own dock (not a terminal pane, not part of the workspace model).
-    m_forwarding = new ForwardingController(this);
-    m_forwarding->setDialogParent(this);
-    m_forwarding->setHostKeyProvider([this] { return m_controller->hostKeyStore(); });
+    m_forwarding = &m_app->forwarding();
     m_fwdTabs = new QTabWidget(this);
     m_fwdTabs->setTabsClosable(true);
     m_fwdTabs->setDocumentMode(true);
@@ -149,17 +164,15 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     addDockWidget(Qt::BottomDockWidgetArea, m_fwdDock);
     m_fwdDock->hide();
     connect(m_forwarding, &ForwardingController::opened, this, [this](const QString& sessionId, ForwardingView* view, const QString& title) {
-        int index = -1;
-        for (int i = 0; i < m_fwdTabs->count(); ++i) {
-            if (m_fwdTabs->widget(i)->property("sessionId").toString() == sessionId) index = i;
+        // One view per session: asked for again, it comes to the window that asks.
+        if (m_app->activeWindow() != this) {
+            const int elsewhere = m_fwdTabs->indexOf(view);
+            if (elsewhere >= 0) m_fwdTabs->removeTab(elsewhere);
+            if (m_fwdTabs->count() == 0) m_fwdDock->hide();
+            return;
         }
-        if (index < 0) {
-            view->setProperty("sessionId", sessionId);
-            index = m_fwdTabs->addTab(view, title);
-        }
-        m_fwdTabs->setCurrentIndex(index);
-        m_fwdDock->show();
-        m_fwdDock->raise();
+        view->setProperty("sessionId", sessionId);
+        addForwardingTab(view, title);
     });
     connect(m_forwarding, &ForwardingController::closed, this, [this](const QString& sessionId) {
         for (int i = 0; i < m_fwdTabs->count(); ++i) {
@@ -170,29 +183,18 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
         }
         if (m_fwdTabs->count() == 0) m_fwdDock->hide();
     });
-    connect(m_forwarding, &ForwardingController::errorOccurred, this, [this](const QString& m) { statusBar()->showMessage(m, 12000); });
+    connect(m_forwarding, &ForwardingController::errorOccurred, this, [this](const QString& m) {
+        if (m_app->activeWindow() == this) statusBar()->showMessage(m, 12000);
+    });
     connect(m_fwdTabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
         m_forwarding->close(m_fwdTabs->widget(index)->property("sessionId").toString());
     });
     connect(m_sftpTabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        claim();
         m_sftp->requestClose(m_sftpTabs->widget(index)->property("sftpId").toULongLong());  // asks about unsaved edits (Phase 13)
     });
     buildTransfersDock();
 #endif
-    // X/Y/ZMODEM: modal questions for every terminal; ZMODEM auto-detection (offers only) is a remembered choice.
-    m_controller->setTransferDialogs(TerminalTransferDialogs::defaults(this));
-    // Preferences from settings.ini (Phase 11: these were in the Windows registry before; they are not carried over).
-    {
-        const auto options = m_settings.uiOptions();
-        m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
-        Preferences::instance().setConfirmMultilinePaste(options.confirmMultilinePaste);
-        Preferences::instance().setDownloadFolder(options.downloadFolder);
-        Preferences::instance().setTerminalPadding(options.terminalPadding);
-        // "Don't ask again" in a paste confirmation changes the preference: stored here.
-        connect(&Preferences::instance(), &Preferences::changed, this, [this] {
-            m_settings.setConfirmMultilinePaste(Preferences::instance().confirmMultilinePaste());
-        });
-    }
 
     m_status = new QLabel(this);
     statusBar()->addPermanentWidget(m_status);
@@ -205,34 +207,33 @@ MainWindow::MainWindow(app::Settings& settings, QWidget* parent) : QMainWindow(p
     m_stressTimer.setInterval(0);
     connect(&m_stressTimer, &QTimer::timeout, this, &MainWindow::produceStressFrame);
 
-    {
-        // Customised shortcuts (settings.ini [shortcuts]). Invalid, reserved or conflicting entries fall back to defaults.
-        QStringList rejected;
-        setActiveShortcuts(ShortcutMap::fromOverrides(m_settings.shortcutOverrides(), &rejected));
-        for (const QString& r : rejected) ST_WARN("ui", "ignored shortcut setting: {}", r.toStdString());
-    }
-    installDialogKeyboardRules();  // Tab leaves text fields and tables in every dialog (Phase 12)
     buildActions();
     buildMenus();
     buildToolBar();
     buildHelpMenu();
     connectController();
     updateActions();
-    restoreGeometry(m_settings.windowGeometry());
-    restoreState(m_settings.windowState());
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() { m_owned.reset(); }
 
-int MainWindow::tabCount() const { return static_cast<int>(m_controller->workspace().tabs().size()); }
+PaneId MainWindow::activePane() const { return m_controller->workspace().activePane(m_window); }
+TabId MainWindow::activeTab() const { return m_controller->workspace().activeTabId(m_window); }
+ActiveTerminal* MainWindow::currentTerminal() const { return m_controller->terminal(activePane()); }
+
+void MainWindow::claim() {
+    if (!m_released) m_controller->setActiveWindow(m_window);
+}
+
+int MainWindow::tabCount() const { return static_cast<int>(m_controller->workspace().windowTabs(m_window).size()); }
 
 TerminalView* MainWindow::currentView() const {
-    const ActiveTerminal* t = m_controller->activeTerminal();
+    const ActiveTerminal* t = currentTerminal();
     return t != nullptr ? t->view() : nullptr;
 }
 
 TerminalTransfer* MainWindow::currentTransfer() const {
-    const ActiveTerminal* t = m_controller->activeTerminal();
+    const ActiveTerminal* t = currentTerminal();
     return t != nullptr ? t->transfer() : nullptr;
 }
 
@@ -242,10 +243,9 @@ void MainWindow::buildTransfersDock() {
     auto* panel = new QWidget(this);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(2, 2, 2, 2);
-    m_xferModel = new st::sftp::SftpTransferModel(panel);
     m_xferView = new QTableView(panel);
     m_xferView->setObjectName(QStringLiteral("terminalTransferView"));
-    m_xferView->setModel(m_xferModel);
+    m_xferView->setModel(terminalTransferModel());
     m_xferView->setItemDelegate(new TransferProgressDelegate(m_xferView));
     m_xferView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_xferView->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -264,7 +264,7 @@ void MainWindow::buildTransfersDock() {
     layout->addLayout(buttons);
     layout->addWidget(m_xferView);
     connect(cancel, &QPushButton::clicked, this, &MainWindow::cancelSelectedTerminalTransfers);
-    connect(clear, &QPushButton::clicked, this, [this] { m_xferModel->clearFinished(); });
+    connect(clear, &QPushButton::clicked, this, [this] { terminalTransferModel()->clearFinished(); });
     m_xferDock = new QDockWidget(tr("Terminal Transfers"), this);
     m_xferDock->setObjectName(QStringLiteral("terminalTransfersDock"));
     m_xferDock->setWidget(panel);
@@ -274,37 +274,45 @@ void MainWindow::buildTransfersDock() {
     tabifyDockWidget(m_sftpDock, m_fwdDock);
     tabifyDockWidget(m_sftpDock, m_xferDock);
     m_xferDock->hide();
-    connect(m_controller, &WorkspaceController::transferProgress, this, [this](PaneId pane, const st::sftp::TransferProgress& p) {
-        const bool fresh = m_xferModel->find(p.id) == nullptr;
-        m_xferPanes[p.id] = pane;
-        m_xferModel->update(p);
-        if (fresh) {
-            m_xferDock->show();
-            m_xferDock->raise();
-        }
-    });
+}
+
+st::sftp::SftpTransferModel* MainWindow::terminalTransferModel() const noexcept { return m_app->transferModel(); }
+
+void MainWindow::showTerminalTransfers() {
+    m_xferDock->show();
+    m_xferDock->raise();
 }
 
 void MainWindow::cancelSelectedTerminalTransfers() {
+    const st::sftp::SftpTransferModel* model = terminalTransferModel();
     QList<QModelIndex> rows = m_xferView->selectionModel() != nullptr ? m_xferView->selectionModel()->selectedRows() : QList<QModelIndex>{};
-    if (rows.isEmpty() && m_xferModel->rowCount() == 1) rows.push_back(m_xferModel->index(0, 0));
-    for (const QModelIndex& index : rows) {
-        const auto id = m_xferModel->idAt(index.row());
-        const auto it = m_xferPanes.find(id);
-        if (it == m_xferPanes.end()) continue;
-        ActiveTerminal* term = m_controller->terminal(it->second);
-        if (term != nullptr && term->transfer()->progress().id == id) term->transfer()->cancel();
-    }
+    if (rows.isEmpty() && model->rowCount() == 1) rows.push_back(model->index(0, 0));
+    for (const QModelIndex& index : rows) m_app->cancelTransfer(model->idAt(index.row()));
+}
+
+void MainWindow::addSftpTab(QWidget* browser, const QString& title) {
+    m_sftpTabs->setCurrentIndex(m_sftpTabs->addTab(browser, title));
+    m_sftpDock->show();
+    m_sftpDock->raise();
+    connect(static_cast<SftpBrowser*>(browser), &SftpBrowser::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
+}
+
+void MainWindow::addForwardingTab(QWidget* view, const QString& title) {
+    int index = m_fwdTabs->indexOf(view);
+    if (index < 0) index = m_fwdTabs->addTab(view, title);
+    m_fwdTabs->setCurrentIndex(index);
+    m_fwdDock->show();
+    m_fwdDock->raise();
 }
 #endif
 
 st::conn::SerialTransport* MainWindow::currentSerial() const {
-    const ActiveTerminal* t = m_controller->activeTerminal();
+    const ActiveTerminal* t = currentTerminal();
     return t != nullptr ? qobject_cast<st::conn::SerialTransport*>(t->streamTransport()) : nullptr;
 }
 
 TerminalSession* MainWindow::currentSession() const {
-    const ActiveTerminal* t = m_controller->activeTerminal();
+    const ActiveTerminal* t = currentTerminal();
     return t != nullptr ? t->session() : nullptr;
 }
 
@@ -322,7 +330,10 @@ QAction* MainWindow::addAction(ActionId id, std::function<void()> handler) {
     if (def.installAsShortcut) {
         QMainWindow::addAction(a);  // active even when the menu is not open
     }
-    connect(a, &QAction::triggered, this, [h = std::move(handler)] { h(); });
+    connect(a, &QAction::triggered, this, [this, h = std::move(handler)] {
+        claim();
+        h();
+    });
     m_actions[static_cast<int>(id)] = a;
     applyShortcut(id);
     return a;
@@ -347,19 +358,21 @@ void MainWindow::openShortcutEditor() {
     setActiveShortcuts(dialog.result());
     m_settings.setShortcutOverrides(dialog.result().overrides());
     m_settings.sync();
-    for (const ActionDef& d : actionDefs()) applyShortcut(d.id);
+    for (MainWindow* w : m_app->windows()) {
+        for (const ActionDef& d : actionDefs()) w->applyShortcut(d.id);
+    }
     statusBar()->showMessage(tr("Keyboard shortcuts updated"), 5000);
 }
 
 void MainWindow::buildActions() {
     WorkspaceController* c = m_controller;
-    const auto activeTab = [c] { return c->workspace().activeTabId(); };
+    const auto activeTab = [this] { return this->activeTab(); };
 
     addAction(ActionId::NewTab, [this] { m_controller->openLocal({}); });
     addAction(ActionId::CloseTab, [c, activeTab] { c->closeTab(activeTab()); });
-    addAction(ActionId::CloseTabIfEnded, [c, activeTab] {
+    addAction(ActionId::CloseTabIfEnded, [this, c, activeTab] {
         // Ctrl+W belongs to the shell while the session lives (readline delete-word, vim window prefix).
-        const Pane* p = c->workspace().pane(c->workspace().activePane());
+        const Pane* p = c->workspace().pane(activePane());
         if (p != nullptr && !isLive(p->status)) {
             c->closeTab(activeTab());
         }
@@ -373,17 +386,31 @@ void MainWindow::buildActions() {
         if (const auto i = c->workspace().tabIndex(activeTab())) c->moveTab(activeTab(), static_cast<int>(*i) + 1);
     });
     addAction(ActionId::ReopenTab, [c] { c->reopenClosedTab(); });
-    addAction(ActionId::RenameTab, [this] { promptRename(m_controller->workspace().activeTabId()); });
+    addAction(ActionId::RenameTab, [this] { promptRename(this->activeTab()); });
     for (int i = 0; i < 9; ++i) {
         addAction(static_cast<ActionId>(static_cast<int>(ActionId::SelectTab1) + i), [c, i] { c->activateTabAt(i); });
     }
     addAction(ActionId::SplitHorizontal, [c] { c->splitActivePane(SplitDirection::Horizontal); });
     addAction(ActionId::SplitVertical, [c] { c->splitActivePane(SplitDirection::Vertical); });
-    addAction(ActionId::ClosePane, [c] { c->closeActivePane(); });
+    addAction(ActionId::ClosePane, [this, c] { c->closePane(activePane()); });
+    // Windows, moving and cloning (Phase 15).
+    using CloneTo = WorkspaceController::CloneTo;
+    addAction(ActionId::NewWindow, [this] { m_app->newWindow(); });
+    addAction(ActionId::CloseWindow, [this] { close(); });
+    addAction(ActionId::MoveTabToNewWindow, [c, activeTab] { c->moveTabToNewWindow(activeTab()); });
+    addAction(ActionId::MovePaneToNewTab, [this, c] { c->movePaneToNewTab(activePane()); });
+    addAction(ActionId::MovePaneToNewWindow, [this, c] { c->movePaneToNewWindow(activePane()); });
+    addAction(ActionId::CloneTab, [this, c] { c->clone(activePane(), CloneTo::NewTab); });
+    addAction(ActionId::CloneSplit, [this, c] { c->clone(activePane(), CloneTo::Split); });
+    addAction(ActionId::CloneWindow, [this, c] { c->clone(activePane(), CloneTo::NewWindow); });
+    addAction(ActionId::FullScreen, [this] { setFullScreen(!isFullScreen()); });
+    addAction(ActionId::AlwaysOnTop, [this] { setAlwaysOnTop(!m_alwaysOnTop); });
+    action(ActionId::FullScreen)->setCheckable(true);
+    action(ActionId::AlwaysOnTop)->setCheckable(true);
     addAction(ActionId::FocusNextPane, [c] { c->focusNextPane(true); });
     addAction(ActionId::FocusPreviousPane, [c] { c->focusNextPane(false); });
     addAction(ActionId::QuickConnect, [this] { quickConnect(); });
-    addAction(ActionId::Reconnect, [c] { c->reconnect(c->workspace().activePane()); });
+    addAction(ActionId::Reconnect, [this, c] { c->reconnect(activePane()); });
 #ifdef ST_HAVE_SSH
     addAction(ActionId::OpenSftp, [this] { openSftpForActivePane(); });
 #else
@@ -418,7 +445,7 @@ void MainWindow::buildActions() {
     addAction(ActionId::TransferCancel, [this] { if (auto* t = currentTransfer()) t->cancel(); });
     addAction(ActionId::MacroRecord, [this] { startMacroRecording(); });
     addAction(ActionId::MacroStopRecording, [this] { stopMacroRecording(); });
-    addAction(ActionId::MacroCancel, [this] { m_controller->cancelMacro(m_controller->workspace().activePane()); });
+    addAction(ActionId::MacroCancel, [this] { m_controller->cancelMacro(activePane()); });
     addAction(ActionId::MacroManage, [this] { openMacroManager(); });
     addAction(ActionId::ToggleButtonBar, [this] {
         if (m_buttonBar == nullptr) return;
@@ -450,7 +477,7 @@ QList<QAction*> MainWindow::paletteActions() const {
 }
 
 std::optional<std::pair<std::string, QString>> MainWindow::activeSavedSession() const {
-    const Pane* p = m_controller->workspace().pane(m_controller->workspace().activePane());
+    const Pane* p = m_controller->workspace().pane(activePane());
     if (p == nullptr || p->kind != st::workspace::PaneKind::Saved || m_manager == nullptr) return std::nullopt;
     auto s = m_manager->getSession(p->savedSessionId);
     if (!s.ok()) return std::nullopt;
@@ -458,7 +485,7 @@ std::optional<std::pair<std::string, QString>> MainWindow::activeSavedSession() 
 }
 
 void MainWindow::startMacroRecording() {
-    if (!m_controller->startRecording(m_controller->workspace().activePane())) {
+    if (!m_controller->startRecording(activePane())) {
         statusBar()->showMessage(tr("Recording needs a connected pane (and only one recording runs at a time)."), 8000);
     } else {
         statusBar()->showMessage(tr("Recording what you type in this pane. Answers to password prompts are never recorded."), 8000);
@@ -559,6 +586,7 @@ void MainWindow::buildToolBar() {
 void MainWindow::buildMenus() {
     auto* fileMenu = menuBar()->addMenu(tr("&File"));
     fileMenu->addAction(action(ActionId::NewTab));
+    fileMenu->addAction(action(ActionId::NewWindow));
     m_newShellMenu = fileMenu->addMenu(tr("New &Local Terminal"));
     if (m_shells.empty()) {
         m_newShellMenu->addAction(tr("No shells found"))->setEnabled(false);
@@ -566,7 +594,10 @@ void MainWindow::buildMenus() {
     for (const auto& shell : m_shells) {
         const QString name = QString::fromStdWString(shell.displayName);
         const QString path = QString::fromStdWString(shell.executablePath);
-        QAction* a = m_newShellMenu->addAction(name, this, [this, path] { m_controller->openLocal(path); });
+        QAction* a = m_newShellMenu->addAction(name, this, [this, path] {
+            claim();
+            m_controller->openLocal(path);
+        });
         a->setToolTip(path);
     }
     fileMenu->addAction(action(ActionId::QuickConnect));
@@ -575,8 +606,12 @@ void MainWindow::buildMenus() {
     fileMenu->addSeparator();
     fileMenu->addAction(action(ActionId::CloseTab));
     fileMenu->addAction(action(ActionId::ClosePane));
+    fileMenu->addAction(action(ActionId::CloseWindow));
     fileMenu->addSeparator();
-    fileMenu->addAction(tr("E&xit"), QKeySequence(Qt::ALT | Qt::Key_F4), qApp, &QApplication::closeAllWindows);
+    fileMenu->addAction(tr("E&xit"), this, [this] {
+        claim();
+        m_app->quit();
+    });
 
     auto* editMenu = menuBar()->addMenu(tr("&Edit"));
     editMenu->addAction(action(ActionId::Copy));
@@ -589,8 +624,8 @@ void MainWindow::buildMenus() {
     auto* copyOnSelect = editMenu->addAction(tr("Copy on S&elect"));
     copyOnSelect->setCheckable(true);
     connect(copyOnSelect, &QAction::toggled, this, [this](bool on) {
-        for (const auto& tab : m_controller->workspace().tabs()) {
-            for (PaneId p : m_controller->workspace().paneOrder(tab->id)) {
+        for (TabId tab : m_controller->workspace().windowTabs(m_window)) {
+            for (PaneId p : m_controller->workspace().paneOrder(tab)) {
                 if (const ActiveTerminal* t = m_controller->terminal(p)) {
                     t->view()->setCopyOnSelect(on);
                 }
@@ -598,11 +633,22 @@ void MainWindow::buildMenus() {
         }
     });
 
+    auto* viewMenu = menuBar()->addMenu(tr("&View"));
+    viewMenu->addAction(action(ActionId::FullScreen));
+    viewMenu->addAction(action(ActionId::AlwaysOnTop));
+
     auto* tabMenu = menuBar()->addMenu(tr("&Tab"));
     tabMenu->addAction(action(ActionId::NextTab));
     tabMenu->addAction(action(ActionId::PreviousTab));
     tabMenu->addAction(action(ActionId::MoveTabLeft));
     tabMenu->addAction(action(ActionId::MoveTabRight));
+    tabMenu->addAction(action(ActionId::MoveTabToNewWindow));
+    auto* tabToWindow = tabMenu->addMenu(tr("Move Tab to &Window"));
+    connect(tabToWindow, &QMenu::aboutToShow, this, [this, tabToWindow] { fillMoveTabMenu(tabToWindow, activeTab()); });
+    fillMoveTabMenu(tabToWindow, kNoId);
+    tabMenu->addSeparator();
+    tabMenu->addAction(action(ActionId::CloneTab));
+    tabMenu->addAction(action(ActionId::CloneWindow));
     tabMenu->addSeparator();
     tabMenu->addAction(action(ActionId::RenameTab));
     tabMenu->addAction(action(ActionId::ReopenTab));
@@ -614,7 +660,14 @@ void MainWindow::buildMenus() {
     auto* paneMenu = menuBar()->addMenu(tr("&Pane"));
     paneMenu->addAction(action(ActionId::SplitHorizontal));
     paneMenu->addAction(action(ActionId::SplitVertical));
+    paneMenu->addAction(action(ActionId::CloneSplit));
     paneMenu->addAction(action(ActionId::ClosePane));
+    paneMenu->addSeparator();
+    paneMenu->addAction(action(ActionId::MovePaneToNewTab));
+    paneMenu->addAction(action(ActionId::MovePaneToNewWindow));
+    auto* paneToTab = paneMenu->addMenu(tr("Move Pane to &Tab"));
+    connect(paneToTab, &QMenu::aboutToShow, this, [this, paneToTab] { fillMovePaneMenu(paneToTab, activePane()); });
+    fillMovePaneMenu(paneToTab, kNoId);
     paneMenu->addSeparator();
     paneMenu->addAction(action(ActionId::FocusNextPane));
     paneMenu->addAction(action(ActionId::FocusPreviousPane));
@@ -661,9 +714,9 @@ void MainWindow::buildMenus() {
     auto* broadcastMenu = menuBar()->addMenu(tr("&Broadcast Input"));
     m_broadcastGroup = new QActionGroup(this);
     m_broadcastGroup->setExclusive(true);
-    const std::array<std::pair<BroadcastMode, QString>, 4> modes = {{{BroadcastMode::Disabled, tr("Disabled")},
+    const std::array<std::pair<BroadcastMode, QString>, 5> modes = {{{BroadcastMode::Disabled, tr("Disabled")},
         {BroadcastMode::ActivePane, tr("Active Pane")}, {BroadcastMode::SelectedPanes, tr("Selected Panes...")},
-        {BroadcastMode::EntireWorkspace, tr("Entire Workspace")}}};
+        {BroadcastMode::EntireWorkspace, tr("This Window")}, {BroadcastMode::AllWindows, tr("All Windows")}}};
     for (std::size_t i = 0; i < modes.size(); ++i) {
         QAction* modeAction = broadcastMenu->addAction(modes[i].second);
         modeAction->setCheckable(true);
@@ -795,41 +848,47 @@ void MainWindow::openOptions() {
 }
 
 void MainWindow::applyOptions(const OptionsDialog::Values& values) {
-    // Stored first, then applied to everything running: nothing waits for a restart.
-    m_settings.setUiOptions(values.ui);
-    m_settings.sync();
-    m_controller->setTransferAutoDetect(values.ui.zmodemAutoDetect);
+    m_app->applyOptions(values);
+    statusBar()->showMessage(tr("Options saved."), 5000);
+}
+
+void MainWindow::optionsChanged(const OptionsDialog::Values& values) {
     if (m_xferAutoDetect != nullptr) {
         const QSignalBlocker block(m_xferAutoDetect);
         m_xferAutoDetect->setChecked(values.ui.zmodemAutoDetect);
     }
-    Preferences::instance().setDownloadFolder(values.ui.downloadFolder);
-    Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
-    Preferences::instance().setTerminalPadding(values.ui.terminalPadding);
-    if (m_buttonBar != nullptr) m_buttonBar->setVisible(values.ui.buttonBarVisible);
-#ifdef ST_HAVE_SSH
-    for (const auto id : m_sftp->ids()) {
-        if (SftpBrowser* b = m_sftp->browser(id)) b->remoteEditor()->setEditorProgram(values.ui.remoteEditor);
-    }
-#endif
-    st::log::logger().setLevel(values.ui.logLevel);
-    if (!values.ui.warnBeforeBroadcast) m_broadcastConfirmationShown = false;
-    if (values.app) {
+    if (m_buttonBar != nullptr && !m_beforeFullScreen) m_buttonBar->setVisible(values.ui.buttonBarVisible);
+    if (m_beforeFullScreen) m_beforeFullScreen->buttonBar = values.ui.buttonBarVisible;
+    if (values.app && m_startupActions[0] != nullptr) {
         // Startup behaviour and the default shell apply to the next start and the next new terminal; the default
         // profile to the next new terminal (open ones keep theirs). The Sessions > Startup menu shows the same value.
-        if (m_startupActions[0] != nullptr) {
-            const int mode = values.app->restoreWorkspaceAtStartup ? 2 : values.app->openLocalShellAtStartup ? 0 : 1;
-            m_startupActions[static_cast<std::size_t>(mode)]->setChecked(true);
-        }
+        const int mode = values.app->restoreWorkspaceAtStartup ? 2 : values.app->openLocalShellAtStartup ? 0 : 1;
+        m_startupActions[static_cast<std::size_t>(mode)]->setChecked(true);
     }
     updateActions();
-    statusBar()->showMessage(tr("Options saved."), 5000);
 }
 
 void MainWindow::connectController() {
     WorkspaceController* c = m_controller;
-    connect(c, &WorkspaceController::message, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
-    connect(c, &WorkspaceController::errorOccurred, this, [this](const QString& m) { statusBar()->showMessage(m, 12000); });
+    // Messages appear in the window the user works in.
+    connect(c, &WorkspaceController::message, this, [this](const QString& m) {
+        if (m_app->activeWindow() == this) statusBar()->showMessage(m, 8000);
+    });
+    connect(c, &WorkspaceController::errorOccurred, this, [this](const QString& m) {
+        if (m_app->activeWindow() == this) statusBar()->showMessage(m, 12000);
+    });
+    connect(c, &WorkspaceController::loggingRequested, this, [this, c](PaneId pane, WorkspaceController::LogCommand command) {
+        const ActiveTerminal* t = c->terminal(pane);
+        if (t == nullptr || c->workspace().windowOfPane(pane) != m_window) return;
+        switch (command) {
+            case WorkspaceController::LogCommand::Start: startLogging(t->session()); break;
+            case WorkspaceController::LogCommand::TogglePause: toggleLoggingPause(t->session()); break;
+            case WorkspaceController::LogCommand::Stop: stopLogging(t->session()); break;
+        }
+    });
+    connect(c, &WorkspaceController::paneMenuRequested, this, [this, c](PaneId pane, QMenu* menu) {
+        if (c->workspace().windowOfPane(pane) == m_window) addPaneCommands(menu, pane, false);
+    });
     const auto refresh = [this] {
         updateActions();
         updateWindowTitle();
@@ -839,10 +898,8 @@ void MainWindow::connectController() {
     connect(c, &WorkspaceController::tabAppearanceChanged, this, refresh);
     connect(c, &WorkspaceController::tabRemoved, this, refresh);
     connect(c, &WorkspaceController::tabAdded, this, refresh);
-    connect(c, &WorkspaceController::tabAdded, this, [this](TabId tab) { connectTerminalLoggingActions(tab); });
-    connect(c, &WorkspaceController::layoutChanged, this, [this](TabId tab) { connectTerminalLoggingActions(tab); });
-    connect(c, &WorkspaceController::activePaneChanged, this,
-            [this](TabId tab, PaneId) { connectTerminalLoggingActions(tab); });
+    connect(c, &WorkspaceController::tabWindowChanged, this, refresh);
+    connect(c, &WorkspaceController::activeWindowChanged, this, refresh);
     connect(c, &WorkspaceController::broadcastInputSuppressed, this,
             [this](const QString& message) { statusBar()->showMessage(message, 10000); });
     connect(c, &WorkspaceController::broadcastModeChanged, this, [this](BroadcastMode) { updateStatus(); });
@@ -853,13 +910,22 @@ void MainWindow::connectController() {
     connect(c, &WorkspaceController::paneStatusChanged, this, [this](PaneId, PaneStatus) { updateActions(); });
     connect(m_view, &WorkspaceView::tabContextMenuRequested, this, &MainWindow::showTabMenu);
     connect(m_view, &WorkspaceView::tabRenameRequested, this, &MainWindow::promptRename);
+    connect(m_view, &WorkspaceView::paneContextMenuRequested, this, &MainWindow::showPaneMenu);
 }
 
 void MainWindow::updateActions() {
     const Workspace& ws = m_controller->workspace();
-    const bool any = !ws.tabs().empty();
-    const bool multiTab = ws.tabs().size() > 1;
-    const PaneId active = ws.activePane();
+    const std::size_t tabs = ws.windowTabs(m_window).size();
+    const bool any = tabs > 0;
+    const bool multiTab = tabs > 1;
+    const PaneId active = activePane();
+    const bool multiPane = any && ws.paneOrder(activeTab()).size() > 1;
+    action(ActionId::MoveTabToNewWindow)->setEnabled(multiTab);
+    action(ActionId::MovePaneToNewTab)->setEnabled(multiPane);
+    action(ActionId::MovePaneToNewWindow)->setEnabled(multiPane || multiTab);
+    for (ActionId id : {ActionId::CloneTab, ActionId::CloneSplit, ActionId::CloneWindow}) action(id)->setEnabled(m_controller->canClone(active));
+    action(ActionId::FullScreen)->setChecked(isFullScreen());
+    action(ActionId::AlwaysOnTop)->setChecked(m_alwaysOnTop);
     action(ActionId::CloseTab)->setEnabled(any);
     action(ActionId::ClosePane)->setEnabled(any);
     action(ActionId::NextTab)->setEnabled(multiTab);
@@ -869,8 +935,8 @@ void MainWindow::updateActions() {
     action(ActionId::RenameTab)->setEnabled(any);
     action(ActionId::SplitHorizontal)->setEnabled(any);
     action(ActionId::SplitVertical)->setEnabled(any);
-    action(ActionId::FocusNextPane)->setEnabled(any && ws.paneOrder(ws.activeTabId()).size() > 1);
-    action(ActionId::FocusPreviousPane)->setEnabled(any && ws.paneOrder(ws.activeTabId()).size() > 1);
+    action(ActionId::FocusNextPane)->setEnabled(multiPane);
+    action(ActionId::FocusPreviousPane)->setEnabled(multiPane);
     action(ActionId::Reconnect)->setEnabled(m_controller->canReconnect(active));
     action(ActionId::OpenSftp)->setEnabled(any);
     action(ActionId::ReopenTab)->setEnabled(m_controller->canReopenClosedTab());
@@ -966,7 +1032,7 @@ void MainWindow::startLogging(st::terminal::TerminalSession* requestedSession) {
                                                             : st::app::defaultTerminalLogFolder();
     const QString name = st::terminal::expandLogFileName(QString::fromStdString(profile.logFileTemplate),
                                                          owner != nullptr ? owner->logHost() : QString(),
-                                                         m_controller->tabTitle(m_controller->workspace().activeTabId()),
+                                                         m_controller->tabTitle(activeTab()),
                                                          QDateTime::currentDateTime());
     pathEdit->setText(st::terminal::uniqueLogPath(directory, name));
     const auto syncFormat = [format, timestamps] { timestamps->setEnabled(format->currentData().toInt() == 1); };
@@ -1014,7 +1080,7 @@ void MainWindow::setBroadcastModeFromUi(BroadcastMode mode) {
         m_controller->setBroadcastMode(mode);
         return;
     }
-    if (!m_broadcastConfirmationShown && m_settings.uiOptions().warnBeforeBroadcast) {
+    if (!m_app->broadcastConfirmed && m_settings.uiOptions().warnBeforeBroadcast) {
         QMessageBox dialog(QMessageBox::Warning, tr("Broadcast keyboard input"),
                            tr("Keyboard input and pasted text will be sent to multiple terminals. A mistaken command can affect every selected server. Password and verification prompts are detected heuristically and suppress broadcast; detection is not guaranteed."),
                            QMessageBox::Ok | QMessageBox::Cancel, this);
@@ -1024,7 +1090,7 @@ void MainWindow::setBroadcastModeFromUi(BroadcastMode mode) {
             m_broadcastActions[static_cast<std::size_t>(m_controller->broadcastMode())]->setChecked(true);
             return;
         }
-        m_broadcastConfirmationShown = true;
+        m_app->broadcastConfirmed = true;
         if (dontAsk->isChecked()) m_settings.setWarnBeforeBroadcast(false);
     }
     m_controller->setBroadcastMode(mode);
@@ -1043,8 +1109,9 @@ void MainWindow::chooseBroadcastPanes() {
     for (const auto& tab : m_controller->workspace().tabs()) {
         for (PaneId paneId : m_controller->workspace().paneOrder(tab->id)) {
             const Pane* pane = m_controller->workspace().pane(paneId);
-            auto* item = new QListWidgetItem(QStringLiteral("%1 — %2").arg(m_controller->tabTitle(tab->id),
-                pane != nullptr ? QString::fromStdString(pane->title) : tr("Terminal")), list);
+            QString text = QStringLiteral("%1 — %2").arg(m_controller->tabTitle(tab->id), pane != nullptr ? QString::fromStdString(pane->title) : tr("Terminal"));
+            if (m_controller->workspace().windows().size() > 1) text += tr(" (window %1)").arg(m_controller->windowNumber(tab->window));
+            auto* item = new QListWidgetItem(text, list);
             item->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(paneId));
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
             item->setCheckState(selectedSet.contains(paneId) ? Qt::Checked : Qt::Unchecked);
@@ -1074,22 +1141,8 @@ void MainWindow::chooseBroadcastPanes() {
     setBroadcastModeFromUi(BroadcastMode::SelectedPanes);
 }
 
-void MainWindow::connectTerminalLoggingActions(TabId tab) {
-    for (PaneId pane : m_controller->workspace().paneOrder(tab)) {
-        ActiveTerminal* terminal = m_controller->terminal(pane);
-        if (terminal == nullptr || terminal->view() == nullptr) continue;
-        TerminalView* view = terminal->view();
-        if (view->property("loggingActionsConnected").toBool()) continue;
-        view->setProperty("loggingActionsConnected", true);
-        auto* session = terminal->session();
-        connect(view, &TerminalView::startLoggingRequested, this, [this, session] { startLogging(session); });
-        connect(view, &TerminalView::toggleLoggingPauseRequested, this, [this, session] { toggleLoggingPause(session); });
-        connect(view, &TerminalView::stopLoggingRequested, this, [this, session] { stopLogging(session); });
-    }
-}
-
 void MainWindow::updateWindowTitle() {
-    const TabId tab = m_controller->workspace().activeTabId();
+    const TabId tab = activeTab();
     setWindowTitle(tab == kNoId ? tr("SecureTerminal") : tr("%1 - SecureTerminal").arg(m_controller->tabTitle(tab)));
 }
 
@@ -1100,16 +1153,20 @@ void MainWindow::showTabMenu(TabId tab, const QPoint& globalPos) {
         return;
     }
     QMenu menu(this);
-    menu.addAction(tr("New Tab"), this, [this] { m_controller->openLocal({}); });
+    menu.addAction(tr("New Tab"), this, [this] {
+        claim();
+        m_controller->openLocal({});
+    });
     menu.addAction(tr("Close Tab"), this, [this, tab] { m_controller->closeTab(tab); });
     auto* left = menu.addAction(tr("Close Tabs to Left"), this, [this, tab] { m_controller->closeTabsToLeft(tab); });
     left->setEnabled(ws.tabIndex(tab).value_or(0) > 0);
     auto* others = menu.addAction(tr("Close Other Tabs"), this, [this, tab] { m_controller->closeOtherTabs(tab); });
-    others->setEnabled(ws.tabs().size() > 1);
+    const std::size_t count = ws.windowTabs(m_window).size();
+    others->setEnabled(count > 1);
     auto* right = menu.addAction(tr("Close Tabs to Right"), this, [this, tab] { m_controller->closeTabsToRight(tab); });
-    right->setEnabled(ws.tabIndex(tab).value_or(0) + 1 < ws.tabs().size());
-    auto* all = menu.addAction(tr("Close All Tabs"), this, [this] { m_controller->closeAllTabs(); });
-    all->setEnabled(!ws.tabs().empty());
+    right->setEnabled(ws.tabIndex(tab).value_or(0) + 1 < count);
+    auto* all = menu.addAction(tr("Close All Tabs"), this, [this] { m_controller->closeAllTabs(m_window); });
+    all->setEnabled(count > 0);
     menu.addSeparator();
     const PaneId pane = t->activePane;
     auto* reconnect = menu.addAction(tr("Reconnect"), this, [this, pane] { m_controller->reconnect(pane); });
@@ -1121,6 +1178,7 @@ void MainWindow::showTabMenu(TabId tab, const QPoint& globalPos) {
     });
 #endif
     menu.addAction(tr("Rename Tab..."), this, [this, tab] { promptRename(tab); });
+    addPaneCommands(&menu, pane, true);
     menu.exec(globalPos);
 }
 
@@ -1140,24 +1198,29 @@ void MainWindow::promptRename(TabId tab) {
 // --------------------------------------------------------------- launching
 
 bool MainWindow::openLocalShell(const QString& spec, const QString& workingDirectory) {
+    claim();
     return m_controller->openLocal(spec, Placement::NewTab, workingDirectory).has_value();
 }
 
 void MainWindow::openFirstLocalShell(const QString& spec, const QString& workingDirectory) {
+    claim();
     (void)m_controller->openLocal(spec, Placement::NewTab, workingDirectory, true);
 }
 
 bool MainWindow::openSsh(const st::ssh::SshSessionConfig& config) {
+    claim();
     return m_controller->openSsh(config, Placement::NewTab).has_value();
 }
 
 bool MainWindow::openSavedSession(const QString& sessionId, Placement placement) {
+    claim();
     return m_controller->openSaved(sessionId, placement).has_value();
 }
 
 #ifdef ST_HAVE_SSH
 bool MainWindow::openSftpForActivePane() {
-    const Pane* pane = m_controller->workspace().pane(m_controller->workspace().activePane());
+    claim();
+    const Pane* pane = m_controller->workspace().pane(activePane());
     if (pane == nullptr) {
         return false;
     }
@@ -1178,6 +1241,7 @@ bool MainWindow::openSftpForActivePane() {
 #endif
 
 void MainWindow::openLoopbackDemo() {
+    claim();
     if (const auto pane = m_controller->openLoopback(Placement::NewTab)) {
         if (ActiveTerminal* t = m_controller->terminal(*pane)) {
             t->session()->enqueue(demos::script(QStringLiteral("hello")));
@@ -1189,6 +1253,7 @@ void MainWindow::setDataDirectory(const QString& dir) { m_controller->setDataDir
 
 #ifdef ST_HAVE_SSH
 void MainWindow::quickConnect(const QString& prefill) {
+    claim();
     QuickConnectDialog dialog(this);
     if (!prefill.isEmpty()) {
         QString error;
@@ -1276,11 +1341,7 @@ void MainWindow::quickConnect(const QString&) {
 
 void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     m_manager = manager;
-    m_controller->setSessionManager(manager);
-#ifdef ST_HAVE_SSH
-    m_sftp->setSessionManager(manager);
-    m_forwarding->setSessionManager(manager);
-#endif
+    if (m_owned) m_app->setSessionManager(manager);
     if (m_browserDock != nullptr) {
         delete m_browserDock;  // also deletes the browser
         m_browserDock = nullptr;
@@ -1288,6 +1349,9 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     }
     delete m_buttonBar;  // it observes the previous manager
     m_buttonBar = nullptr;
+    delete m_sessionsMenu;
+    m_sessionsMenu = nullptr;
+    m_startupActions = {};
     if (manager == nullptr) {
         return;
     }
@@ -1300,12 +1364,19 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     connect(m_browser, &SessionBrowser::openRequested, this,
             [this](const QString& id, int mode) { openSavedSession(id, toPlacement(mode)); });
 #ifdef ST_HAVE_SSH
-    connect(m_browser, &SessionBrowser::sftpRequested, this, [this](const QString& id) { m_sftp->openForSaved(id); });
-    connect(m_browser, &SessionBrowser::forwardingRequested, this, [this](const QString& id) { m_forwarding->openForSaved(id); });
+    connect(m_browser, &SessionBrowser::sftpRequested, this, [this](const QString& id) {
+        claim();
+        m_sftp->openForSaved(id);
+    });
+    connect(m_browser, &SessionBrowser::forwardingRequested, this, [this](const QString& id) {
+        claim();
+        m_forwarding->openForSaved(id);
+    });
 #endif
     connect(m_browser, &SessionBrowser::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
     m_browser->reload();
     m_buttonBar = new ButtonBar(manager, *m_controller, this);
+    m_buttonBar->setWindow(m_window);
     addToolBar(Qt::TopToolBarArea, m_buttonBar);
     m_buttonBar->setVisible(m_settings.uiOptions().buttonBarVisible);
     connect(m_buttonBar, &ButtonBar::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
@@ -1315,6 +1386,7 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     restoreState(m_settings.windowState());
 
     auto* menu = new QMenu(tr("&Sessions"), this);
+    m_sessionsMenu = menu;
     menuBar()->insertMenu(m_toolsMenu->menuAction(), menu);  // before Tools and Help
     menu->addAction(m_browserDock->toggleViewAction());
     menu->addSeparator();
@@ -1409,6 +1481,7 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
 }
 
 RestoreReport MainWindow::restoreWorkspace() {
+    claim();
     const auto handler = [this](const MissingSession& missing) {
         MissingDecision decision;
         QMessageBox box(QMessageBox::Warning, tr("Restore workspace"),
@@ -1504,7 +1577,7 @@ void MainWindow::produceStressFrame() {
 
 void MainWindow::updateStatus() {
     updateActions();
-    const ActiveTerminal* active = m_controller->activeTerminal();
+    const ActiveTerminal* active = currentTerminal();
     if (active == nullptr) {
         m_status->setText(tr("No terminals open (Ctrl+Shift+T)"));
         return;
@@ -1550,36 +1623,196 @@ void MainWindow::updateStatus() {
     m_status->setText(text);
 }
 
-void MainWindow::closeEvent(QCloseEvent* event) {
-#ifdef ST_HAVE_SSH
-    // Phase 13: edited remote files with changes that were not uploaded are never dropped silently. Ask first (the box
-    // is not modal for the application); the window closes when the answer allows it.
-    if (!m_closeApproved && m_sftp->hasUnsavedEdits()) {
-        event->ignore();
-        QPointer<MainWindow> self(this);
-        (void)m_sftp->requestCloseAll([self] {
-            if (!self) return;
-            self->m_closeApproved = true;
-            QTimer::singleShot(0, self, [self] {
-                if (self) self->close();
-            });
-        });
-        return;
+// ------------------------------------------------------------------ windows
+
+void MainWindow::fillMoveTabMenu(QMenu* menu, TabId tab) {
+    menu->clear();
+    const Tab* t = m_controller->workspace().tab(tab);
+    for (MainWindow* w : m_app->windows()) {
+        if (w == this || t == nullptr) continue;
+        const WindowId target = w->windowId();
+        const QString title = tr("Window %1: %2").arg(m_controller->windowNumber(target)).arg(w->windowTitle().replace(QLatin1Char('&'), QStringLiteral("&&")));
+        menu->addAction(title, this, [this, tab, target] { m_controller->moveTabToWindow(tab, target); });
     }
+    if (menu->isEmpty()) menu->addAction(tr("(no other window)"))->setEnabled(false);
+}
+
+void MainWindow::fillMovePaneMenu(QMenu* menu, PaneId pane) {
+    menu->clear();
+    const Workspace& ws = m_controller->workspace();
+    if (const Pane* p = ws.pane(pane)) {
+        for (const auto& tab : ws.tabs()) {
+            if (tab->id == p->tab) continue;
+            QString title = m_controller->tabTitle(tab->id).replace(QLatin1Char('&'), QStringLiteral("&&"));
+            if (ws.windows().size() > 1) title = tr("Window %1: %2").arg(m_controller->windowNumber(tab->window)).arg(title);
+            const PaneId target = tab->activePane;
+            menu->addAction(title, this, [this, pane, target] { m_controller->movePaneNextTo(pane, target, SplitDirection::Vertical); });
+        }
+    }
+    if (menu->isEmpty()) menu->addAction(tr("(no other tab)"))->setEnabled(false);
+}
+
+void MainWindow::addPaneCommands(QMenu* menu, PaneId pane, bool tabLevel) {
+    const Workspace& ws = m_controller->workspace();
+    const Pane* p = ws.pane(pane);
+    if (p == nullptr) return;
+    using CloneTo = WorkspaceController::CloneTo;
+    menu->addSeparator();
+    auto* clone = menu->addMenu(tr("C&lone"));
+    clone->setEnabled(m_controller->canClone(pane));
+    clone->addAction(tr("To New &Tab"), this, [this, pane] { m_controller->clone(pane, CloneTo::NewTab); });
+    clone->addAction(tr("To &Split"), this, [this, pane] { m_controller->clone(pane, CloneTo::Split); });
+    clone->addAction(tr("To New &Window"), this, [this, pane] { m_controller->clone(pane, CloneTo::NewWindow); });
+    const bool alone = ws.windowTabs(m_window).size() < 2;
+    const bool single = ws.paneOrder(p->tab).size() < 2;
+    if (tabLevel) {
+        const TabId tab = p->tab;
+        menu->addAction(tr("Move Tab to New &Window"), this, [this, tab] { m_controller->moveTabToNewWindow(tab); })->setEnabled(!alone);
+        fillMoveTabMenu(menu->addMenu(tr("Move Tab to W&indow")), tab);
+    } else {
+        auto* move = menu->addMenu(tr("&Move Pane"));
+        move->addAction(tr("To New &Tab"), this, [this, pane] { m_controller->movePaneToNewTab(pane); })->setEnabled(!single);
+        move->addAction(tr("To New &Window"), this, [this, pane] { m_controller->movePaneToNewWindow(pane); })->setEnabled(!single || !alone);
+        fillMovePaneMenu(move->addMenu(tr("To &Other Tab")), pane);
+    }
+    if (isFullScreen()) {
+        menu->addSeparator();
+        menu->addAction(tr("Leave &Full Screen"), this, [this] { setFullScreen(false); });
+    }
+}
+
+void MainWindow::showPaneMenu(PaneId pane, const QPoint& globalPos) {
+    if (m_controller->workspace().pane(pane) == nullptr) return;
+    QMenu menu(this);
+    auto* reconnect = menu.addAction(tr("&Reconnect"), this, [this, pane] { m_controller->reconnect(pane); });
+    reconnect->setEnabled(m_controller->canReconnect(pane));
+    menu.addAction(tr("&Close Pane"), this, [this, pane] { m_controller->closePane(pane); });
+    addPaneCommands(&menu, pane, false);
+    menu.exec(globalPos);
+}
+
+void MainWindow::setAlwaysOnTop(bool on) {
+    if (m_alwaysOnTop == on) return;
+    m_alwaysOnTop = on;
+    if (windowHandle() != nullptr) {
+        // QWidget::setWindowFlag() would hide the window and create a new native one; the native flag can be changed as it is.
+        windowHandle()->setFlag(Qt::WindowStaysOnTopHint, on);
+        overrideWindowFlags(on ? windowFlags() | Qt::WindowStaysOnTopHint : windowFlags() & ~Qt::WindowFlags(Qt::WindowStaysOnTopHint));
+    } else {
+        setWindowFlag(Qt::WindowStaysOnTopHint, on);  // not shown yet
+    }
+    updateActions();
+}
+
+void MainWindow::setFullScreen(bool on) {
+    if (on == isFullScreen()) return;
+    if (on) {
+        m_beforeFullScreen = BeforeFullScreen{isMaximized(), m_mainToolBar->isVisible(), m_buttonBar != nullptr && m_buttonBar->isVisible()};
+        menuBar()->hide();
+        m_mainToolBar->hide();
+        if (m_buttonBar != nullptr) m_buttonBar->hide();
+        showFullScreen();
+        const QString key = action(ActionId::FullScreen)->shortcut().toString(QKeySequence::NativeText);
+        statusBar()->showMessage(key.isEmpty() ? tr("Full screen. The context menu of a tab or terminal leaves it.")
+                                               : tr("Full screen. %1 or the context menu of a tab or terminal leaves it.").arg(key),
+                                 8000);
+    } else {
+        const BeforeFullScreen before = m_beforeFullScreen.value_or(BeforeFullScreen{});
+        m_beforeFullScreen.reset();
+        if (before.maximized) showMaximized();
+        else showNormal();
+        menuBar()->show();
+        m_mainToolBar->setVisible(before.mainToolBar);
+        if (m_buttonBar != nullptr) m_buttonBar->setVisible(before.buttonBar);
+    }
+    updateActions();
+}
+
+void MainWindow::reportVisibility() {
+    if (!m_released) m_controller->setWindowVisible(m_window, isVisible() && !isMinimized());
+}
+
+void MainWindow::showEvent(QShowEvent* event) {
+    QMainWindow::showEvent(event);
+    reportVisibility();
+}
+
+void MainWindow::hideEvent(QHideEvent* event) {
+    QMainWindow::hideEvent(event);
+    reportVisibility();
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (m_controller == nullptr) return;
+    if (event->type() == QEvent::WindowStateChange) {
+        reportVisibility();
+        // Windows itself can end full screen (Win+Down): the bars come back then, too.
+        if (!isFullScreen() && m_beforeFullScreen && !isMinimized()) {
+            menuBar()->show();
+            m_mainToolBar->setVisible(m_beforeFullScreen->mainToolBar);
+            if (m_buttonBar != nullptr) m_buttonBar->setVisible(m_beforeFullScreen->buttonBar);
+            m_beforeFullScreen.reset();
+        }
+    } else if (event->type() == QEvent::ActivationChange && isActiveWindow()) {
+        claim();
+    }
+}
+
+void MainWindow::handOverDocks(MainWindow& heir) {
+#ifdef ST_HAVE_SSH
+    while (m_sftpTabs->count() > 0) {
+        QWidget* browser = m_sftpTabs->widget(0);
+        const QString title = m_sftpTabs->tabText(0);
+        browser->disconnect(this);
+        m_sftpTabs->removeTab(0);
+        heir.addSftpTab(browser, title);
+        heir.statusBar()->showMessage(tr("The SFTP browser \"%1\" moved here from the window that was closed.").arg(title), 10000);
+    }
+    while (m_fwdTabs->count() > 0) {
+        QWidget* view = m_fwdTabs->widget(0);
+        const QString title = m_fwdTabs->tabText(0);
+        m_fwdTabs->removeTab(0);
+        heir.addForwardingTab(view, title);
+        heir.statusBar()->showMessage(tr("The port forwarding of \"%1\" moved here from the window that was closed.").arg(title), 10000);
+    }
+#else
+    (void)heir;
 #endif
+}
+
+void MainWindow::release() {
+    if (m_released) return;
+    m_released = true;
+    m_statusTimer.stop();
     m_largeTimer.stop();
     m_stressTimer.stop();
-    m_settings.setWindowGeometry(saveGeometry());
-    m_settings.setWindowState(saveState());
+    close();
+    // The first window owns what all windows share: it stays, hidden, until the application ends.
+    if (!m_owned) deleteLater();
+}
+
+void MainWindow::storeLayout() const {
+    if (!isFullScreen()) {  // the next start is not full screen, and has its bars
+        m_settings.setWindowGeometry(saveGeometry());
+        m_settings.setWindowState(saveState());
+    }
     m_settings.sync();
-    // 1. save the layout and stop accepting launches, 2. ask every terminal to stop (non-blocking), 3. release them.
-#ifdef ST_HAVE_SSH
-    m_forwarding->shutdown();  // immediate: listeners close, workers are joined without waiting for I/O
-    m_sftp->shutdown();  // immediate: cancels transfers and shuts the sockets down; workers are joined without waiting for I/O
-#endif
-    m_controller->shutdown();
-    m_controller->destroyAllTerminals();
-    event->accept();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (m_released || m_app->quitting()) {
+        event->accept();
+        return;
+    }
+    if (m_app->windows().size() > 1 && !m_app->sessionEnding()) {
+        // One of several: its tabs are closed, the application goes on.
+        m_controller->closeWindow(m_window);
+        event->setAccepted(m_released);
+        return;
+    }
+    claim();
+    event->setAccepted(m_app->quit());
 }
 
 }  // namespace st::ui

@@ -18,8 +18,9 @@ class SessionManager;
 /// never overwrites anything, and turns imported forwarding rules and agent forwarding off.
 inline constexpr const char* kExportFormat = "securet-sessions";
 /// 2 (Phase 10) adds Telnet, serial and raw TCP sessions; 3 (Phase 10) adds macros and buttons (a credential step is
-/// a reference, never a secret) and a file-local key per session. Versions 1 and 2 are still read.
-inline constexpr int kExportVersion = 3;
+/// a reference, never a secret) and a file-local key per session; 4 (1.1) adds the tab colour. Older versions are still
+/// read; 1.0 refuses version 4 with "written by a newer version".
+inline constexpr int kExportVersion = 4;
 inline constexpr int kOldestImportVersion = 1;
 inline constexpr std::size_t kMaxImportBytes = 16 * 1024 * 1024;
 

@@ -61,6 +61,8 @@ public:
     [[nodiscard]] QComboBox* logLevelBox() const noexcept { return m_logLevel; }
     [[nodiscard]] QCheckBox* pasteCheck() const noexcept { return m_paste; }
     [[nodiscard]] QCheckBox* broadcastCheck() const noexcept { return m_broadcast; }
+    [[nodiscard]] QComboBox* themeBox() const noexcept { return m_theme; }
+    [[nodiscard]] QSpinBox* idleSpin() const noexcept { return m_idle; }
     [[nodiscard]] QDialogButtonBox* buttons() const noexcept { return m_buttons; }
     [[nodiscard]] QLabel* problemLabel() const noexcept { return m_problems; }
 
@@ -80,6 +82,8 @@ private:
     QLineEdit* m_download = nullptr;
     QCheckBox* m_buttonBar = nullptr;
     QSpinBox* m_padding = nullptr;
+    QComboBox* m_theme = nullptr;
+    QSpinBox* m_idle = nullptr;
     QLineEdit* m_logFolder = nullptr;
     QLineEdit* m_editor = nullptr;
     QComboBox* m_logLevel = nullptr;

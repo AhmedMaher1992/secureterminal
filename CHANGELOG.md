@@ -2,6 +2,20 @@
 
 ## 1.1.0 (in development)
 
+### New
+
+* **Several windows**: move a tab or a pane to another window by dragging it or from the menus. Connections, history, logs
+  and file transfers go on.
+* **Clone** a tab or pane: a second connection to the same target. It signs in again; a typed password is never reused.
+* **Full screen** and **always on top** for each window.
+* **Marks on tabs**: connection state as a shape, new output, idle time, and an optional colour per saved session.
+* **Theme**: light, dark or follow Windows.
+
+### Changed
+
+* *Broadcast Input > Entire Workspace* is now **This Window**; **All Windows** is a choice of its own.
+* <kbd>Alt+F4</kbd> closes the window; with one window that still ends the application.
+
 ### Fixed since 1.0.0
 
 * **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.

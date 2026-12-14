@@ -132,6 +132,8 @@ public:
 
 signals:
     void startLoggingRequested();
+    /// The context menu is complete and about to open; the window may add to it.
+    void contextMenuOpening(QMenu* menu);
     void toggleLoggingPauseRequested();
     void stopLoggingRequested();
 

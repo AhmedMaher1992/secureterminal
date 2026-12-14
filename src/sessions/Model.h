@@ -36,6 +36,10 @@ enum class BellMode { None, Visual, Audible };
 enum class LogFormat { Raw, PlainText };
 /// What the Enter key sends on Raw TCP and serial connections (Telnet always sends CR LF as RFC 854 asks).
 enum class NewlineMode { Cr, CrLf, Lf };
+/// The optional colour of a session's tabs (Phase 15). Named values only: readable in both themes, can be said aloud.
+enum class TabColor { None, Red, Orange, Yellow, Green, Teal, Blue, Purple, Grey };
+inline constexpr TabColor kTabColors[] = {TabColor::None, TabColor::Red, TabColor::Orange, TabColor::Yellow, TabColor::Green,
+                                          TabColor::Teal, TabColor::Blue, TabColor::Purple, TabColor::Grey};
 enum class SerialParity { None, Odd, Even, Mark, Space };
 enum class SerialStopBits { One, OnePointFive, Two };
 enum class SerialFlowControl { None, RtsCts, XonXoff };
@@ -67,6 +71,8 @@ using CustomPalette = std::array<std::uint32_t, kCustomPaletteSize>;
 [[nodiscard]] const char* toDb(LogFormat v) noexcept;
 [[nodiscard]] const char* toDb(NewlineMode v) noexcept;
 [[nodiscard]] const char* toDb(SerialParity v) noexcept;
+[[nodiscard]] const char* toDb(TabColor v) noexcept;  // "" for None
+[[nodiscard]] std::optional<TabColor> tabColorFromDb(const std::string& s) noexcept;
 [[nodiscard]] const char* toDb(SerialStopBits v) noexcept;
 [[nodiscard]] const char* toDb(SerialFlowControl v) noexcept;
 [[nodiscard]] std::optional<NewlineMode> newlineFromDb(const std::string& s) noexcept;
@@ -254,6 +260,7 @@ struct SavedSession {
     Timestamp modifiedAt = 0;
     std::optional<Timestamp> lastUsedAt;
     bool favorite = false;
+    TabColor tabColor = TabColor::None;  // migration 12
     // Opaque reference to a secret in the credential store; the secret itself is never part of this object.
     std::optional<std::string> credentialRef;
     SshSettings ssh;      // meaningful when protocol == Ssh

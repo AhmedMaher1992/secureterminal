@@ -118,6 +118,22 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     editForm->addRow(editNote);
     layout->addWidget(editGroup);
 
+    auto* lookGroup = new QGroupBox(tr("Appearance and tabs"), content);
+    auto* lookForm = new QFormLayout(lookGroup);
+    m_theme = new QComboBox(lookGroup);
+    m_theme->addItem(tr("Follow Windows"), QStringLiteral("system"));
+    m_theme->addItem(tr("Light"), QStringLiteral("light"));
+    m_theme->addItem(tr("Dark"), QStringLiteral("dark"));
+    m_theme->setToolTip(tr("Menus, panels and dialogs. The colours of a terminal come from its profile."));
+    lookForm->addRow(tr("T&heme:"), m_theme);
+    m_idle = new QSpinBox(lookGroup);
+    m_idle->setRange(0, 24 * 60);
+    m_idle->setSuffix(tr(" minutes"));
+    m_idle->setSpecialValueText(tr("never"));
+    m_idle->setToolTip(tr("A connected tab without output for this long shows a clock"));
+    lookForm->addRow(tr("Mark a tab as &idle after:"), m_idle);
+    layout->addWidget(lookGroup);
+
     auto* viewGroup = new QGroupBox(tr("Window and logging"), content);
     auto* viewForm = new QFormLayout(viewGroup);
     m_buttonBar = new QCheckBox(tr("Show the button bar"), viewGroup);
@@ -217,6 +233,8 @@ void OptionsDialog::setValues(const Values& v) {
     m_paste->setChecked(v.ui.confirmMultilinePaste);
     m_broadcast->setChecked(v.ui.warnBeforeBroadcast);
     m_padding->setValue(v.ui.terminalPadding);
+    m_theme->setCurrentIndex(std::max(0, m_theme->findData(v.ui.theme)));
+    m_idle->setValue(v.ui.idleMinutes);
     if (v.app && m_manager != nullptr) {
         m_startup->setCurrentIndex(startupIndex(*v.app));
         const int shell = m_shell->findData(static_cast<int>(v.app->defaultLocalShell));
@@ -238,6 +256,8 @@ OptionsDialog::Values OptionsDialog::values() const {
     v.ui.confirmMultilinePaste = m_paste->isChecked();
     v.ui.warnBeforeBroadcast = m_broadcast->isChecked();
     v.ui.terminalPadding = m_padding->value();
+    v.ui.theme = m_theme->currentData().toString();
+    v.ui.idleMinutes = m_idle->value();
     if (m_manager != nullptr && m_startup->isEnabled()) {
         sessions::ApplicationSettings a = m_loadedApp;
         const int startup = m_startup->currentData().toInt();

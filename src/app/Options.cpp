@@ -28,6 +28,12 @@ QStringList validate(const UiOptions& options) {
     if (options.terminalPadding < 0 || options.terminalPadding > 32) {
         out << QStringLiteral("The terminal padding must be between 0 and 32 pixels.");
     }
+    if (options.theme != QLatin1String("system") && options.theme != QLatin1String("light") && options.theme != QLatin1String("dark")) {
+        out << QStringLiteral("The theme must be one of: follow Windows, light, dark.");
+    }
+    if (options.idleMinutes < 0 || options.idleMinutes > 24 * 60) {
+        out << QStringLiteral("The idle time of a tab must be between 0 and 1440 minutes.");
+    }
     if (!options.remoteEditor.isEmpty()) {
         const QFileInfo editor(options.remoteEditor);
         if (!editor.isAbsolute() || !editor.isFile() || editor.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) != 0) {

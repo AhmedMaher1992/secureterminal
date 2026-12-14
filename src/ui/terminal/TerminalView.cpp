@@ -1134,6 +1134,7 @@ void TerminalView::contextMenuEvent(QContextMenuEvent* event) {
         setScrollOffset(0);
         syncScrollBar();
     });
+    emit contextMenuOpening(&menu);
     menu.exec(event->globalPos());
 }
 

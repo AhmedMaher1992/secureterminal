@@ -58,6 +58,7 @@ Close SecureTerminal, keep a copy of the original files, copy yours over them wi
   **Pane > Split Vertically (new pane to the right)**).
 * The **Sessions** dock on the left lists saved sessions (toggle it with **Sessions > Sessions**).
 * The button bar under the menu (see [Macros and buttons](macros-buttons.md)).
+* More windows, moving tabs between them and what the marks on a tab mean: [Windows and tabs](windows.md).
 * The status bar shows messages; a red banner appears while broadcast input is on.
 
 When SecureTerminal starts it opens a local terminal (cmd, Windows PowerShell or PowerShell 7). Change that in

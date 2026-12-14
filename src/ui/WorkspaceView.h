@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "ui/WorkspaceController.h"
 #include "workspace/WorkspaceModel.h"
 
 class QComboBox;
@@ -17,12 +18,51 @@ class QSplitter;
 
 namespace st::ui {
 
-class WorkspaceController;
 class TerminalView;
+class WorkspaceTabBar;
 class ReconnectBar;
 class ReconnectScheduler;
 class LogonRunner;
 class MacroRunner;
+
+/// The strip above a pane whose tab has several: state, marks and title. It is the handle for dragging the pane, and its
+/// context menu offers the pane's commands.
+class PaneHeader : public QWidget {
+    Q_OBJECT
+public:
+    explicit PaneHeader(QWidget* parent);
+    void setContent(const QString& title, st::workspace::PaneStatus status, const PaneMarks& marks, const QColor& stripe);
+    void setActive(bool active);
+    [[nodiscard]] const QString& title() const noexcept { return m_title; }
+    [[nodiscard]] QSize sizeHint() const override;
+
+signals:
+    void dragRequested();
+    void menuRequested(const QPoint& globalPos);
+    void clicked();
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+
+private:
+    QString m_title;
+    st::workspace::PaneStatus m_status = st::workspace::PaneStatus::Idle;
+    PaneMarks m_marks;
+    QColor m_stripe;
+    bool m_active = false;
+    std::optional<QPoint> m_pressed;
+};
+
+/// Where a pane dropped on another one goes: the half of it nearest to the pointer.
+struct DropSide {
+    st::workspace::SplitDirection direction = st::workspace::SplitDirection::Vertical;
+    bool before = false;
+    [[nodiscard]] bool operator==(const DropSide&) const = default;
+};
+[[nodiscard]] DropSide dropSideFor(const QPoint& pos, const QSize& size);
 
 /// Hosts one terminal view inside a split and draws the active-pane highlight.
 class PaneFrame : public QFrame {
@@ -34,6 +74,9 @@ public:
     [[nodiscard]] bool isActive() const noexcept { return m_active; }
     [[nodiscard]] TerminalView* terminalView() const noexcept { return m_view; }
     void setTerminalView(TerminalView* view);
+    /// Lets go of the view (no parent, hidden) so it outlives this frame: the pane is shown somewhere else now.
+    void releaseTerminalView();
+    [[nodiscard]] PaneHeader* header() const noexcept { return m_header; }
     /// Shows the reconnect countdown above the terminal (nullptr hides it).
     void setReconnectScheduler(ReconnectScheduler* scheduler);
     [[nodiscard]] ReconnectBar* reconnectBar() const noexcept { return m_reconnectBar; }
@@ -66,9 +109,15 @@ public:
 signals:
     void stopRecordingRequested();
     void shellChosen(const QString& spec);
+    /// A pane of this application was dropped here.
+    void paneDropped(st::workspace::PaneId dropped, st::ui::DropSide side);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     st::workspace::PaneId m_pane;
@@ -95,17 +144,23 @@ private:
     QWidget* m_recordBar = nullptr;
     bool m_active = false;
     bool m_border = false;
+    PaneHeader* m_header = nullptr;
+    QWidget* m_dropMark = nullptr;  // covers the half a dropped pane would get
+    void showDropMark(const std::optional<DropSide>& side);
 };
 
-/// Renders the workspace model: a QTabWidget with one page per tab and, inside it, nested QSplitters that mirror the
+/// Renders one window of the workspace model: a QTabWidget with one page per tab and, inside it, nested QSplitters that mirror the
 /// tab's split tree. It holds no workspace state of its own: widgets are rebuilt from the model, and the only things
 /// flowing back are user gestures (tab selected/moved/closed, splitter dragged), which it reports to the controller.
 /// Terminal views are never recreated; a rebuild only re-parents them into a new splitter tree.
 class WorkspaceView : public QWidget {
     Q_OBJECT
 public:
-    explicit WorkspaceView(WorkspaceController& controller, QWidget* parent = nullptr);
+    /// `window`: the window whose tabs are shown (default: the one that is active now).
+    explicit WorkspaceView(WorkspaceController& controller, QWidget* parent = nullptr, st::workspace::WindowId window = st::workspace::kNoId);
     ~WorkspaceView() override;
+
+    [[nodiscard]] st::workspace::WindowId windowId() const noexcept { return m_window; }
 
     [[nodiscard]] QTabWidget* tabWidget() const noexcept { return m_tabs; }
     [[nodiscard]] st::workspace::TabId tabAt(int index) const;
@@ -117,13 +172,19 @@ public:
 signals:
     void tabContextMenuRequested(st::workspace::TabId tab, const QPoint& globalPos);
     void tabRenameRequested(st::workspace::TabId tab);
+    void paneContextMenuRequested(st::workspace::PaneId pane, const QPoint& globalPos);
     /// "Stop and Review" on a pane's recording bar.
     void stopRecordingRequested();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
+    [[nodiscard]] bool shows(st::workspace::TabId tab) const;
+    void removePage(st::workspace::TabId tab);
+    void updateHeader(st::workspace::PaneId pane);
     void onTabAdded(st::workspace::TabId tab);
     void onShellChosen(const QString& spec);
     void onTabRemoved(st::workspace::TabId tab);
@@ -133,7 +194,9 @@ private:
     QWidget* build(const st::workspace::LayoutNode& node, st::workspace::TabId tab);
 
     WorkspaceController& m_controller;
+    st::workspace::WindowId m_window = st::workspace::kNoId;
     QTabWidget* m_tabs = nullptr;
+    WorkspaceTabBar* m_bar = nullptr;
     std::unordered_map<st::workspace::TabId, QPointer<QWidget>> m_pages;
     std::unordered_map<st::workspace::PaneId, QPointer<PaneFrame>> m_frames;
     bool m_syncing = false;

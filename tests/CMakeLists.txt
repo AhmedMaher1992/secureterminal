@@ -404,7 +404,7 @@ if(ST_HAVE_SSH)
     st_apply_compiler_settings(st_uia_walk)
     target_link_libraries(st_uia_walk PRIVATE ole32 oleaut32 uiautomationcore)
     add_executable(st_gallery gallery/gallery_main.cpp unit/first_show.cpp)
-    target_link_libraries(st_gallery PRIVATE st_gallery_catalog)
+    target_link_libraries(st_gallery PRIVATE st_gallery_catalog st_platform_windows)
     target_compile_definitions(st_gallery PRIVATE ST_UIA_WALK="$<TARGET_FILE:st_uia_walk>")
     add_dependencies(st_gallery st_uia_walk)
     st_apply_compiler_settings(st_gallery)
@@ -424,6 +424,10 @@ endif()
 
 # Phase 12 part 2.4: what rc1 showed badly on a real display (tab titles, first start, padding, scroll bar colours).
 st_add_test(test_tab_title st_ui)
+# Phase 15: several windows, moving, cloning, marks on tabs.
+st_add_test(test_windows_ui st_ui st_sessions st_app st_conn st_xfer)
+set_tests_properties(test_windows_ui PROPERTIES TIMEOUT 600)
+set_property(TEST test_windows_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 # Phase 15: marks and themes (readable dock buttons and arrows in both colour schemes).
 st_add_test(test_theme_ui st_ui st_sessions st_app st_conn st_xfer)
 target_include_directories(test_theme_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -434,6 +438,7 @@ if(ST_HAVE_SSH)
     set_property(TEST test_first_run_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_tab_title APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_theme_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_windows_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
 
 # Phase 12 part 3.1: crash records of the real application (diagnostics-only crash switch).

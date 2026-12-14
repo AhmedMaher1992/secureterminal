@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <unordered_set>
+#include <utility>
 
 namespace st::workspace {
 
@@ -61,7 +62,7 @@ PaneId firstLeaf(const Node* n) {
     return n != nullptr ? n->pane : kNoId;
 }
 
-bool splitLeaf(Slot& slot, PaneId target, SplitDirection direction, PaneId added, SplitId splitId) {
+bool splitLeaf(Slot& slot, PaneId target, SplitDirection direction, PaneId added, SplitId splitId, bool before = false) {
     if (slot->isLeaf()) {
         if (slot->pane != target) {
             return false;
@@ -71,10 +72,12 @@ bool splitLeaf(Slot& slot, PaneId target, SplitDirection direction, PaneId added
         split->direction = direction;
         split->first = std::move(slot);
         split->second = makeLeaf(added);
+        if (before) std::swap(split->first, split->second);
         slot = std::move(split);
         return true;
     }
-    return splitLeaf(slot->first, target, direction, added, splitId) || splitLeaf(slot->second, target, direction, added, splitId);
+    return splitLeaf(slot->first, target, direction, added, splitId, before) ||
+           splitLeaf(slot->second, target, direction, added, splitId, before);
 }
 
 // Removes the leaf; the sibling subtree takes the parent's place. `sibling` receives that subtree's first leaf.
@@ -115,6 +118,101 @@ double clampRatio(double r) noexcept {
 
 }  // namespace
 
+// --------------------------------------------------------------- windows
+
+Workspace::Workspace() { m_activeWindow = *addWindow(); }
+
+std::optional<WindowId> Workspace::addWindow() {
+    if (m_windows.size() >= static_cast<std::size_t>(kMaxWindows)) {
+        return std::nullopt;
+    }
+    m_windows.push_back({++m_nextWindow, kNoId});
+    return m_nextWindow;
+}
+
+bool Workspace::removeWindow(WindowId id) {
+    const Window* w = window(id);
+    if (w == nullptr || w->activeTab != kNoId || m_windows.size() < 2) {
+        return false;
+    }
+    std::erase_if(m_windows, [id](const Window& x) { return x.id == id; });
+    if (m_activeWindow == id) {
+        m_activeWindow = m_windows.back().id;
+    }
+    return true;
+}
+
+bool Workspace::setActiveWindow(WindowId id) {
+    if (window(id) == nullptr) {
+        return false;
+    }
+    m_activeWindow = id;
+    return true;
+}
+
+const Window* Workspace::window(WindowId id) const {
+    for (const Window& w : m_windows) {
+        if (w.id == id) {
+            return &w;
+        }
+    }
+    return nullptr;
+}
+
+Window* Workspace::mutableWindow(WindowId id) { return const_cast<Window*>(std::as_const(*this).window(id)); }
+
+std::vector<TabId> Workspace::windowTabs(WindowId id) const {
+    std::vector<TabId> out;
+    for (const auto& t : m_tabs) {
+        if (t->window == id) {
+            out.push_back(t->id);
+        }
+    }
+    return out;
+}
+
+WindowId Workspace::windowOfPane(PaneId id) const {
+    const Pane* p = pane(id);
+    const Tab* t = p != nullptr ? tab(p->tab) : nullptr;
+    return t != nullptr ? t->window : kNoId;
+}
+
+// Where the window's `index`-th tab is, or would be inserted, in the flat list (tabs are grouped in window order).
+std::size_t Workspace::flatIndex(WindowId window, std::size_t index) const {
+    std::size_t at = 0;
+    for (const Window& w : m_windows) {
+        const std::size_t count = windowTabs(w.id).size();
+        if (w.id == window) {
+            return at + std::min(index, count);
+        }
+        at += count;
+    }
+    return at;
+}
+
+void Workspace::insertTab(std::unique_ptr<Tab> tab, std::optional<std::size_t> index) {
+    const std::size_t at = flatIndex(tab->window, index.value_or(m_tabs.size()));
+    Window* w = mutableWindow(tab->window);
+    w->activeTab = tab->id;
+    m_activeWindow = w->id;
+    m_tabs.insert(m_tabs.begin() + static_cast<std::ptrdiff_t>(at), std::move(tab));
+}
+
+std::unique_ptr<Tab> Workspace::takeTab(TabId id) {
+    const std::size_t idx = *tabIndex(id);
+    const WindowId windowId = tab(id)->window;
+    const std::size_t flat = flatIndex(windowId, idx);
+    auto taken = std::move(m_tabs[flat]);
+    m_tabs.erase(m_tabs.begin() + static_cast<std::ptrdiff_t>(flat));
+    Window* w = mutableWindow(windowId);
+    if (w->activeTab == id) {
+        // Deterministic: the tab that slides into the closed tab's place, else the last one.
+        const auto rest = windowTabs(windowId);
+        w->activeTab = rest.empty() ? kNoId : rest[std::min(idx, rest.size() - 1)];
+    }
+    return taken;
+}
+
 // ------------------------------------------------------------------ tabs
 
 Pane& Workspace::addPane(Pane seed, TabId tab) {
@@ -123,57 +221,68 @@ Pane& Workspace::addPane(Pane seed, TabId tab) {
     return m_panes.emplace(seed.id, std::move(seed)).first->second;
 }
 
-Workspace::Created Workspace::createTab(Pane seed, std::optional<std::size_t> index) {
+Workspace::Created Workspace::createTab(Pane seed, std::optional<std::size_t> index, WindowId window) {
     auto tab = std::make_unique<Tab>();
+    tab->window = this->window(window) != nullptr ? window : m_activeWindow;
     tab->id = ++m_nextTab;
     tab->order = ++m_nextOrder;
     Pane& pane = addPane(std::move(seed), tab->id);
     tab->activePane = pane.id;
     tab->root = makeLeaf(pane.id);
     const Created created{tab->id, pane.id};
-    const std::size_t at = std::min(index.value_or(m_tabs.size()), m_tabs.size());
-    m_tabs.insert(m_tabs.begin() + static_cast<std::ptrdiff_t>(at), std::move(tab));
-    m_activeTab = created.tab;
+    insertTab(std::move(tab), index);
     return created;
 }
 
 std::vector<PaneId> Workspace::closeTab(TabId id) {
-    const auto idx = tabIndex(id);
-    if (!idx) {
+    if (tab(id) == nullptr) {
         return {};
     }
     std::vector<PaneId> removed = paneOrder(id);
     for (PaneId p : removed) {
         m_panes.erase(p);
     }
-    m_tabs.erase(m_tabs.begin() + static_cast<std::ptrdiff_t>(*idx));
-    if (m_activeTab == id) {
-        // Deterministic: the tab that slides into the closed tab's place, else the last one.
-        m_activeTab = m_tabs.empty() ? kNoId : m_tabs[std::min(*idx, m_tabs.size() - 1)]->id;
-    }
+    takeTab(id);
     return removed;
 }
 
 bool Workspace::moveTab(TabId id, std::size_t newIndex) {
     const auto idx = tabIndex(id);
-    if (!idx || m_tabs.empty()) {
+    if (!idx) {
         return false;
     }
-    newIndex = std::min(newIndex, m_tabs.size() - 1);
+    const WindowId windowId = tab(id)->window;
+    newIndex = std::min(newIndex, windowTabs(windowId).size() - 1);
     if (newIndex == *idx) {
         return true;
     }
-    auto moving = std::move(m_tabs[*idx]);
-    m_tabs.erase(m_tabs.begin() + static_cast<std::ptrdiff_t>(*idx));
-    m_tabs.insert(m_tabs.begin() + static_cast<std::ptrdiff_t>(newIndex), std::move(moving));
+    const std::size_t from = flatIndex(windowId, *idx);
+    auto moving = std::move(m_tabs[from]);
+    m_tabs.erase(m_tabs.begin() + static_cast<std::ptrdiff_t>(from));
+    // The window's group is one shorter now; its start has not moved.
+    const std::size_t to = from - *idx + newIndex;
+    m_tabs.insert(m_tabs.begin() + static_cast<std::ptrdiff_t>(to), std::move(moving));
+    return true;
+}
+
+bool Workspace::moveTabToWindow(TabId id, WindowId target, std::optional<std::size_t> index) {
+    const Tab* t = tab(id);
+    if (t == nullptr || window(target) == nullptr || t->window == target) {
+        return false;
+    }
+    auto moving = takeTab(id);
+    moving->window = target;
+    insertTab(std::move(moving), index);
     return true;
 }
 
 bool Workspace::setActiveTab(TabId id) {
-    if (tab(id) == nullptr) {
+    const Tab* t = tab(id);
+    if (t == nullptr) {
         return false;
     }
-    m_activeTab = id;
+    mutableWindow(t->window)->activeTab = id;
+    m_activeWindow = t->window;
     return true;
 }
 
@@ -247,8 +356,77 @@ bool Workspace::focusPane(PaneId id) {
         return false;
     }
     t->activePane = id;
-    m_activeTab = t->id;
-    return true;
+    return setActiveTab(t->id);
+}
+
+std::optional<Workspace::PaneMove> Workspace::detachPane(PaneId id) {
+    const Pane* p = pane(id);
+    Tab* t = p != nullptr ? mutableTab(p->tab) : nullptr;
+    if (t == nullptr) {
+        return std::nullopt;
+    }
+    PaneMove move;
+    move.from = t->id;
+    if (t->root->isLeaf()) {
+        move.fromClosed = true;
+        takeTab(t->id);
+        return move;
+    }
+    PaneId sibling = kNoId;
+    if (!removeLeaf(t->root, id, sibling)) {
+        return std::nullopt;
+    }
+    if (t->activePane == id) {
+        t->activePane = sibling;
+    }
+    return move;
+}
+
+std::optional<Workspace::PaneMove> Workspace::movePaneToNewTab(PaneId id, WindowId windowId, std::optional<std::size_t> index) {
+    const Pane* p = pane(id);
+    if (p == nullptr || window(windowId) == nullptr) {
+        return std::nullopt;
+    }
+    if (const Tab* t = tab(p->tab); t->root->isLeaf() && t->window == windowId) {
+        return std::nullopt;  // it has a tab of its own there already
+    }
+    auto move = detachPane(id);
+    if (!move) {
+        return std::nullopt;
+    }
+    auto added = std::make_unique<Tab>();
+    added->id = ++m_nextTab;
+    added->order = ++m_nextOrder;
+    added->window = windowId;
+    added->activePane = id;
+    added->root = makeLeaf(id);
+    move->to = added->id;
+    move->created = true;
+    pane(id)->tab = added->id;
+    insertTab(std::move(added), index);
+    return move;
+}
+
+std::optional<Workspace::PaneMove> Workspace::movePaneNextTo(PaneId id, PaneId target, SplitDirection direction, bool before) {
+    const Pane* p = pane(id);
+    const Pane* other = pane(target);
+    if (p == nullptr || other == nullptr || id == target) {
+        return std::nullopt;
+    }
+    const TabId to = other->tab;
+    if (p->tab != to && static_cast<int>(paneOrder(to).size()) >= kMaxPanesPerTab) {
+        return std::nullopt;
+    }
+    auto move = detachPane(id);
+    if (!move) {
+        return std::nullopt;
+    }
+    Tab* t = mutableTab(to);
+    (void)splitLeaf(t->root, target, direction, id, ++m_nextSplit, before);  // `target` is a leaf of this tab
+    pane(id)->tab = to;
+    move->to = to;
+    (void)focusPane(id);
+    return move;
 }
 
 std::optional<PaneId> Workspace::focusNext(TabId tabId, bool forward) {
@@ -308,16 +486,21 @@ Pane* Workspace::pane(PaneId id) {
 }
 
 std::optional<std::size_t> Workspace::tabIndex(TabId id) const {
-    for (std::size_t i = 0; i < m_tabs.size(); ++i) {
-        if (m_tabs[i]->id == id) {
-            return i;
-        }
+    const Tab* t = tab(id);
+    if (t == nullptr) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    const auto order = windowTabs(t->window);
+    return static_cast<std::size_t>(std::find(order.begin(), order.end(), id) - order.begin());
 }
 
-PaneId Workspace::activePane() const {
-    const Tab* t = tab(m_activeTab);
+TabId Workspace::activeTabId(WindowId windowId) const {
+    const Window* w = window(windowId != kNoId ? windowId : m_activeWindow);
+    return w != nullptr ? w->activeTab : kNoId;
+}
+
+PaneId Workspace::activePane(WindowId windowId) const {
+    const Tab* t = tab(activeTabId(windowId));
     return t != nullptr ? t->activePane : kNoId;
 }
 
@@ -399,20 +582,25 @@ std::optional<TabSnapshot> Workspace::snapshotTab(TabId id, bool persistableOnly
 
 WorkspaceSnapshot Workspace::snapshot(bool persistableOnly) const {
     WorkspaceSnapshot out;
-    int activeIndex = 0;
-    for (const auto& t : m_tabs) {
-        if (auto s = snapshotTab(t->id, persistableOnly)) {
-            if (t->id == m_activeTab) {
-                activeIndex = static_cast<int>(out.tabs.size());
+    for (const Window& w : m_windows) {
+        WindowSnapshot ws;
+        for (TabId id : windowTabs(w.id)) {
+            if (auto s = snapshotTab(id, persistableOnly)) {
+                if (id == w.activeTab) {
+                    ws.activeTab = static_cast<int>(ws.tabs.size());
+                }
+                ws.tabs.push_back(std::move(*s));
             }
-            out.tabs.push_back(std::move(*s));
         }
+        if (w.id == m_activeWindow) {
+            out.activeWindow = static_cast<int>(out.windows.size());
+        }
+        out.windows.push_back(std::move(ws));  // also an empty one: the caller knows windows by position here
     }
-    out.activeTab = activeIndex;
     return out;
 }
 
-std::optional<Workspace::Imported> Workspace::importTab(const TabSnapshot& snap, std::optional<std::size_t> index) {
+std::optional<Workspace::Imported> Workspace::importTab(const TabSnapshot& snap, std::optional<std::size_t> index, WindowId window) {
     if (!snap.root) {
         return std::nullopt;
     }
@@ -433,6 +621,7 @@ std::optional<Workspace::Imported> Workspace::importTab(const TabSnapshot& snap,
     }
 
     auto tab = std::make_unique<Tab>();
+    tab->window = this->window(window) != nullptr ? window : m_activeWindow;
     tab->id = ++m_nextTab;
     tab->order = ++m_nextOrder;
     tab->customTitle = snap.customTitle;
@@ -460,9 +649,7 @@ std::optional<Workspace::Imported> Workspace::importTab(const TabSnapshot& snap,
     tab->root = build(*snap.root);
     const int active = std::clamp(snap.activeLeaf, 0, static_cast<int>(result.panes.size()) - 1);
     tab->activePane = result.panes[static_cast<std::size_t>(active)];
-    const std::size_t at = std::min(index.value_or(m_tabs.size()), m_tabs.size());
-    m_tabs.insert(m_tabs.begin() + static_cast<std::ptrdiff_t>(at), std::move(tab));
-    m_activeTab = result.tab;
+    insertTab(std::move(tab), index);
     return result;
 }
 
@@ -525,8 +712,25 @@ std::optional<std::string> Workspace::validate() const {
     if (seen.size() != m_panes.size()) {
         fail("pane table and layouts disagree");
     }
-    if (m_tabs.empty() ? m_activeTab != kNoId : tab(m_activeTab) == nullptr) {
-        fail("active tab is invalid");
+    if (m_windows.empty() || window(m_activeWindow) == nullptr) {
+        fail("active window is invalid");
+    }
+    std::unordered_set<WindowId> windowIds;
+    std::vector<TabId> grouped;
+    for (const Window& w : m_windows) {
+        if (w.id == kNoId || !windowIds.insert(w.id).second) {
+            fail("window id missing or duplicated");
+        }
+        const auto own = windowTabs(w.id);
+        grouped.insert(grouped.end(), own.begin(), own.end());
+        if (own.empty() ? w.activeTab != kNoId : std::find(own.begin(), own.end(), w.activeTab) == own.end()) {
+            fail("active tab is invalid");
+        }
+    }
+    if (grouped.size() != m_tabs.size()) {
+        fail("a tab belongs to no window");
+    } else if (!std::equal(grouped.begin(), grouped.end(), m_tabs.begin(), [](TabId id, const auto& t) { return t->id == id; })) {
+        fail("tabs are not grouped by window");
     }
     return problem;
 }

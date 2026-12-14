@@ -5,13 +5,14 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QEvent>
-#include <QIcon>
+#include <QContextMenuEvent>
+#include <QDragEnterEvent>
 #include <QHBoxLayout>
+#include <QMimeData>
 #include <QLabel>
 #include <QPushButton>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPixmap>
 #include <QSplitter>
 #include <QTabBar>
 #include <QTabWidget>
@@ -22,13 +23,110 @@
 #include "ui/LogonRunner.h"
 #include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
+#include "ui/TabMarks.h"
 #include "ui/TabTitle.h"
 #include "ui/WorkspaceController.h"
+#include "ui/WorkspaceDrag.h"
+#include "ui/WorkspaceTabBar.h"
 #include "ui/terminal/TerminalView.h"
 
 namespace st::ui {
 
 using namespace st::workspace;
+
+// --------------------------------------------------------------- PaneHeader
+
+PaneHeader::PaneHeader(QWidget* parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("paneHeader"));
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setCursor(Qt::OpenHandCursor);
+}
+
+QSize PaneHeader::sizeHint() const { return {80, std::max(18, fontMetrics().height() + 4)}; }
+
+void PaneHeader::setContent(const QString& title, PaneStatus status, const PaneMarks& marks, const QColor& stripe) {
+    m_title = title;
+    m_status = status;
+    m_marks = marks;
+    m_stripe = stripe;
+    const QString text = QStringLiteral("%1 \u2014 %2").arg(title, marksText(status, marks));
+    setAccessibleName(tr("Pane %1").arg(text));
+    setToolTip(tr("%1\nDrag to move this pane to another tab or window").arg(text));
+    update();
+}
+
+void PaneHeader::setActive(bool active) {
+    if (m_active == active) return;
+    m_active = active;
+    update();
+}
+
+void PaneHeader::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    p.fillRect(rect(), palette().color(m_active ? QPalette::Button : QPalette::Window));
+    const int side = std::min(16, height());
+    const QIcon icon = marksIcon(m_status, m_marks);
+    const QSize iconSize = icon.actualSize(QSize(side * kMaxMarkSlots, side));
+    icon.paint(&p, QRect(QPoint(4, (height() - side) / 2), iconSize));
+    const int left = 4 + iconSize.width() + 4;
+    p.setPen(palette().color(QPalette::WindowText));
+    QFont f = font();
+    f.setBold(m_active);
+    p.setFont(f);
+    const QRect text(left, 0, width() - left - 4, height());
+    p.drawText(text, Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(f).elidedText(m_title, Qt::ElideRight, text.width()));
+    if (m_stripe.isValid()) p.fillRect(QRect(0, height() - 2, width(), 2), m_stripe);
+}
+
+void PaneHeader::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        m_pressed = event->position().toPoint();
+        emit clicked();
+    }
+}
+
+void PaneHeader::mouseMoveEvent(QMouseEvent* event) {
+    if (!m_pressed || (event->buttons() & Qt::LeftButton) == 0) return;
+    if ((event->position().toPoint() - *m_pressed).manhattanLength() < QApplication::startDragDistance()) return;
+    m_pressed.reset();
+    emit dragRequested();
+}
+
+void PaneHeader::contextMenuEvent(QContextMenuEvent* event) { emit menuRequested(event->globalPos()); }
+
+DropSide dropSideFor(const QPoint& pos, const QSize& size) {
+    // Distances to the four edges, relative to the size, so a wide and a tall pane behave alike.
+    const double x = size.width() > 0 ? static_cast<double>(pos.x()) / size.width() : 0.5;
+    const double y = size.height() > 0 ? static_cast<double>(pos.y()) / size.height() : 0.5;
+    const double nearest = std::min({x, 1.0 - x, y, 1.0 - y});
+    if (nearest == x) return {SplitDirection::Vertical, true};
+    if (nearest == 1.0 - x) return {SplitDirection::Vertical, false};
+    if (nearest == y) return {SplitDirection::Horizontal, true};
+    return {SplitDirection::Horizontal, false};
+}
+
+namespace {
+
+// The half of a pane that a dropped pane would get, drawn over the terminal.
+class DropMark final : public QWidget {
+public:
+    explicit DropMark(QWidget* parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        QColor c = palette().color(QPalette::Highlight);
+        p.setPen(QPen(c, 3));
+        c.setAlpha(90);
+        p.setBrush(c);
+        p.drawRect(rect().adjusted(1, 1, -2, -2));
+    }
+};
+
+}  // namespace
 
 // ---------------------------------------------------------------- PaneFrame
 
@@ -135,6 +233,74 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     });
     m_shellBar->hide();
     layout->insertWidget(0, m_shellBar);
+    // Phase 15: shown when the tab has more than one pane.
+    m_header = new PaneHeader(this);
+    m_header->hide();
+    layout->insertWidget(0, m_header);
+    m_dropMark = new DropMark(this);
+    setAcceptDrops(true);
+}
+
+void PaneFrame::showDropMark(const std::optional<DropSide>& side) {
+    if (!side) {
+        m_dropMark->hide();
+        return;
+    }
+    QRect r = rect();
+    if (side->direction == SplitDirection::Vertical) {
+        r.setWidth(width() / 2);
+        if (!side->before) r.moveRight(width() - 1);
+    } else {
+        r.setHeight(height() / 2);
+        if (!side->before) r.moveBottom(height() - 1);
+    }
+    m_dropMark->setGeometry(r);
+    m_dropMark->show();
+    m_dropMark->raise();
+}
+
+void PaneFrame::dragEnterEvent(QDragEnterEvent* event) {
+    const auto item = WorkspaceDrag::itemOf(event->mimeData());
+    if (!item || item->kind != DragItem::Kind::Pane || item->id == m_pane) {
+        event->ignore();  // a tab is taken by the window (WorkspaceView)
+        return;
+    }
+    event->acceptProposedAction();
+    showDropMark(dropSideFor(event->position().toPoint(), size()));
+}
+
+void PaneFrame::dragMoveEvent(QDragMoveEvent* event) {
+    const auto item = WorkspaceDrag::itemOf(event->mimeData());
+    if (!item || item->kind != DragItem::Kind::Pane || item->id == m_pane) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    showDropMark(dropSideFor(event->position().toPoint(), size()));
+}
+
+void PaneFrame::dragLeaveEvent(QDragLeaveEvent* event) {
+    showDropMark(std::nullopt);
+    QFrame::dragLeaveEvent(event);
+}
+
+void PaneFrame::dropEvent(QDropEvent* event) {
+    showDropMark(std::nullopt);
+    const auto item = WorkspaceDrag::itemOf(event->mimeData());
+    if (!item || item->kind != DragItem::Kind::Pane || item->id == m_pane) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    emit paneDropped(item->id, dropSideFor(event->position().toPoint(), size()));
+}
+
+void PaneFrame::releaseTerminalView() {
+    if (m_view && m_view->parentWidget() == this) {  // else another frame has taken it over already
+        m_view->hide();
+        m_view->setParent(nullptr);
+    }
+    m_view = nullptr;
 }
 
 void PaneFrame::setShellChoices(const std::vector<std::pair<QString, QString>>& choices, bool show) {
@@ -222,6 +388,8 @@ void PaneFrame::setActive(bool active, bool showBorder) {
         m_border = showBorder;
         update();
     }
+    m_header->setVisible(showBorder);  // only where a tab has several panes
+    m_header->setActive(active);
 }
 
 void PaneFrame::paintEvent(QPaintEvent* event) {
@@ -233,47 +401,17 @@ void PaneFrame::paintEvent(QPaintEvent* event) {
     }
 }
 
-// ----------------------------------------------------------------- helpers
-
-namespace {
-
-QIcon dot(const QColor& color) {
-    QPixmap pm(12, 12);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(color);
-    p.setPen(Qt::NoPen);
-    p.drawEllipse(QRectF(2, 2, 8, 8));
-    return QIcon(pm);
-}
-
-QIcon iconFor(PaneStatus s) {
-    static const QIcon green = dot(QColor(0x2e, 0xa0, 0x43)), amber = dot(QColor(0xd9, 0xa4, 0x00)), red = dot(QColor(0xd1, 0x24, 0x2f)),
-                       grey = dot(QColor(0x80, 0x80, 0x80)), orange = dot(QColor(0xe0, 0x7a, 0x1f));
-    switch (s) {
-        case PaneStatus::Running:
-        case PaneStatus::Connected: return green;
-        case PaneStatus::Connecting:
-        case PaneStatus::Authenticating:
-        case PaneStatus::HostKeyVerification: return amber;
-        case PaneStatus::Disconnecting: return orange;
-        case PaneStatus::Failed: return red;
-        case PaneStatus::Disconnected:
-        case PaneStatus::Queued:
-        case PaneStatus::Idle: return grey;
-    }
-    return grey;
-}
-
-}  // namespace
-
 // ----------------------------------------------------------- WorkspaceView
 
-WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) : QWidget(parent), m_controller(controller) {
+WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent, WindowId window)
+    : QWidget(parent), m_controller(controller), m_window(window != kNoId ? window : controller.workspace().activeWindowId()) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    m_tabs = new QTabWidget(this);
+    auto* tabs = new WorkspaceTabs(this);
+    m_tabs = tabs;
+    m_bar = new WorkspaceTabBar(m_controller, [this](int i) { return tabAt(i); }, [this] { return m_window; }, m_tabs);
+    tabs->installBar(m_bar);
+    setAcceptDrops(true);
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     m_tabs->setDocumentMode(true);
@@ -332,6 +470,12 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
     });
     connect(&m_controller, &WorkspaceController::paneStatusChanged, this, [this](PaneId pane, PaneStatus) {
         if (PaneFrame* f = frameFor(pane)) f->setShellChoices(m_controller.shellChoices(), m_controller.offersShellChoice(pane));
+        updateHeader(pane);
+    });
+    connect(&m_controller, &WorkspaceController::paneMarksChanged, this, &WorkspaceView::updateHeader);
+    connect(&m_controller, &WorkspaceController::tabWindowChanged, this, [this](TabId tab, WindowId from, WindowId to) {
+        if (from == m_window) removePage(tab);  // lets go of the terminals: they live on in the other window
+        if (to == m_window) onTabAdded(tab);
     });
     connect(&m_controller, &WorkspaceController::tabAppearanceChanged, this, &WorkspaceView::updateAppearance);
     connect(&m_controller, &WorkspaceController::tabMoved, this, [this](TabId tab, int index) {
@@ -351,8 +495,9 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
         }
     });
     connect(&m_controller, &WorkspaceController::activePaneChanged, this, [this](TabId tab, PaneId pane) {
+        if (!shows(tab)) return;
         updateActiveFlags(tab);
-        if (tab == m_controller.workspace().activeTabId()) {
+        if (tab == m_controller.workspace().activeTabId(m_window)) {
             if (TerminalView* v = viewFor(pane)) {
                 v->setFocus();
             }
@@ -360,7 +505,35 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent) :
     });
 }
 
-WorkspaceView::~WorkspaceView() = default;
+WorkspaceView::~WorkspaceView() {
+    // The terminals belong to the controller: none may be deleted with the widgets of this window.
+    for (const auto& [pane, frame] : m_frames) {
+        if (frame) frame->releaseTerminalView();
+    }
+}
+
+bool WorkspaceView::shows(TabId tab) const {
+    const Tab* t = m_controller.workspace().tab(tab);
+    return t != nullptr && t->window == m_window;
+}
+
+void WorkspaceView::dragEnterEvent(QDragEnterEvent* event) {
+    const auto item = WorkspaceDrag::itemOf(event->mimeData());
+    const Tab* t = item && item->kind == DragItem::Kind::Tab ? m_controller.workspace().tab(item->id) : nullptr;
+    if (t != nullptr && t->window != m_window) event->acceptProposedAction();
+    else event->ignore();
+}
+
+void WorkspaceView::dropEvent(QDropEvent* event) {
+    const auto item = WorkspaceDrag::itemOf(event->mimeData());
+    if (!item || item->kind != DragItem::Kind::Tab || shows(item->id)) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    WorkspaceController* c = &m_controller;
+    WorkspaceDrag::onDrop([c, id = item->id, window = m_window] { c->moveTabToWindow(id, window); });
+}
 
 TabId WorkspaceView::tabAt(int index) const {
     QWidget* page = m_tabs->widget(index);
@@ -405,6 +578,7 @@ bool WorkspaceView::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void WorkspaceView::onTabAdded(TabId tab) {
+    if (!shows(tab) || pageFor(tab) != nullptr) return;
     auto* page = new QWidget(m_tabs);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -417,18 +591,24 @@ void WorkspaceView::onTabAdded(TabId tab) {
     updateAppearance(tab);
 }
 
-void WorkspaceView::onTabRemoved(TabId tab) {
+void WorkspaceView::onTabRemoved(TabId tab) { removePage(tab); }
+
+void WorkspaceView::removePage(TabId tab) {
     const auto it = m_pages.find(tab);
     if (it == m_pages.end()) {
         return;
     }
     QPointer<QWidget> page = it->second;
     m_pages.erase(it);
+    // A terminal that still exists moved to another tab or window: it must not be deleted with the page.
+    for (const auto& [pane, frame] : m_frames) {
+        if (frame && frame->tabId() == tab) frame->releaseTerminalView();
+    }
     if (page) {
         m_syncing = true;
         m_tabs->removeTab(m_tabs->indexOf(page));
         m_syncing = false;
-        delete page.data();  // its frames are children; their terminals are already gone
+        delete page.data();  // with its frames
     }
     for (auto f = m_frames.begin(); f != m_frames.end();) {
         f = f->second ? std::next(f) : m_frames.erase(f);
@@ -438,6 +618,12 @@ void WorkspaceView::onTabRemoved(TabId tab) {
 QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
     if (node.isLeaf()) {
         PaneFrame* frame = frameFor(node.pane);
+        if (frame != nullptr && frame->tabId() != tab) {  // the pane came from another tab of this window
+            frame->releaseTerminalView();
+            frame->hide();
+            frame->deleteLater();
+            frame = nullptr;
+        }
         if (frame == nullptr) {
             frame = new PaneFrame(node.pane, tab, pageFor(tab));
             m_frames[node.pane] = frame;
@@ -452,6 +638,22 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         frame->setShellChoices(m_controller.shellChoices(), m_controller.offersShellChoice(node.pane));
         connect(frame, &PaneFrame::stopRecordingRequested, this, &WorkspaceView::stopRecordingRequested, Qt::UniqueConnection);
         connect(frame, &PaneFrame::shellChosen, this, &WorkspaceView::onShellChosen, Qt::UniqueConnection);
+        if (!frame->property("stWired").toBool()) {
+            frame->setProperty("stWired", true);
+            const PaneId pane = node.pane;
+            connect(frame->header(), &PaneHeader::clicked, this, [this, pane] {
+                m_controller.focusPane(pane);
+                if (TerminalView* v = viewFor(pane)) v->setFocus();
+            });
+            connect(frame->header(), &PaneHeader::menuRequested, this, [this, pane](const QPoint& at) { emit paneContextMenuRequested(pane, at); });
+            connect(frame->header(), &PaneHeader::dragRequested, this, [this, pane] {
+                if (PaneFrame* f = frameFor(pane)) WorkspaceDrag::run(this, m_controller, {DragItem::Kind::Pane, pane}, f->header()->title());
+            });
+            connect(frame, &PaneFrame::paneDropped, this, [this, pane](PaneId dropped, DropSide side) {
+                WorkspaceController* c = &m_controller;
+                WorkspaceDrag::onDrop([c, dropped, pane, side] { c->movePaneNextTo(dropped, pane, side.direction, side.before); });
+            });
+        }
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
             frame->setCleartext(t->unencrypted(), t->securityNote());
@@ -489,6 +691,7 @@ void WorkspaceView::rebuild(TabId tab) {
         if (f == nullptr) {
             it = m_frames.erase(it);
         } else if (f->tabId() == tab && keep.count(it->first) == 0) {
+            f->releaseTerminalView();  // closed panes have none any more; a moved one is shown elsewhere
             f->hide();
             f->deleteLater();
             it = m_frames.erase(it);
@@ -518,6 +721,7 @@ void WorkspaceView::rebuild(TabId tab) {
     }
     newRoot->show();
     updateActiveFlags(tab);
+    for (PaneId pane : order) updateHeader(pane);
     if (hadFocus) {
         if (TerminalView* v = viewFor(t->activePane)) {
             v->setFocus();
@@ -538,6 +742,14 @@ void WorkspaceView::updateActiveFlags(TabId tab) {
     }
 }
 
+void WorkspaceView::updateHeader(PaneId pane) {
+    PaneFrame* f = frameFor(pane);
+    const Pane* p = m_controller.workspace().pane(pane);
+    if (f == nullptr || p == nullptr) return;
+    const QString title = p->title.empty() ? tr("Terminal") : shortTabTitle(QString::fromStdString(p->title));
+    f->header()->setContent(title, p->status, m_controller.marks(pane), tabColorValue(m_controller.paneColor(pane)));
+}
+
 void WorkspaceView::updateAppearance(TabId tab) {
     const int i = m_tabs->indexOf(pageFor(tab));
     if (i < 0) {
@@ -549,8 +761,14 @@ void WorkspaceView::updateAppearance(TabId tab) {
     // Console programs put the full path of their executable in the title (Phase 12): the tab shows the file name, the
     // tooltip the whole title. An "&" in a title is shown as such, not as a mnemonic.
     m_tabs->setTabText(i, shortTabTitle(title).replace(QLatin1Char('&'), QStringLiteral("&&")));
-    m_tabs->setTabIcon(i, iconFor(status));
-    m_tabs->setTabToolTip(i, QStringLiteral("%1 \u2014 %2").arg(title, QString::fromLatin1(toString(status))));
+    const PaneMarks marks = m_controller.tabMarks(tab);
+    const auto color = m_controller.paneColor(ws.tab(tab)->activePane);
+    m_bar->setMarks(i, status, marks);
+    m_bar->setTabColor(i, tabColorValue(color));
+    const QString state = marksText(status, marks, color);
+    m_tabs->setTabToolTip(i, QStringLiteral("%1 \u2014 %2").arg(title, state));
+    m_bar->setAccessibleTabName(i, QStringLiteral("%1, %2").arg(title, state));
+    for (PaneId pane : ws.paneOrder(tab)) updateHeader(pane);
 }
 
 }  // namespace st::ui

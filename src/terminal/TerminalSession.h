@@ -45,6 +45,8 @@ public:
     // Parses immediately, bypassing the queue (tests, harness, benchmarks).
     void feedNow(const QByteArray& data);
     [[nodiscard]] qint64 pendingBytes() const noexcept { return m_pendingBytes; }
+    /// Bytes the connection delivered for the screen so far (not the application's own notes, not file transfers).
+    [[nodiscard]] quint64 receivedBytes() const noexcept { return m_receivedBytes; }
     /// Flow control: the transport is paused when the parse backlog reaches highWater() and resumed at a quarter of
     /// it. The mark is the backlog this machine parses in about 250 ms (measured), between 64 KB and 4 MB.
     [[nodiscard]] qint64 highWater() const noexcept;
@@ -132,6 +134,7 @@ private:
     st::term::Selection m_selection;
     std::deque<QByteArray> m_queue;
     qint64 m_pendingBytes = 0;
+    quint64 m_receivedBytes = 0;
     qsizetype m_frontOffset = 0;
     bool m_scheduled = false;
     std::chrono::microseconds m_budget{8000};

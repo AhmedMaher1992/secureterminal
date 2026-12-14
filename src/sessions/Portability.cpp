@@ -84,7 +84,7 @@ QJsonArray logonJson(const std::vector<LogonAction>& list) {
 
 QJsonObject sessionJson(const SavedSession& s) {
     QJsonObject o{{"name", q(s.name)}, {"protocol", toDb(s.protocol)}, {"description", q(s.description)}, {"favorite", s.favorite},
-                  {"enabled", s.enabled}};
+                  {"enabled", s.enabled}, {"tabColor", toDb(s.tabColor)}};
     if (s.protocol == Protocol::Ssh) {
         const SshSettings& c = s.ssh;
         QJsonArray env;
@@ -308,6 +308,7 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
     s.protocol = enumValue<Protocol>(o, "protocol", &protocolFromDb, Protocol::Ssh);
     s.description = str(o, "description", 4096);
     s.favorite = flag(o, "favorite", false);
+    s.tabColor = enumValue<TabColor>(o, "tabColor", &tabColorFromDb, TabColor::None);  // format 4
     s.enabled = flag(o, "enabled", true);
     if (s.protocol == Protocol::Ssh) {
         QJsonObject storage;

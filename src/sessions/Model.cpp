@@ -257,6 +257,28 @@ const char* toDb(BellMode v) noexcept {
     return "visual";
 }
 
+const char* toDb(TabColor v) noexcept {
+    switch (v) {
+        case TabColor::None: return "";
+        case TabColor::Red: return "red";
+        case TabColor::Orange: return "orange";
+        case TabColor::Yellow: return "yellow";
+        case TabColor::Green: return "green";
+        case TabColor::Teal: return "teal";
+        case TabColor::Blue: return "blue";
+        case TabColor::Purple: return "purple";
+        case TabColor::Grey: return "grey";
+    }
+    return "";
+}
+
+std::optional<TabColor> tabColorFromDb(const std::string& s) noexcept {
+    for (TabColor c : kTabColors) {
+        if (s == toDb(c)) return c;
+    }
+    return std::nullopt;
+}
+
 const char* toDb(LogFormat v) noexcept { return v == LogFormat::PlainText ? "plain" : "raw"; }
 const char* toDb(LogonSendKind v) noexcept { return v == LogonSendKind::SavedSecret ? "secret" : "text"; }
 

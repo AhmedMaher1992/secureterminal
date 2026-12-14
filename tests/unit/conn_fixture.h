@@ -162,6 +162,54 @@ private:
     std::atomic<int> m_accepted{0};
 };
 
+/// Like MultiPeer, but every connection has its own thread, so several can be open at the same time (Phase 15: clones).
+class ParallelPeer {
+public:
+    using Script = std::function<void(int index, net::SocketHandle client, ParallelPeer& peer)>;
+    explicit ParallelPeer(Script script) : m_script(std::move(script)) {
+        auto listener = net::listenTcp("127.0.0.1", 0, 16);
+        if (auto* s = std::get_if<net::UniqueSocket>(&listener)) {
+            m_listener = std::move(*s);
+            m_port = net::localPort(m_listener.get());
+        }
+        m_accept = std::thread([this] {
+            for (int index = 0; !m_stop && m_listener.valid();) {
+                net::UniqueSocket client = net::acceptTcp(m_listener.get());
+                if (!client.valid()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    continue;
+                }
+                m_clients.emplace_back([this, n = index++, socket = std::move(client)] { m_script(n, socket.get(), *this); });
+            }
+        });
+    }
+    ~ParallelPeer() {
+        m_stop = true;
+        if (m_accept.joinable()) m_accept.join();
+        for (auto& t : m_clients) t.join();
+    }
+    [[nodiscard]] std::uint16_t port() const { return m_port; }
+    /// Echoes until the client goes or the peer stops.
+    void echo(net::SocketHandle s) {
+        char buffer[4096];
+        while (!m_stop) {
+            net::IoStatus io = net::IoStatus::Ok;
+            const long n = net::recvSome(s, buffer, sizeof buffer, io);
+            if (io == net::IoStatus::Closed || io == net::IoStatus::Error) return;
+            if (n > 0) MultiPeer::sendAll(s, QByteArray(buffer, n));
+            else std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+
+private:
+    Script m_script;
+    net::UniqueSocket m_listener;
+    std::uint16_t m_port = 0;
+    std::atomic<bool> m_stop{false};
+    std::vector<std::thread> m_clients;  // only the accepting thread adds
+    std::thread m_accept;
+};
+
 /// Collects everything a transport emits as received data.
 struct Collector {
     QByteArray data;

@@ -17,7 +17,10 @@ logic except their own copy/paste/scroll chords. The terminal view asks the regi
 | | Close pane | Ctrl+Shift+X |
 | | Focus next / previous pane | F6 / Shift+F6 |
 | | Reopen closed tab, Rename tab | menu / double-click tab |
-| Session | Quick Connect | Ctrl+Shift+Q |
+| | New window, close window | Ctrl+Shift+N, Alt+F4 |
+| | Full screen | Shift+F11 |
+| Session | Clone to new tab | Ctrl+Shift+K |
+| | Quick Connect | Ctrl+Shift+Q |
 | | Reconnect | Ctrl+Shift+R |
 | Terminal | Copy / Paste / Select all | Ctrl+Shift+C / V / A (handled by the view) |
 

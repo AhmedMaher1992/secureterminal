@@ -47,6 +47,10 @@
 #include "ui/SftpController.h"
 #include "ui/SshDialogs.h"
 #include "ui/TerminalTransfer.h"
+#include "ui/ActiveTerminal.h"
+#include "terminal/TerminalSession.h"
+#include "terminal/TerminalTransport.h"
+#include "ui/WindowManager.h"
 #include "ui/WorkspaceController.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalView.h"
@@ -605,6 +609,45 @@ std::vector<Entry> entries() {
     out.back().close = [](Env& env) {  // the next entries expect the earlier tabs in front
         for (auto* f : env.window().findChildren<st::ui::PaneFrame*>()) {
             if (f->shellBar()->isVisible()) env.window().controller().closePane(f->paneId());
+        }
+        settle(300);
+    };
+    // Phase 15: a second window whose tabs show every mark and some colours.
+    add(QStringLiteral("second-window-marks"), QStringLiteral("Second window: tabs with state, new output, idle, colours; panes with headers"), false,
+        [](Env& env) -> QWidget* {
+            auto& controller = env.window().controller();
+            env.prepareWorkspace();  // in the first window, with the peers behind the sessions
+            QWidget* other = env.window().app().newWindow();
+            const auto colour = [&env](const QString& name, TabColor c) {
+                auto s = env.manager().getSession(env.sessionId(name).toStdString());
+                if (!s.ok()) return;
+                auto edited = s.value();
+                edited.tabColor = c;
+                (void)env.manager().updateSession(edited);
+            };
+            colour(QStringLiteral("build-01 log (raw TCP)"), TabColor::Orange);
+            colour(QStringLiteral("flaky-link (raw TCP)"), TabColor::Red);
+            const auto quiet = controller.openLoopback();
+            controller.renameTab(controller.workspace().pane(*quiet)->tab, QStringLiteral("quiet console"));
+            const auto busy = controller.openLoopback();
+            controller.renameTab(controller.workspace().pane(*busy)->tab, QStringLiteral("build log"));
+            env.window().controller().openSaved(env.sessionId(QStringLiteral("flaky-link (raw TCP)")));
+            const auto left = controller.openLoopback();
+            controller.terminal(*left)->session()->feedNow(logScreen());
+            const auto right = controller.openLoopback(st::ui::Placement::NewPane);
+            controller.terminal(*right)->session()->feedNow(switchScreen());
+            settle(800);
+            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            controller.updateMarks(now);
+            controller.updateMarks(now + 25 * 60000);       // everything has been quiet for 25 minutes ...
+            controller.terminal(*busy)->transport()->write("build finished\r\n");
+            settle(200);
+            controller.updateMarks(now + 26 * 60000);       // ... and the build log has new output
+            return other;
+        });
+    out.back().close = [](Env& env) {
+        for (auto* w : env.window().app().windows()) {
+            if (w != &env.window()) env.window().controller().closeWindow(w->windowId());
         }
         settle(300);
     };

@@ -409,6 +409,12 @@ CREATE INDEX idx_macro_buttons_macro ON macro_buttons(macro_id);
 )sql");
 }
 
+// Version 12: an optional, named colour for the tabs of a session (Phase 15).
+void applyV12(storage::Database& db) {
+    db.exec("ALTER TABLE sessions ADD COLUMN tab_color TEXT NOT NULL DEFAULT '' "
+            "CHECK (tab_color IN ('', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'))");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -424,6 +430,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {9, "SSH startup command, logon actions, keyword highlighting and links per profile", applyV9},
         {10, "Telnet, serial and raw TCP sessions", applyV10, true},
         {11, "macros and the button bar", applyV11},
+        {12, "tab colour per session", applyV12},
     };
     return migrations;
 }

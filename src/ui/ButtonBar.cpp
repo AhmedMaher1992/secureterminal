@@ -48,6 +48,13 @@ ButtonBar::~ButtonBar() {
     if (m_manager != nullptr) m_manager->removeObserver(m_observer);
 }
 
+PaneId ButtonBar::activePane() const { return m_controller.workspace().activePane(m_window); }
+
+void ButtonBar::setWindow(st::workspace::WindowId window) {
+    m_window = window;
+    rebuild();
+}
+
 void ButtonBar::reload() {
     m_buttons.clear();
     m_macroList.clear();
@@ -59,8 +66,7 @@ void ButtonBar::reload() {
 }
 
 std::optional<std::string> ButtonBar::activeSessionId() const {
-    const auto& ws = m_controller.workspace();
-    const st::workspace::Pane* p = ws.pane(ws.activePane());
+    const st::workspace::Pane* p = m_controller.workspace().pane(activePane());
     if (p == nullptr || p->kind != st::workspace::PaneKind::Saved) return std::nullopt;
     return p->savedSessionId;
 }
@@ -133,12 +139,12 @@ QList<QAction*> ButtonBar::paletteActions() const { return m_macroActions; }
 
 std::optional<std::vector<PaneId>> ButtonBar::chooseTargets(const QString& what) {
     if (m_chooser) return m_chooser(what);
-    TargetDialog dialog(what, m_controller.livePanes(), m_controller.workspace().activePane(), window());
+    TargetDialog dialog(what, m_controller.livePanes(), activePane(), window());
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
     return dialog.chosen();
 }
 
-void ButtonBar::trigger(const MacroButton& button) { act(button, {m_controller.workspace().activePane()}); }
+void ButtonBar::trigger(const MacroButton& button) { act(button, {activePane()}); }
 
 void ButtonBar::triggerOnSeveral(const MacroButton& button) {
     const QString what = button.action == ButtonAction::RunMacro ? tr("the button \"%1\" (a macro)").arg(QString::fromStdString(button.label))
@@ -151,7 +157,7 @@ void ButtonBar::triggerOnSeveral(const MacroButton& button) {
 void ButtonBar::runMacro(const st::sessions::Id& macroId, bool severalPanes) {
     const auto it = std::find_if(m_macroList.begin(), m_macroList.end(), [&](const auto& m) { return m.id == macroId; });
     if (it == m_macroList.end()) return;
-    std::vector<PaneId> targets{m_controller.workspace().activePane()};
+    std::vector<PaneId> targets{activePane()};
     if (severalPanes) {
         const auto chosen = chooseTargets(tr("the macro \"%1\"").arg(QString::fromStdString(it->name)));
         if (!chosen || chosen->empty()) return;

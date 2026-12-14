@@ -5,8 +5,9 @@ Stored in the **same** SQLite database (migration 2, table `workspace_state`, on
 
 ## What is stored
 
-Per tab: optional custom title, active leaf index, layout tree. Per split: direction and ratio. Per pane one of
-`saved` (saved-session UUID + title), `local` (shell spec, e.g. `cmd`, `""` = configured default + title). Version field `1`.
+Since 1.1 the format is version 2: a list of windows, each with position, *always on top* and its tabs; version 1 is read as
+one window ([windows.md](windows.md)). Per tab: optional custom title, active leaf index, layout tree. Per split: direction and ratio. Per pane one of
+`saved` (saved-session UUID + title), `local` (shell spec, e.g. `cmd`, `""` = configured default + title). Version field `2`.
 
 **Never stored:** passwords, passphrases, key material, scrollback, process/connection state, runtime ids, **Quick Connect
 (unsaved) panes** - they cannot be re-created without secrets/typed input, so they are dropped from the snapshot (their split is

@@ -3,6 +3,7 @@
 #include <QDialog>
 
 #include "conn/ConnConfig.h"
+#include "ui/DialogParent.h"
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -94,9 +95,9 @@ private:
 class SshPromptHandler : public QObject {
     Q_OBJECT
 public:
-    SshPromptHandler(st::ssh::SshTransport* transport, QWidget* dialogParent);
+    SshPromptHandler(st::ssh::SshTransport* transport, DialogParent dialogParent);
     // Same dialogs for any other SSH client of the interaction bridge (the SFTP connection); owner controls lifetime.
-    SshPromptHandler(st::ssh::QtInteraction* interaction, QObject* owner, QWidget* dialogParent);
+    SshPromptHandler(st::ssh::QtInteraction* interaction, QObject* owner, DialogParent dialogParent);
 
     // Text of the host-key warning (exposed for tests).
     [[nodiscard]] static QString hostKeyMessage(const st::ssh::HostKeyPrompt& prompt);
@@ -112,7 +113,8 @@ private:
     std::function<void(quint64, st::ssh::HostKeyDecision)> m_answerHostKey;
     std::function<void(quint64, std::optional<st::security::SecureString>)> m_answerSecret;
     std::function<void(quint64, std::optional<std::vector<st::security::SecureString>>)> m_answerKeyboardInteractive;
-    QWidget* m_parent;
+    DialogParent m_parent;
+    [[nodiscard]] QWidget* parentWidget() const { return m_parent ? m_parent() : nullptr; }
 };
 
 }  // namespace st::ui

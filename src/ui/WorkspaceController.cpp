@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QPointer>
 #include <algorithm>
+#include <chrono>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -36,6 +37,11 @@ using st::sessions::TerminalProfile;
 namespace {
 constexpr std::size_t kMaxClosedTabs = 10;
 constexpr int kSaveDelayMs = 1500;
+constexpr int kMarksIntervalMs = 1000;
+
+std::int64_t monotonicMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 std::string toStd(const QString& s) { return s.toStdString(); }
 
@@ -62,6 +68,9 @@ WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent) {
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(kSaveDelayMs);
     connect(&m_saveTimer, &QTimer::timeout, this, [this] { saveWorkspace(); });
+    m_marksTimer.setInterval(kMarksIntervalMs);
+    connect(&m_marksTimer, &QTimer::timeout, this, [this] { updateMarks(monotonicMs()); });
+    m_marksTimer.start();
     m_restoreTimer.setSingleShot(true);
     connect(&m_restoreTimer, &QTimer::timeout, this, [this] {
         // One launch per tick keeps the GUI responsive while a large layout is brought back.
@@ -79,7 +88,20 @@ WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent) {
     });
 }
 
-WorkspaceController::~WorkspaceController() { destroyAllTerminals(); }
+WorkspaceController::~WorkspaceController() {
+    if (m_manager != nullptr) m_manager->removeObserver(m_sessionObserver);
+    destroyAllTerminals();
+}
+
+void WorkspaceController::setSessionManager(st::sessions::SessionManager* manager) {
+    if (m_manager != nullptr) m_manager->removeObserver(m_sessionObserver);
+    m_manager = manager;
+    if (m_manager != nullptr) {
+        m_sessionObserver = m_manager->addObserver([this](const st::sessions::Change& c) {
+            if (c.kind == st::sessions::Change::Kind::Sessions) refreshColors();  // an edited colour shows on open tabs
+        });
+    }
+}
 
 void WorkspaceController::setDataDirectory(const QString& dir) {
     m_dataDir = dir;
@@ -188,12 +210,28 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
             }
         });
     });
+    connect(term->view(), &TerminalView::contextMenuOpening, this, [this, pane](QMenu* menu) { emit paneMenuRequested(pane, menu); });
+    connect(term->view(), &TerminalView::startLoggingRequested, this, [this, pane] { emit loggingRequested(pane, LogCommand::Start); });
+    connect(term->view(), &TerminalView::toggleLoggingPauseRequested, this, [this, pane] { emit loggingRequested(pane, LogCommand::TogglePause); });
+    connect(term->view(), &TerminalView::stopLoggingRequested, this, [this, pane] { emit loggingRequested(pane, LogCommand::Stop); });
+    if (m_transferDialogsFactory) term->transfer()->setDialogs(m_transferDialogsFactory(pane));
     m_terminals[pane] = std::move(term);
+    m_activity[pane] = {};
+    m_colors.erase(pane);
+    if (p != nullptr && p->kind == PaneKind::Saved && m_manager != nullptr) {
+        if (auto s = m_manager->getSession(p->savedSessionId); s.ok()) m_colors[pane] = s.value().tabColor;
+    }
 }
 
 void WorkspaceController::setTransferDialogs(TerminalTransferDialogs dialogs) {
+    m_transferDialogsFactory = {};
     m_transferDialogs = std::move(dialogs);
     for (auto& [pane, term] : m_terminals) term->transfer()->setDialogs(m_transferDialogs);
+}
+
+void WorkspaceController::setTransferDialogsFactory(std::function<TerminalTransferDialogs(PaneId)> factory) {
+    m_transferDialogsFactory = std::move(factory);
+    for (auto& [pane, term] : m_terminals) term->transfer()->setDialogs(m_transferDialogsFactory(pane));
 }
 
 void WorkspaceController::setTransferAutoDetect(bool on) {
@@ -213,6 +251,8 @@ void WorkspaceController::destroyTerminal(PaneId pane) {
     if (m_reconnect.erase(pane) > 0) {
         emit reconnectStateChanged(pane);
     }
+    m_activity.erase(pane);
+    m_colors.erase(pane);
     m_broadcastPanes.erase(pane);
     if (m_broadcastPanes.empty() && m_broadcastMode == BroadcastMode::SelectedPanes) setBroadcastMode(BroadcastMode::Disabled);
     const auto it = m_terminals.find(pane);
@@ -234,6 +274,12 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
     ST_INFO("workspace", "pane {} status {}", pane, toString(status));
     if (status == PaneStatus::Disconnected || status == PaneStatus::Failed) {
         ST_INFO("workspace", "session {} on pane {} ended", p->savedSessionId.empty() ? std::string("(unsaved)") : p->savedSessionId, pane);
+    }
+    if (Activity& a = m_activity[pane]; status == PaneStatus::Running) {
+        a.since = monotonicMs();
+    } else {
+        a.since = -1;  // only a connected pane can be idle
+        a.marks.idleMinutes = 0;
     }
     if (status == PaneStatus::Running) {
         if (const auto it = m_reconnect.find(pane); it != m_reconnect.end()) {
@@ -273,6 +319,7 @@ std::optional<PaneId> WorkspaceController::place(Pane seed, Placement placement,
     }
     PaneId id = kNoId;
     TabId tab = kNoId;
+    syncViewed();
     switch (placement) {
         case Placement::NewTab: {
             const auto created = m_ws.createTab(std::move(seed));
@@ -648,7 +695,8 @@ void WorkspaceController::launchNow(PaneId pane) {
                     for (std::size_t i = 0; i < plan.hopPasswords.size(); ++i) {
                         hopSecrets.emplace_back(std::move(plan.hopPasswords[i]), std::move(plan.hopPassphrases[i]));
                     }
-                    t->startSsh(*plan.ssh, hostKeys(), std::move(plan.password), std::move(plan.passphrase), m_dialogParent, std::move(hopSecrets));
+                    t->startSsh(*plan.ssh, hostKeys(), std::move(plan.password), std::move(plan.passphrase),
+                                [this, pane] { return dialogParentFor(pane); }, std::move(hopSecrets));
                 }
             } else {
                 startPhase10(*t, plan.telnet, plan.raw, plan.serial);
@@ -662,7 +710,7 @@ void WorkspaceController::launchNow(PaneId pane) {
                 // Quick Connect has no saved terminal type: the pane's profile decides TERM.
                 st::ssh::SshSessionConfig adHoc = *it->second.ssh;
                 adHoc.terminalType = t->profile().terminalType;
-                t->startSsh(adHoc, hostKeys(), {}, {}, m_dialogParent);
+                t->startSsh(adHoc, hostKeys(), {}, {}, [this, pane] { return dialogParentFor(pane); });
             } else if (it != m_origins.end() && (it->second.telnet || it->second.raw || it->second.serial)) {
                 startPhase10(*t, it->second.telnet, it->second.raw, it->second.serial);
             } else {
@@ -721,7 +769,7 @@ void WorkspaceController::startLogonActions(PaneId pane) {
         const QString name = QString::fromStdString(s.value().name);
         const QString connection = QStringLiteral("%1 to %2").arg(QString::fromLatin1(st::sessions::displayName(s.value().protocol)),
                                                                    QString::fromStdString(st::sessions::endpointOf(s.value())));
-        raw->setSecretGate([this, name, connection] { return confirmCleartextSecret(name, connection); });
+        raw->setSecretGate([this, pane, name, connection] { return confirmCleartextSecret(pane, name, connection); });
     }
     // The script writes to this pane's own session only, never through the broadcast router.
     connect(raw, &LogonRunner::sendRequested, t->session(), &st::terminal::TerminalSession::sendBytes);
@@ -737,13 +785,13 @@ void WorkspaceController::startLogonActions(PaneId pane) {
     emit logonStateChanged(pane);
 }
 
-bool WorkspaceController::confirmCleartextSecret(const QString& name, const QString& connection) {
+bool WorkspaceController::confirmCleartextSecret(PaneId pane, const QString& name, const QString& connection) {
     if (m_confirmCleartextSecret) return m_confirmCleartextSecret(name, connection);
     QMessageBox box(QMessageBox::Warning, tr("Send the saved password unencrypted?"),
                     tr("\"%1\" is about to send its saved password over %2.\n\n"
                        "This connection is not encrypted: anyone on the network path can read the password.")
                         .arg(name, connection),
-                    QMessageBox::NoButton, m_dialogParent);
+                    QMessageBox::NoButton, dialogParentFor(pane));
     auto* send = box.addButton(tr("Send it"), QMessageBox::AcceptRole);
     auto* keep = box.addButton(tr("Don't send"), QMessageBox::RejectRole);
     box.setDefaultButton(keep);
@@ -762,6 +810,15 @@ void WorkspaceController::cancelMacro(PaneId pane, const QString& why) {
     if (MacroRunner* r = macroRunner(pane); r != nullptr && r->running()) r->cancel(why);
 }
 
+int WorkspaceController::windowNumber(WindowId window) const {
+    int n = 0;
+    for (const auto& w : m_ws.windows()) {
+        ++n;
+        if (w.id == window) return n;
+    }
+    return 0;
+}
+
 std::vector<std::pair<PaneId, QString>> WorkspaceController::livePanes() const {
     std::vector<std::pair<PaneId, QString>> out;
     for (const auto& tab : m_ws.tabs()) {
@@ -774,6 +831,7 @@ std::vector<std::pair<PaneId, QString>> WorkspaceController::livePanes() const {
             if (p == nullptr || t == nullptr || !isLive(p->status)) continue;
             QString title = tabTitle(tab->id);
             if (panes.size() > 1) title += tr(" (pane %1: %2)").arg(n).arg(t->title());
+            if (m_ws.windows().size() > 1) title += tr(" - window %1").arg(windowNumber(tab->window));
             out.emplace_back(id, title);
         }
     }
@@ -822,7 +880,7 @@ int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::v
                 const QString name = QString::fromStdString(s.value().name);
                 const QString connection = QStringLiteral("%1 to %2").arg(QString::fromLatin1(st::sessions::displayName(s.value().protocol)),
                                                                            QString::fromStdString(st::sessions::endpointOf(s.value())));
-                sink.secretGate = [this, name, connection] { return confirmCleartextSecret(name, connection); };
+                sink.secretGate = [this, pane, name, connection] { return confirmCleartextSecret(pane, name, connection); };
             }
         }
         auto runner = std::make_unique<MacroRunner>(macro, std::move(sink));
@@ -998,6 +1056,30 @@ std::vector<PaneId> WorkspaceController::broadcastPanes() const {
     return {m_broadcastPanes.begin(), m_broadcastPanes.end()};
 }
 
+std::vector<PaneId> WorkspaceController::broadcastTargets(PaneId source) const {
+    std::vector<PaneId> targets;
+    const WindowId window = m_ws.windowOfPane(source);
+    switch (m_broadcastMode) {
+        case BroadcastMode::Disabled: targets.push_back(source); break;
+        case BroadcastMode::ActivePane: targets.push_back(m_ws.activePane(window)); break;
+        case BroadcastMode::SelectedPanes:
+            targets.assign(m_broadcastPanes.begin(), m_broadcastPanes.end());
+            targets.push_back(source);
+            break;
+        case BroadcastMode::EntireWorkspace:
+        case BroadcastMode::AllWindows:
+            for (const auto& tab : m_ws.tabs()) {
+                if (m_broadcastMode == BroadcastMode::EntireWorkspace && tab->window != window) continue;
+                const auto panes = m_ws.paneOrder(tab->id);
+                targets.insert(targets.end(), panes.begin(), panes.end());
+            }
+            break;
+    }
+    std::unordered_set<PaneId> unique;
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [&unique](PaneId id) { return !unique.insert(id).second; }), targets.end());
+    return targets;
+}
+
 void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& bytes) {
     if (bytes.isEmpty()) return;
     ActiveTerminal* sourceTerminal = terminal(source);
@@ -1009,23 +1091,7 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
         // recorder's steps.
         m_recorder->typed(bytes, sourceSecret);
     }
-    std::vector<PaneId> targets;
-    switch (m_broadcastMode) {
-        case BroadcastMode::Disabled: targets.push_back(source); break;
-        case BroadcastMode::ActivePane: targets.push_back(m_ws.activePane()); break;
-        case BroadcastMode::SelectedPanes:
-            targets.assign(m_broadcastPanes.begin(), m_broadcastPanes.end());
-            targets.push_back(source);
-            break;
-        case BroadcastMode::EntireWorkspace:
-            for (const auto& tab : m_ws.tabs()) {
-                const auto panes = m_ws.paneOrder(tab->id);
-                targets.insert(targets.end(), panes.begin(), panes.end());
-            }
-            break;
-    }
-    std::unordered_set<PaneId> unique;
-    targets.erase(std::remove_if(targets.begin(), targets.end(), [&unique](PaneId id) { return !unique.insert(id).second; }), targets.end());
+    const std::vector<PaneId> targets = broadcastTargets(source);
     if (m_broadcastMode != BroadcastMode::Disabled) {
         for (PaneId id : targets) {
             ActiveTerminal* target = terminal(id);
@@ -1058,23 +1124,7 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     if (m_recorder && m_recordingPane == source && !sourceTerminal->session()->inputBlocked()) {
         m_recorder->pasted(text, sourceSecret);
     }
-    std::vector<PaneId> targets;
-    switch (m_broadcastMode) {
-        case BroadcastMode::Disabled: targets.push_back(source); break;
-        case BroadcastMode::ActivePane: targets.push_back(m_ws.activePane()); break;
-        case BroadcastMode::SelectedPanes:
-            targets.assign(m_broadcastPanes.begin(), m_broadcastPanes.end());
-            targets.push_back(source);
-            break;
-        case BroadcastMode::EntireWorkspace:
-            for (const auto& tab : m_ws.tabs()) {
-                const auto panes = m_ws.paneOrder(tab->id);
-                targets.insert(targets.end(), panes.begin(), panes.end());
-            }
-            break;
-    }
-    std::unordered_set<PaneId> unique;
-    targets.erase(std::remove_if(targets.begin(), targets.end(), [&unique](PaneId id) { return !unique.insert(id).second; }), targets.end());
+    const std::vector<PaneId> targets = broadcastTargets(source);
     if (m_broadcastMode != BroadcastMode::Disabled) {
         for (PaneId id : targets) {
             ActiveTerminal* target = terminal(id);
@@ -1115,6 +1165,286 @@ bool WorkspaceController::reconnect(PaneId pane) {
     }
     launch(pane);
     return true;
+}
+
+// --------------------------------------------------- windows and moving
+
+std::optional<WindowId> WorkspaceController::openWindow() {
+    if (m_shuttingDown) return std::nullopt;
+    syncViewed();
+    const auto id = m_ws.addWindow();
+    if (!id) return std::nullopt;
+    m_ws.setActiveWindow(*id);
+    ST_INFO("workspace", "window {} opened", *id);
+    emit windowOpened(*id);
+    emit activeWindowChanged(*id);
+    return id;
+}
+
+void WorkspaceController::closeWindow(WindowId window) {
+    if (m_ws.window(window) == nullptr) return;
+    closeAllTabs(window);
+    if (!m_ws.removeWindow(window)) return;  // the only window stays
+    m_hiddenWindows.erase(window);
+    ST_INFO("workspace", "window {} closed", window);
+    emit windowClosed(window);
+    emit activeWindowChanged(m_ws.activeWindowId());
+    markDirty();
+}
+
+void WorkspaceController::setActiveWindow(WindowId window) {
+    if (m_ws.activeWindowId() == window || !m_ws.setActiveWindow(window)) return;
+    emit activeWindowChanged(window);
+    markDirty();
+}
+
+void WorkspaceController::setWindowVisible(WindowId window, bool visible) {
+    if (m_ws.window(window) == nullptr) return;
+    if (visible) {
+        m_hiddenWindows.erase(window);
+        if (const TabId tab = m_ws.activeTabId(window); tab != kNoId) markSeen(tab);
+    } else {
+        syncViewed();
+        m_hiddenWindows.insert(window);
+    }
+}
+
+// What every move has in common: the window that the tab or pane left closes when nothing is left in it.
+void WorkspaceController::afterMove(WindowId from) {
+    const WindowId to = m_ws.activeWindowId();
+    if (from != to) {
+        if (m_ws.activeTabId(from) == kNoId) closeWindow(from);
+        else emitActive(from);
+        m_ws.setActiveWindow(to);
+    }
+    emit activeWindowChanged(to);
+    emitActive(to);
+    markDirty();
+}
+
+namespace {
+std::optional<std::size_t> position(std::optional<int> index) {
+    return index ? std::optional<std::size_t>(static_cast<std::size_t>(std::max(0, *index))) : std::nullopt;
+}
+}  // namespace
+
+bool WorkspaceController::moveTabToWindow(TabId tab, WindowId window, std::optional<int> index) {
+    const Tab* t = m_ws.tab(tab);
+    if (t == nullptr || m_shuttingDown) return false;
+    const WindowId from = t->window;
+    syncViewed();
+    if (!m_ws.moveTabToWindow(tab, window, position(index))) return false;
+    ST_INFO("workspace", "tab {} moved from window {} to window {}", tab, from, window);
+    emit tabWindowChanged(tab, from, window);
+    emit tabAppearanceChanged(tab);
+    afterMove(from);
+    return true;
+}
+
+bool WorkspaceController::moveTabToNewWindow(TabId tab) {
+    const Tab* t = m_ws.tab(tab);
+    if (t == nullptr || m_ws.windowTabs(t->window).size() < 2) return false;  // alone in its window: nothing would change
+    const auto window = openWindow();
+    return window && moveTabToWindow(tab, *window);
+}
+
+bool WorkspaceController::movePaneToNewTab(PaneId pane, WindowId window, std::optional<int> index) {
+    const WindowId from = m_ws.windowOfPane(pane);
+    if (from == kNoId || m_shuttingDown) return false;
+    syncViewed();
+    const auto move = m_ws.movePaneToNewTab(pane, window != kNoId ? window : from, position(index));
+    if (!move) return false;
+    ST_INFO("workspace", "pane {} moved to new tab {}", pane, move->to);
+    // The new place first: the view takes the terminal over there before the old place is rebuilt or removed.
+    emit tabAdded(move->to);
+    if (move->fromClosed) {
+        emit tabRemoved(move->from);
+    } else {
+        emit layoutChanged(move->from);
+        emit tabAppearanceChanged(move->from);
+    }
+    emit tabAppearanceChanged(move->to);
+    afterMove(from);
+    return true;
+}
+
+bool WorkspaceController::movePaneToNewWindow(PaneId pane) {
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr) return false;
+    if (m_ws.paneOrder(p->tab).size() == 1) return moveTabToNewWindow(p->tab);
+    const auto window = openWindow();
+    return window && movePaneToNewTab(pane, *window);
+}
+
+bool WorkspaceController::movePaneNextTo(PaneId pane, PaneId target, SplitDirection direction, bool before) {
+    const WindowId from = m_ws.windowOfPane(pane);
+    if (from == kNoId || m_shuttingDown || pane == target) return false;
+    syncViewed();
+    const auto move = m_ws.movePaneNextTo(pane, target, direction, before);
+    if (!move) {
+        emit errorOccurred(tr("The pane cannot be split any further."));
+        return false;
+    }
+    ST_INFO("workspace", "pane {} moved next to pane {} in tab {}", pane, target, move->to);
+    emit layoutChanged(move->to);
+    if (move->from != move->to) {
+        if (move->fromClosed) {
+            emit tabRemoved(move->from);
+        } else {
+            emit layoutChanged(move->from);
+            emit tabAppearanceChanged(move->from);
+        }
+    }
+    emit tabAppearanceChanged(move->to);
+    afterMove(from);
+    return true;
+}
+
+bool WorkspaceController::canClone(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr || m_shuttingDown) return false;
+    if (p->kind != PaneKind::Unsaved) return true;
+    const auto it = m_origins.find(pane);
+    return it != m_origins.end() && (it->second.ssh || it->second.telnet || it->second.raw || it->second.serial);
+}
+
+std::optional<PaneId> WorkspaceController::clone(PaneId pane, CloneTo where) {
+    if (!canClone(pane)) return std::nullopt;
+    const Pane source = *m_ws.pane(pane);
+    // A copy of the configuration. It never contained a secret, so the new connection asks for what was typed; the
+    // diagnostic output recording belongs to the first connection (two would write the same file).
+    Origin origin;
+    if (const auto it = m_origins.find(pane); it != m_origins.end()) origin = it->second;
+    if (origin.ssh) origin.ssh->recordOutputPath.clear();
+    Pane seed;
+    seed.kind = source.kind;
+    seed.savedSessionId = source.savedSessionId;
+    seed.localSpec = source.localSpec;
+    seed.title = origin.ssh ? st::ssh::displayName(*origin.ssh) : source.title;
+    if (source.kind == PaneKind::Saved) {
+        auto saved = m_manager != nullptr ? std::optional(m_manager->getSession(source.savedSessionId)) : std::nullopt;
+        if (!saved || !saved->ok()) {
+            emit errorOccurred(tr("The saved session no longer exists."));
+            return std::nullopt;
+        }
+        seed.title = saved->value().name;
+    }
+    setActiveWindow(m_ws.windowOfPane(pane));
+    std::optional<WindowId> opened;
+    Placement placement = Placement::NewTab;
+    if (where == CloneTo::Split) {
+        focusPane(pane);
+        placement = Placement::NewPane;
+    } else if (where == CloneTo::NewWindow) {
+        opened = openWindow();
+        if (!opened) return std::nullopt;
+    }
+    ST_INFO("workspace", "cloning pane {}", pane);
+    const auto id = place(std::move(seed), placement, std::move(origin));
+    if (id) launch(*id);
+    else if (opened) closeWindow(*opened);
+    return id;
+}
+
+// ----------------------------------------------------------------- marks
+
+bool WorkspaceController::isViewed(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    const Tab* t = p != nullptr ? m_ws.tab(p->tab) : nullptr;
+    return t != nullptr && m_ws.activeTabId(t->window) == t->id && m_hiddenWindows.count(t->window) == 0;
+}
+
+PaneMarks WorkspaceController::marks(PaneId pane) const {
+    const auto it = m_activity.find(pane);
+    return it != m_activity.end() ? it->second.marks : PaneMarks{};
+}
+
+PaneMarks WorkspaceController::tabMarks(TabId tab) const {
+    PaneMarks out;
+    bool allIdle = true;
+    int idle = 0;
+    for (PaneId id : m_ws.paneOrder(tab)) {
+        const PaneMarks m = marks(id);
+        out.newOutput |= m.newOutput;
+        out.locked |= m.locked;
+        const Pane* p = m_ws.pane(id);
+        if (p == nullptr || p->status != PaneStatus::Running) continue;
+        allIdle = allIdle && m.idleMinutes > 0;
+        idle = idle == 0 ? m.idleMinutes : std::min(idle, m.idleMinutes);
+    }
+    if (allIdle) out.idleMinutes = idle;
+    return out;
+}
+
+void WorkspaceController::setIdleMinutes(int minutes) {
+    m_idleMinutes = std::max(0, minutes);
+    updateMarks(monotonicMs());
+}
+
+void WorkspaceController::markSeen(TabId tab) {
+    const Tab* t = m_ws.tab(tab);
+    if (t == nullptr || m_hiddenWindows.count(t->window) != 0) return;
+    bool changed = false;
+    for (PaneId id : m_ws.paneOrder(tab)) {
+        const auto it = m_activity.find(id);
+        if (it == m_activity.end() || !it->second.marks.newOutput) continue;
+        it->second.marks.newOutput = false;
+        changed = true;
+        emit paneMarksChanged(id);
+    }
+    if (changed) emit tabAppearanceChanged(tab);
+}
+
+void WorkspaceController::syncViewed() {
+    for (auto& [id, a] : m_activity) {
+        const ActiveTerminal* t = terminal(id);
+        if (t == nullptr || !isViewed(id)) continue;
+        const quint64 bytes = t->session()->receivedBytes();
+        if (bytes == a.bytes) continue;
+        a.bytes = bytes;
+        if (a.since >= 0) a.since = monotonicMs();
+    }
+}
+
+void WorkspaceController::updateMarks(std::int64_t nowMs) {
+    std::unordered_set<TabId> changed;
+    for (auto& [id, a] : m_activity) {
+        const ActiveTerminal* t = terminal(id);
+        const Pane* p = m_ws.pane(id);
+        if (t == nullptr || p == nullptr) continue;
+        PaneMarks next = a.marks;
+        const quint64 bytes = t->session()->receivedBytes();
+        if (bytes != a.bytes) {
+            a.bytes = bytes;
+            if (a.since >= 0) a.since = nowMs;
+            next.newOutput = !isViewed(id);
+        }
+        const std::int64_t quiet = a.since >= 0 ? (nowMs - a.since) / 60000 : 0;
+        next.idleMinutes = m_idleMinutes > 0 && quiet >= m_idleMinutes ? static_cast<int>(quiet) : 0;
+        if (next == a.marks) continue;
+        a.marks = next;
+        changed.insert(p->tab);
+        emit paneMarksChanged(id);
+    }
+    for (TabId tab : changed) emit tabAppearanceChanged(tab);
+}
+
+st::sessions::TabColor WorkspaceController::paneColor(PaneId pane) const {
+    const auto it = m_colors.find(pane);
+    return it != m_colors.end() ? it->second : st::sessions::TabColor::None;
+}
+
+void WorkspaceController::refreshColors() {
+    if (m_manager == nullptr || m_shuttingDown) return;
+    for (const auto& [id, term] : m_terminals) {
+        const Pane* p = m_ws.pane(id);
+        if (p == nullptr || p->kind != PaneKind::Saved) continue;
+        auto s = m_manager->getSession(p->savedSessionId);
+        const auto color = s.ok() ? s.value().tabColor : st::sessions::TabColor::None;
+        if (paneColor(id) == color) continue;
+        m_colors[id] = color;
+        emit tabAppearanceChanged(p->tab);
+    }
 }
 
 // ----------------------------------------------------------- tabs / panes
@@ -1165,6 +1495,7 @@ void WorkspaceController::closeTab(TabId tab) {
         return;
     }
     rememberClosedTab(tab);
+    const WindowId window = m_ws.tab(tab)->window;
     const auto removed = m_ws.closeTab(tab);
     for (PaneId id : removed) {  // begin stopping everything first, then release one by one
         if (ActiveTerminal* t = terminal(id)) {
@@ -1177,23 +1508,24 @@ void WorkspaceController::closeTab(TabId tab) {
     }
     ST_INFO("workspace", "tab {} closed ({} panes)", tab, removed.size());
     emit tabRemoved(tab);
-    if (const TabId now = m_ws.activeTabId(); now != kNoId) {
-        emit activeTabChanged(now);
-        emit activePaneChanged(now, m_ws.activePane());
-    }
+    emitActive(window);
     markDirty();
     pumpQueue();
 }
 
-void WorkspaceController::closeOtherTabs(TabId keep) {
-    std::vector<TabId> ids;
-    for (const auto& t : m_ws.tabs()) {
-        if (t->id != keep) {
-            ids.push_back(t->id);
-        }
+void WorkspaceController::emitActive(WindowId window) {
+    if (const TabId now = m_ws.activeTabId(window); now != kNoId) {
+        markSeen(now);
+        emit activeTabChanged(now);
+        emit activePaneChanged(now, m_ws.activePane(window));
     }
-    for (TabId id : ids) {
-        closeTab(id);
+}
+
+void WorkspaceController::closeOtherTabs(TabId keep) {
+    const Tab* kept = m_ws.tab(keep);
+    if (kept == nullptr) return;
+    for (TabId id : m_ws.windowTabs(kept->window)) {  // of the same window only
+        if (id != keep) closeTab(id);
     }
 }
 
@@ -1202,26 +1534,22 @@ void WorkspaceController::closeTabsToRight(TabId tab) {
     if (!idx) {
         return;
     }
-    std::vector<TabId> ids;
-    for (std::size_t i = *idx + 1; i < m_ws.tabs().size(); ++i) {
-        ids.push_back(m_ws.tabs()[i]->id);
-    }
-    for (TabId id : ids) {
-        closeTab(id);
+    const auto ids = m_ws.windowTabs(m_ws.tab(tab)->window);
+    for (std::size_t i = *idx + 1; i < ids.size(); ++i) {
+        closeTab(ids[i]);
     }
 }
 
 void WorkspaceController::closeTabsToLeft(TabId tab) {
     const auto index = m_ws.tabIndex(tab);
     if (!index || *index == 0) return;
-    std::vector<TabId> ids;
-    ids.reserve(*index);
-    for (std::size_t i = 0; i < *index; ++i) ids.push_back(m_ws.tabs()[i]->id);
-    for (TabId id : ids) closeTab(id);
+    const auto ids = m_ws.windowTabs(m_ws.tab(tab)->window);
+    for (std::size_t i = 0; i < *index; ++i) closeTab(ids[i]);
 }
 
-void WorkspaceController::closeAllTabs() {
-    while (!m_ws.tabs().empty()) closeTab(m_ws.tabs().back()->id);
+void WorkspaceController::closeAllTabs(WindowId window) {
+    const auto ids = m_ws.windowTabs(window != kNoId ? window : m_ws.activeWindowId());
+    for (auto it = ids.rbegin(); it != ids.rend(); ++it) closeTab(*it);
 }
 
 void WorkspaceController::instantiate(const Workspace::Imported& imported, bool launchPanes) {
@@ -1243,6 +1571,7 @@ bool WorkspaceController::reopenClosedTab() {
     if (m_closedTabs.empty() || m_shuttingDown) {
         return false;
     }
+    syncViewed();
     TabSnapshot snap = std::move(m_closedTabs.front());
     m_closedTabs.pop_front();
     const auto imported = m_ws.importTab(snap);
@@ -1258,28 +1587,32 @@ bool WorkspaceController::reopenClosedTab() {
 }
 
 void WorkspaceController::activateTab(TabId tab) {
-    if (m_ws.tab(tab) == nullptr || m_ws.activeTabId() == tab) {
+    const Tab* t = m_ws.tab(tab);
+    if (t == nullptr || m_ws.activeTabId() == tab) {
         return;
     }
+    const WindowId before = m_ws.activeWindowId();
+    syncViewed();
     m_ws.setActiveTab(tab);
-    emit activeTabChanged(tab);
-    emit activePaneChanged(tab, m_ws.activePane());
+    if (before != t->window) emit activeWindowChanged(t->window);
+    emitActive(t->window);
     markDirty();
 }
 
 void WorkspaceController::activateNextTab(bool forward) {
-    const auto& tabs = m_ws.tabs();
+    const auto tabs = m_ws.windowTabs(m_ws.activeWindowId());
     if (tabs.size() < 2) {
         return;
     }
     const std::size_t i = m_ws.tabIndex(m_ws.activeTabId()).value_or(0);
     const std::size_t n = tabs.size();
-    activateTab(tabs[forward ? (i + 1) % n : (i + n - 1) % n]->id);
+    activateTab(tabs[forward ? (i + 1) % n : (i + n - 1) % n]);
 }
 
 void WorkspaceController::activateTabAt(int index) {
-    if (index >= 0 && index < static_cast<int>(m_ws.tabs().size())) {
-        activateTab(m_ws.tabs()[static_cast<std::size_t>(index)]->id);
+    const auto tabs = m_ws.windowTabs(m_ws.activeWindowId());
+    if (index >= 0 && index < static_cast<int>(tabs.size())) {
+        activateTab(tabs[static_cast<std::size_t>(index)]);
     }
 }
 
@@ -1298,13 +1631,19 @@ void WorkspaceController::focusPane(PaneId pane) {
         return;
     }
     const TabId tab = p->tab;
-    const bool tabChanged = m_ws.activeTabId() != tab;
+    const WindowId window = m_ws.tab(tab)->window;
+    const bool windowChanged = m_ws.activeWindowId() != window;
+    const bool tabChanged = m_ws.activeTabId(window) != tab;
     const bool paneChanged = m_ws.tab(tab)->activePane != pane;
-    if (!tabChanged && !paneChanged) {
+    if (!windowChanged && !tabChanged && !paneChanged) {
         return;
     }
+    syncViewed();
     m_ws.focusPane(pane);
+    if (windowChanged) emit activeWindowChanged(window);
+    if (!tabChanged && !paneChanged) return;  // only the window is another one; its tab and pane were active before
     if (tabChanged) {
+        markSeen(tab);
         emit activeTabChanged(tab);
     }
     emit activePaneChanged(tab, pane);
@@ -1339,11 +1678,26 @@ void WorkspaceController::setSplitRatio(TabId tab, SplitId split, double ratio) 
 
 // ---------------------------------------------------- persistence / restore
 
+WorkspaceSnapshot WorkspaceController::snapshotWorkspace() const {
+    WorkspaceSnapshot all = m_ws.snapshot(true);
+    if (m_windowState) {
+        for (std::size_t i = 0; i < all.windows.size(); ++i) m_windowState(m_ws.windows()[i].id, all.windows[i]);
+    }
+    // Windows without a tab that can be brought back are not kept.
+    WorkspaceSnapshot out;
+    for (std::size_t i = 0; i < all.windows.size(); ++i) {
+        if (static_cast<int>(i) == all.activeWindow) out.activeWindow = static_cast<int>(out.windows.size());
+        if (!all.windows[i].tabs.empty()) out.windows.push_back(std::move(all.windows[i]));
+    }
+    out.activeWindow = std::clamp(out.activeWindow, 0, std::max(0, static_cast<int>(out.windows.size()) - 1));
+    return out;
+}
+
 bool WorkspaceController::saveWorkspace() {
     if (m_manager == nullptr) {
         return false;
     }
-    const auto saved = m_manager->saveWorkspaceState(toJson(m_ws.snapshot(true)));
+    const auto saved = m_manager->saveWorkspaceState(toJson(snapshotWorkspace()));
     if (!saved.ok()) {
         ST_WARN("workspace", "workspace layout not saved: {}", saved.error().message);
     }
@@ -1420,10 +1774,15 @@ RestoreReport WorkspaceController::restoreWorkspace(const MissingHandler& handle
         ST_WARN("workspace", "stored workspace is unusable ({}); starting empty and leaving it untouched until exit", error);
         return skip(tr("the saved workspace is unusable: %1").arg(QString::fromStdString(error)));
     }
-    if (snapshot->tabs.empty()) {
+    if (snapshot->tabCount() == 0) {
         return skip(tr("the saved workspace was empty"));
     }
+    return openSnapshot(std::move(*snapshot), handler);
+}
 
+RestoreReport WorkspaceController::openSnapshot(WorkspaceSnapshot snapshot, const MissingHandler& handler) {
+    RestoreReport report;
+    report.attempted = true;
     std::unordered_set<std::string> known;
     bool haveList = false;
     if (auto list = m_manager->listSessions(); list.ok()) {
@@ -1434,37 +1793,54 @@ RestoreReport WorkspaceController::restoreWorkspace(const MissingHandler& handle
     }
 
     Decisions decisions;
-    std::vector<TabId> restored;
-    int activeRestored = -1;
-    for (std::size_t i = 0; i < snapshot->tabs.size(); ++i) {
-        TabSnapshot& tabSnap = snapshot->tabs[i];
+    std::optional<WindowId> activeWindow;
+    for (std::size_t w = 0; w < snapshot.windows.size(); ++w) {
+        WindowSnapshot& windowSnap = snapshot.windows[w];
         if (haveList) {
-            tabSnap.root = applyDecisions(std::move(tabSnap.root), known, handler, decisions, report.missingSessions);
+            for (TabSnapshot& tabSnap : windowSnap.tabs) {
+                tabSnap.root = applyDecisions(std::move(tabSnap.root), known, handler, decisions, report.missingSessions);
+            }
         }
-        if (!tabSnap.root) {
+        if (std::none_of(windowSnap.tabs.begin(), windowSnap.tabs.end(), [](const TabSnapshot& t) { return t.root != nullptr; })) continue;
+        // The active window takes the first group when it is empty; every other group gets a window of its own.
+        const WindowId current = m_ws.activeWindowId();
+        const bool reuse = report.windows == 0 && m_ws.windowTabs(current).empty();
+        const auto window = reuse ? std::optional(current) : openWindow();
+        if (!window) {
+            emit errorOccurred(tr("No more windows can be opened."));
+            break;
+        }
+        emit windowStateRestored(*window, windowSnap);
+        std::vector<TabId> restored;
+        int activeRestored = -1;
+        for (std::size_t i = 0; i < windowSnap.tabs.size(); ++i) {
+            if (!windowSnap.tabs[i].root) continue;
+            const auto imported = m_ws.importTab(windowSnap.tabs[i], std::nullopt, *window);
+            if (!imported) continue;
+            instantiate(*imported, false);
+            restored.push_back(imported->tab);
+            report.panes += static_cast<int>(imported->panes.size());
+            if (static_cast<int>(i) == windowSnap.activeTab) activeRestored = static_cast<int>(restored.size()) - 1;
+        }
+        if (restored.empty()) {
+            if (!reuse) closeWindow(*window);
             continue;
         }
-        const auto imported = m_ws.importTab(tabSnap);
-        if (!imported) {
-            continue;
-        }
-        instantiate(*imported, false);
-        restored.push_back(imported->tab);
-        report.panes += static_cast<int>(imported->panes.size());
-        if (static_cast<int>(i) == snapshot->activeTab) {
-            activeRestored = static_cast<int>(restored.size()) - 1;
-        }
+        ++report.windows;
+        report.tabs += static_cast<int>(restored.size());
+        m_ws.setActiveTab(restored[static_cast<std::size_t>(std::max(0, activeRestored))]);
+        emitActive(*window);
+        if (static_cast<int>(w) == snapshot.activeWindow) activeWindow = window;
     }
     report.removedPanes = decisions.removed;
-    report.tabs = static_cast<int>(restored.size());
-    if (restored.empty()) {
-        return skip(tr("no tab could be restored"));
+    if (report.tabs == 0) {
+        report.skipped = true;
+        report.reason = tr("no tab could be restored");
+        ST_INFO("workspace", "workspace restore skipped: no tab could be restored");
+        return report;
     }
-    const TabId active = restored[static_cast<std::size_t>(std::max(0, activeRestored))];
-    m_ws.setActiveTab(active);
-    emit activeTabChanged(active);
-    emit activePaneChanged(active, m_ws.activePane());
-    ST_INFO("workspace", "workspace restored: {} tabs, {} panes ({} missing sessions)", report.tabs, report.panes,
+    if (activeWindow) setActiveWindow(*activeWindow);
+    ST_INFO("workspace", "workspace restored: {} windows, {} tabs, {} panes ({} missing sessions)", report.windows, report.tabs, report.panes,
             report.missingSessions);
     if (!m_restoreQueue.empty()) {
         m_restoreTimer.start(0);
@@ -1482,6 +1858,7 @@ void WorkspaceController::shutdown() {
     m_shuttingDown = true;
     m_saveTimer.stop();
     m_restoreTimer.stop();
+    m_marksTimer.stop();
     m_queue.clear();
     m_restoreQueue.clear();
     m_reconnect.clear();
@@ -1504,6 +1881,8 @@ void WorkspaceController::destroyAllTerminals() {
         t->requestShutdown();
     }
     m_terminals.clear();
+    m_activity.clear();
+    m_colors.clear();
     m_origins.clear();
     m_queue.clear();
     m_restoreQueue.clear();

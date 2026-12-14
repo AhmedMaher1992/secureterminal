@@ -82,9 +82,11 @@ void TerminalSession::updateFlowControl() {
 void TerminalSession::receiveFromTransport(const QByteArray& data) {
     if (m_filter) {
         const QByteArray shown = m_filter(data);
+        m_receivedBytes += static_cast<quint64>(shown.size());
         if (!shown.isEmpty()) enqueue(shown);
         return;
     }
+    m_receivedBytes += static_cast<quint64>(data.size());
     enqueue(data);
 }
 

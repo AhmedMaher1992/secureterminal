@@ -187,6 +187,23 @@ private slots:
 
     }
 
+    // Phase 15: 1.1 added defaults (Ctrl+Shift+N for New Window ...). Someone who had given such a key to another command
+    // in 1.0 keeps it; the new command starts without one. A clash with a 1.0 default is refused as before.
+    void aKeyChosenIn10BeatsANewDefault() {
+        const K n(Qt::CTRL | Qt::SHIFT | Qt::Key_N);
+        QCOMPARE(ShortcutMap().keys(ActionId::NewWindow), QList<K>{n});
+        QStringList rejected;
+        const ShortcutMap map = ShortcutMap::fromOverrides({{"tab.rename", "Ctrl+Shift+N"}, {"tab.reopen", "Ctrl+Shift+K; Shift+F11"}}, &rejected);
+        QVERIFY2(rejected.isEmpty(), qPrintable(rejected.join("; ")));
+        QCOMPARE(map.keys(ActionId::RenameTab), QList<K>{n});
+        QVERIFY(map.keys(ActionId::NewWindow).isEmpty() && map.keys(ActionId::CloneTab).isEmpty() && map.keys(ActionId::FullScreen).isEmpty());
+        QCOMPARE(map.match(n, true), std::optional(ActionId::RenameTab));
+        // Saved again, the user's choice stays (and the new command is stored as explicitly unbound).
+        QCOMPARE(ShortcutMap::fromOverrides(map.overrides()), map);
+        (void)ShortcutMap::fromOverrides({{"tab.rename", "Ctrl+Shift+T"}}, &rejected);
+        QCOMPARE(rejected.size(), 1);
+    }
+
     void editorRefusesReservedAndConflictingKeysAndReturnsValidMap() {
         ShortcutEditorDialog dialog{ShortcutMap()};
         QCOMPARE(dialog.table()->topLevelItemCount(), static_cast<int>(actionDefs().size()));
@@ -196,9 +213,9 @@ private slots:
         QVERIFY(!dialog.assignToSelected(K(Qt::CTRL | Qt::SHIFT | Qt::Key_R)));
         QVERIFY(dialog.problemText().contains("Reconnect"));
         QVERIFY(dialog.result().isDefault(ActionId::NewTab));
-        QVERIFY(dialog.assignToSelected(K(Qt::CTRL | Qt::SHIFT | Qt::Key_N)));
+        QVERIFY(dialog.assignToSelected(K(Qt::CTRL | Qt::SHIFT | Qt::Key_J)));
         QVERIFY(dialog.problemText().isEmpty());
-        QCOMPARE(dialog.result().keys(ActionId::NewTab), QList<K>{K(Qt::CTRL | Qt::SHIFT | Qt::Key_N)});
+        QCOMPARE(dialog.result().keys(ActionId::NewTab), QList<K>{K(Qt::CTRL | Qt::SHIFT | Qt::Key_J)});
         // Typing into the key editor uses the same path.
         dialog.selectAction(ActionId::RenameTab);
         dialog.keyEdit()->setKeySequence(K(Qt::Key_F2));
