@@ -582,7 +582,7 @@ void ConPtySession::start(ConPtyOptions options, ConPtyCallbacks callbacks) {
     i.options = std::move(options);
     i.callbacks = std::move(callbacks);
     i.cols = std::max<short>(i.options.columns, 1);
-    i.rows = std::max<short>(i.options.rows, 1);
+    i.rows = std::max(i.options.rows, kMinConsoleRows);
     i.wakeEvent.reset(::CreateEventW(nullptr, FALSE, FALSE, nullptr));
     i.state = State::Starting;
     i.thread = std::thread([&i] { i.run(); });
@@ -611,6 +611,7 @@ std::optional<WinError> ConPtySession::resize(short columns, short rows) {
     if (columns < 1 || rows < 1) {
         return WinError{"ResizePseudoConsole", ERROR_INVALID_PARAMETER, "terminal dimensions must be at least 1x1"};
     }
+    rows = std::max(rows, kMinConsoleRows);
     std::lock_guard lock(i.pcMutex);
     i.cols = columns;
     i.rows = rows;

@@ -508,6 +508,69 @@ private slots:
         QCOMPARE(rows, 30);
     }
 
+    // Phase 14: the console host of Windows Server 2022 (10.0.20348, GitHub's runner; the Windows 10 generation)
+    // throws typed input away after the console was one row high and the prompt did not fit on that row: 34 of 100 runs
+    // of tinyAndInvalidSizes' sequence, 116 of 120 runs of "1x1, 2x1, 120x30". With two rows it lost nothing in 640
+    // runs, so a session never gives the console fewer than two rows, however small the pane is.
+    void theConsoleNeverGetsFewerThanTwoRows() {
+        QTemporaryDir dir;
+        int n = 0;
+        const auto sizeSeenByAProgram = [&](Collector& c, ConPtySession& s) -> std::pair<int, int> {
+            // The answer goes to a file: the screen is too small to read it from.
+            const QString file = dir.filePath(QStringLiteral("size%1.txt").arg(++n));
+            const QString done = QStringLiteral("%1").arg(5000 + n);
+            const QByteArray command = "mode con > \"" + QDir::toNativeSeparators(file).toLocal8Bit() + "\" & echo " + done.toLatin1() + ">> \"" +
+                                       QDir::toNativeSeparators(file).toLocal8Bit() + "\"\r";
+            s.write(command.constData(), static_cast<std::size_t>(command.size()));
+            QByteArray text;
+            const bool answered = QTest::qWaitFor([&] {
+                QFile f(file);
+                text = f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+                return text.contains(done.toLatin1());
+            }, 20000);
+            if (!answered) {
+                qWarning().noquote() << "no answer; the console's output:" << QString::fromLatin1(QByteArray::fromStdString(c.text()).right(400).toPercentEncoding(" "));
+                return {-1, -1};
+            }
+            return {modeConValue(text.toStdString(), "Columns:"), modeConValue(text.toStdString(), "Lines:")};
+        };
+        Collector c;
+        ConPtySession s;
+        s.start(cmdOptions(L"", 60, 1), c.callbacks());  // created with one row
+        QVERIFY(c.waitForOutput(">"));
+        QCOMPARE(sizeSeenByAProgram(c, s), (std::pair<int, int>{60, 2}));
+        for (const auto& [cols, rows] : {std::pair<short, short>{40, 1}, {1, 1}, {30, 2}, {30, 3}}) {
+            QVERIFY(!s.resize(cols, rows).has_value());
+            QTest::qWait(200);
+            QCOMPARE(sizeSeenByAProgram(c, s), (std::pair<int, int>{cols, std::max<int>(rows, 2)}));
+        }
+    }
+
+    void inputIsNotLostAfterTheConsoleWasTiny() {
+        // The symptom itself, in both orders: input right after the last resize and input typed between the resizes.
+        const std::pair<short, short> sizes[] = {{1, 1}, {2, 1}, {120, 30}};
+        for (int run = 1; run <= 16; ++run) {
+            Collector c;
+            ConPtySession s;
+            s.start(cmdOptions(L""), c.callbacks());
+            QVERIFY(c.waitForOutput(">"));
+            const std::string command = "set /a 5000+" + std::to_string(run) + "\r";
+            const std::string answer = std::to_string(5000 + run);
+            const std::size_t mark = c.text().size();
+            if (run % 2 == 0) {
+                for (const auto& [cols, rows] : sizes) QVERIFY(!s.resize(cols, rows).has_value());
+                QVERIFY(s.write(command.data(), command.size()));
+            } else {
+                for (std::size_t i = 0; i < command.size(); ++i) {
+                    if (i < std::size(sizes)) QVERIFY(!s.resize(sizes[i].first, sizes[i].second).has_value());
+                    QVERIFY(s.write(&command[i], 1));
+                }
+            }
+            const bool answered = c.waitFor([&] { return withoutEscapes(c.output.substr(mark)).find(answer) != std::string::npos; });
+            QVERIFY2(answered, qPrintable(QStringLiteral("run %1: the shell never saw the typed command").arg(run)));
+        }
+    }
+
     void rapidResizingIsSafe() {
         Collector c;
         ConPtySession s;

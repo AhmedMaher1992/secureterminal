@@ -9,7 +9,8 @@
      GitHub's Windows runners Docker cannot run Linux containers)
   4. run the fuzz corpus replays (fuzz_*_replay) once more on their own
   5. collect every test log (build\Testing\qtest, build\Testing\qtest-failures) into <LogDir>
-  Exits non-zero at the first failing step. Run from a shell with vcvars64, QT_ROOT and LIBSSH_ROOT.
+  Exits non-zero at the first failing step; when a test step fails, the failed tests' own output is printed as well
+  (tools\print-test-failures.ps1). Run from a shell with vcvars64, QT_ROOT and LIBSSH_ROOT.
 
 .PARAMETER LogDir  Where the logs are collected. Default: build\ci-logs.
 .PARAMETER WithDocker  Also run the Docker suites (when Docker with the test images is available locally).
@@ -48,6 +49,10 @@ function Step([string]$name, [string]$exe, [string[]]$arguments) {
     }
     if ($code -ne 0) {
         Get-Content $logFile -Tail 40 | Write-Host
+        if ($name -like 'test*') {
+            # Phase 14: the failing tests' own output goes into the CI log, not only into the artifact.
+            & "$PSScriptRoot\print-test-failures.ps1" -CtestLog $logFile -QtestDir 'build\Testing\qtest'
+        }
         Finish 1
     }
 }

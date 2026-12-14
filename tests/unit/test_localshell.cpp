@@ -444,6 +444,25 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(contains(rig.term(), "survived"), kWait);
     }
 
+    void aOneRowPaneStaysInStepWithItsTwoRowConsole() {
+        // Phase 14: the console behind a one-row pane has two rows (ConPtySession::kMinConsoleRows). Output arriving
+        // while the sizes differ must not leave the screen wrong once the pane is larger again.
+        Rig rig(cmdConfig(), 100, 30);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.ready(), kWait);
+        rig.session.resize(100, 1);
+        QTest::qWait(200);
+        rig.type("set /a 4000+1\r");
+        QTest::qWait(500);
+        rig.session.resize(100, 30);
+        QTest::qWait(300);
+        rig.type("echo in-step\r");
+        QTRY_VERIFY2_WITH_TIMEOUT(hasRow(rig.term(), "in-step"), screenText(rig.term()).c_str(), kWait);
+        // The prompt that follows is where the cursor is, with nothing after it on its row.
+        const auto cursorRow = [&] { return rowText(rig.term(), rig.term().cursor().row); };
+        QTRY_VERIFY2_WITH_TIMEOUT(!cursorRow().empty() && cursorRow().back() == '>', screenText(rig.term()).c_str(), kWait);
+        QCOMPARE(static_cast<int>(cursorRow().size()), rig.term().cursor().col);
+    }
+
     // ------------------------------------------------------ PowerShell
     void windowsPowerShellRunsCommands() {
         Rig rig(powerShellConfig());

@@ -34,6 +34,10 @@ struct ConPtyCallbacks {
     std::function<void(unsigned long exitCode)> onFinished;   // last callback; all output has been delivered
 };
 
+// The console host never gets fewer rows than this, whatever size is asked for (Phase 14): the one of Windows Server 2022
+// and the Windows 10 generation discards typed input after the console was one row high. See docs/windows/conpty.md.
+inline constexpr short kMinConsoleRows = 2;
+
 // One Windows pseudoconsole with a child process attached.
 //
 // Threading: start() returns immediately; a single I/O thread then creates the
@@ -63,7 +67,7 @@ public:
     bool write(const char* data, std::size_t size);
 
     // Resizes the pseudoconsole. Before it exists the size is remembered and
-    // used at creation. Invalid sizes (< 1) are rejected.
+    // used at creation. Invalid sizes (< 1) are rejected; one row becomes kMinConsoleRows.
     [[nodiscard]] std::optional<WinError> resize(short columns, short rows);
 
     // Backpressure: while paused no further reads are issued, so a fast child

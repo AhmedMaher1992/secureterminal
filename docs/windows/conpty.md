@@ -70,6 +70,14 @@ View pixels, then columns/rows, then engine resize, then `ResizePseudoConsole`. 
 immediately; later ones are coalesced with a 30 ms timer (latest wins). Sizes are clamped to at least 1x1 and
 remembered if the console does not exist yet.
 
+The pseudoconsole itself never gets fewer than **two rows** (`kMinConsoleRows`, Phase 14); a pane one row high shows one
+row of a two-row console. Reason: the console host of Windows Server 2022 (10.0.20348; not the one of Windows 11 build
+26300) throws typed input away when the console was one row high, the prompt did not fit on that row, and the console
+grew again: the shell shows an empty prompt and the typed line is gone. Measured on GitHub's `windows-2022` runner with a
+program that uses `ConPtySession` alone (input sent after or between the resizes): `1x1, 2x1, 120x30` lost the input in
+116 of 120 runs, every other one-row width up to 20 columns in 80 to 100 % of them, 80 and 120 columns (the prompt fits)
+in none; with two and with three rows nothing was lost in 640 runs each.
+
 ## Shell discovery
 
 `discoverShells()` finds cmd (`%ComSpec%`/System32), Windows PowerShell (System32\WindowsPowerShell\v1.0) and
@@ -84,7 +92,8 @@ and terminal contents are never logged and the environment is not dumped.
 
 ## Windows compatibility
 
-Minimum Windows 10 1809 (ConPTY), detected at runtime. Tested on Windows 11 build 22631 only.
+Minimum Windows 10 1809 (ConPTY), detected at runtime. Tested on Windows 11 (builds 22631 and 26300) and, through CI, on
+Windows Server 2022 (build 20348).
 
 ## Findings and limitations
 
@@ -110,7 +119,7 @@ Minimum Windows 10 1809 (ConPTY), detected at runtime. Tested on Windows 11 buil
 CommandLineToArgvW, environment, working directory, discovery with a fake machine), `test_conpty` (output, exit codes,
 start failures, kill-tree, no orphans, resize, backpressure, handle baseline, stdio isolation, raw UTF-8) and
 `test_localshell` (real cmd/PowerShell through the full engine stack: ANSI, Unicode, resize, Ctrl+C, vim, high
-output, close). 24/24 pass in Debug and Release.
+output, close).
 
 ## Performance baseline
 
