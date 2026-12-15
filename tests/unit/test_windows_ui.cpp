@@ -203,6 +203,8 @@ private slots:
         c().routeKeyboardInput(pane, " and back");
         QTRY_VERIFY(screenText(term).contains(QStringLiteral("and back")));
         session->stopRecording();
+        // The writer thread finishes the file after this call returns.
+        QTRY_COMPARE(session->recordingState(), st::terminal::TerminalRecorder::State::Stopped);
         QFile f(log);
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QByteArray logged = f.readAll();
@@ -248,6 +250,8 @@ private slots:
         QVERIFY2(duringMoves > 100000, qPrintable(QStringLiteral("only %1 bytes arrived while the tab moved").arg(duringMoves)));
         QTRY_VERIFY_WITH_TIMEOUT(term->session()->receivedBytes() >= static_cast<quint64>(expected.size()) && term->session()->pendingBytes() == 0, 60000);
         term->session()->stopRecording();
+        // The writer thread finishes the file after this call returns.
+        QTRY_COMPARE(term->session()->recordingState(), st::terminal::TerminalRecorder::State::Stopped);
         QFile f(log);
         QVERIFY(f.open(QIODevice::ReadOnly));
         QByteArray got = f.readAll();
