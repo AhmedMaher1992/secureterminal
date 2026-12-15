@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include <QElapsedTimer>
 #include <QtTest>
 #include <atomic>
 #include <chrono>
@@ -23,6 +24,26 @@ std::wstring systemFile(const wchar_t* leaf) {
     wchar_t buf[MAX_PATH];
     const UINT n = ::GetSystemDirectoryW(buf, MAX_PATH);
     return std::wstring(buf, n) + L"\\" + leaf;
+}
+
+// The text of `raw` without CSI and OSC sequences.
+std::string withoutSequences(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] != '\x1b') {
+            out += raw[i];
+            continue;
+        }
+        if (++i >= raw.size()) break;
+        if (raw[i] == '[') {
+            while (++i < raw.size() && (raw[i] < '\x40' || raw[i] > '\x7e')) {}
+        } else if (raw[i] == ']') {
+            while (++i < raw.size() && raw[i] != '\x07' && raw[i] != '\x1b') {}
+            if (i < raw.size() && raw[i] == '\x1b') ++i;  // ESC and a backslash end it, too
+        }
+    }
+    return out;
 }
 
 // Collects everything a session reports, thread-safely.
@@ -79,8 +100,10 @@ struct Collector {
         std::unique_lock l(m);
         return cv.wait_for(l, timeout, pred);
     }
+    // Looks in the text without escape sequences: Windows Server 2025 sends the new window title in the middle of a word
+    // ("P", title, "inging").
     bool waitForOutput(const std::string& needle, std::chrono::milliseconds timeout = 20000ms) {
-        return waitFor([&] { return output.find(needle) != std::string::npos; }, timeout);
+        return waitFor([&] { return withoutSequences(output).find(needle) != std::string::npos; }, timeout);
     }
     bool waitForFinished(std::chrono::milliseconds timeout = 20000ms) {
         return waitFor([&] { return finished; }, timeout);
@@ -129,6 +152,17 @@ bool processAlive(DWORD pid) {
     return ::WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
 }
 
+// When a process started, in 100 ns units; 0: gone or not accessible.
+std::uint64_t startTime(DWORD pid) {
+    WinHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!h.valid() || !::GetProcessTimes(h.get(), &created, &exited, &kernel, &user)) return 0;
+    return (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+}
+
+// A snapshot names the id of the parent, also of one that ended long ago, and Windows gives ids out again. So a process
+// counts as a child only if it is younger than its parent. (On a CI runner the compiler's mspdbsrv.exe, whose parent was
+// gone, passed for a child of a new shell with the same id.)
 std::set<DWORD> descendantsOf(DWORD root) {
     std::set<DWORD> found;
     WinHandle snap(::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
@@ -145,7 +179,8 @@ std::set<DWORD> descendantsOf(DWORD root) {
     for (bool grew = true; grew;) {
         grew = false;
         for (const auto& [pid, parent] : all) {
-            if (found.count(parent) != 0 && found.insert(pid).second) {
+            if (found.count(parent) != 0 && found.count(pid) == 0 && startTime(pid) >= startTime(parent)) {
+                found.insert(pid);
                 grew = true;
             }
         }
@@ -335,6 +370,12 @@ private slots:
         s.start(cmdOptions(L"/c exit 9"), c.callbacks());
         QVERIFY(c.waitForFinished());
         QCOMPARE(c.exitCode, 3ul);
+    }
+
+    // What Windows Server 2025 sent for "Pinging", and the same with the other end of a title.
+    void textIsFoundAcrossSequences() {
+        QCOMPARE(withoutSequences("ping\x1b[6;1HP\x1b]0;cmd.exe - ping\x07\x1b[?25hinging"), std::string("pingPinging"));
+        QCOMPARE(withoutSequences("a\x1b]0;t\x1b\\b\x1b[1"), std::string("ab"));
     }
 
     // ---------------------------------------------------------- shutdown
@@ -582,9 +623,17 @@ private slots:
         }
         QCOMPARE(failures, 0);
         QVERIFY(!s.resize(132, 33).has_value());
-        const auto [cols, rows] = queryConsole(c, s, 1);
-        QCOMPARE(cols, 132);
-        QCOMPARE(rows, 33);
+        // ResizePseudoConsole only queues the size. The console host of Windows Server 2025 can answer the first question
+        // while it still works through the 400 sizes; the last one must arrive, so it is asked again for a few seconds.
+        std::pair<int, int> size;
+        QElapsedTimer asking;
+        asking.start();
+        for (int tag = 1; size != std::pair{132, 33} && (tag == 1 || asking.elapsed() < 5000); ++tag) {
+            if (tag > 1) QTest::qWait(200);
+            size = queryConsole(c, s, tag);
+        }
+        QCOMPARE(size.first, 132);
+        QCOMPARE(size.second, 33);
     }
 
     void resizeAfterShutdownIsHarmless() {
