@@ -11,4 +11,4 @@
 | Connections | [SSH](ssh/architecture.md), [SFTP](sftp/architecture.md), [forwarding](forwarding/architecture.md), [other protocols](protocols/) |
 | Windows | [ConPTY](windows/conpty.md), [UI checks](windows/ui-checks.md), [accessibility](windows/accessibility.md), [crash records](windows/crash-records.md) |
 | Release | [Release](release/release.md), [packaging](release/packaging.md), [CI](release/ci.md), [manual test checklist](release/manual-test-checklist.md) |
-| Phase reports | [9](phase9-report.md), [10](phase10-report.md), [11](phase11-report.md), [12](phase12-report.md), [13](phase13-report.md), [14](phase14-report.md) |
+| Phase reports | [9](phase9-report.md), [10](phase10-report.md), [11](phase11-report.md), [12](phase12-report.md), [13](phase13-report.md), [14](phase14-report.md), [15](phase15-report.md) |

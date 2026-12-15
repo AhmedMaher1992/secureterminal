@@ -73,5 +73,6 @@ the artifacts outside the build folders (a build folder may be excluded from sca
 Get-MpComputerStatus | Select-Object AMEngineVersion, AntivirusSignatureVersion
 ```
 
-Results for 1.0.0-rc3 are in docs/phase13-report.md, those for 1.0.0 in docs/phase14-report.md.
+Results for 1.0.0-rc3 are in docs/phase13-report.md, those for 1.0.0 in docs/phase14-report.md, those for 1.1.0-rc1
+in docs/phase15-report.md.
 
