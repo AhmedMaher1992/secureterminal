@@ -73,6 +73,8 @@ add_library(st_platform_windows STATIC
     platform/windows/EditorLauncher.h
     platform/windows/PrivateFile.cpp
     platform/windows/PrivateFile.h
+    platform/windows/PuttyRegistry.cpp
+    platform/windows/PuttyRegistry.h
     platform/windows/WindowsCredentialStore.cpp
     platform/windows/WindowsCredentialStore.h
     platform/windows/WinError.h
@@ -279,6 +281,13 @@ target_include_directories(st_sshimport PUBLIC ${ST_SRC_DIR})
 target_link_libraries(st_sshimport PUBLIC st_forwarding_core st_ssh_core)
 st_apply_compiler_settings(st_sshimport)
 
+# Delimited text (CSV) for the session import (Phase 15): standard C++ only, fuzzed.
+add_library(st_textimport STATIC
+    textimport/DelimitedText.cpp
+    textimport/DelimitedText.h)
+target_include_directories(st_textimport PUBLIC ${ST_SRC_DIR})
+st_apply_compiler_settings(st_textimport)
+
 # Persistence: SQLite wrapper and migrations (no knowledge of sessions).
 add_library(st_storage STATIC
     storage/Database.cpp
@@ -311,11 +320,18 @@ add_library(st_sessions STATIC
     sessions/SessionManager.h
     sessions/SessionRepository.cpp
     sessions/StartupRepository.cpp
+    sessions/CredentialSets.cpp
+    sessions/BulkEdit.cpp
+    sessions/BulkEdit.h
+    sessions/OtherImports.cpp
+    sessions/OtherImports.h
+    sessions/SecureCrtImport.cpp
+    sessions/SecureCrtImport.h
     sessions/ManagerInternal.h
     sessions/Validation.cpp
     sessions/Validation.h)
 target_include_directories(st_sessions PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_conn_core st_forwarding_core st_sshimport st_shell st_platform_windows st_common Qt6::Core)
+target_link_libraries(st_sessions PUBLIC st_storage st_security st_ssh_core st_conn_core st_forwarding_core st_sshimport st_textimport st_shell st_platform_windows st_common Qt6::Core)
 st_apply_compiler_settings(st_sessions)
 
 add_library(st_app STATIC
@@ -365,6 +381,14 @@ add_library(st_ui STATIC
     ui/WorkspaceTabBar.h
     ui/ConnectBar.cpp
     ui/ConnectBar.h
+    ui/ActiveSessionsPanel.cpp
+    ui/ActiveSessionsPanel.h
+    ui/BulkEditDialog.cpp
+    ui/BulkEditDialog.h
+    ui/CredentialSetsDialog.cpp
+    ui/CredentialSetsDialog.h
+    ui/DelimitedImportDialog.cpp
+    ui/DelimitedImportDialog.h
     ui/SnapshotDialogs.cpp
     ui/SnapshotDialogs.h
     ui/AutoStartDialog.cpp

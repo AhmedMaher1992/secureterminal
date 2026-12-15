@@ -263,6 +263,8 @@ struct SavedSession {
     TabColor tabColor = TabColor::None;  // migration 12
     // Opaque reference to a secret in the credential store; the secret itself is never part of this object.
     std::optional<std::string> credentialRef;
+    // A credential set instead of a secret of its own (Phase 15, migration 14); never both.
+    std::optional<Id> credentialSetId;
     SshSettings ssh;      // meaningful when protocol == Ssh
     LocalSettings local;  // meaningful when protocol == LocalShell
     TelnetSettings telnet;  // Telnet
@@ -350,6 +352,19 @@ inline constexpr std::size_t kMaxButtons = 200;
 [[nodiscard]] std::optional<MacroStepKind> macroStepFromDb(const std::string& s) noexcept;
 [[nodiscard]] const char* toDb(ButtonAction v) noexcept;
 [[nodiscard]] std::optional<ButtonAction> buttonActionFromDb(const std::string& s) noexcept;
+
+/// A named user name and secret that many sessions refer to (Phase 15, schema v14). Like a session it holds only an opaque
+/// reference; the secret is in the credential store. With `alwaysAsk` there is never a stored secret.
+struct CredentialSet {
+    Id id;
+    std::string name;
+    std::string username;                                 // empty: the session's own
+    CredentialKind kind = CredentialKind::Password;       // a password, or a key's passphrase
+    bool alwaysAsk = false;
+    std::optional<std::string> credentialRef;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
 
 /// A named arrangement of windows, tabs and splits (Phase 15, schema v13). `json` belongs to the workspace layer
 /// (workspace/WorkspaceState.h) and by construction holds no secret and no terminal content.

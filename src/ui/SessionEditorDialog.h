@@ -35,11 +35,15 @@ namespace st::ui {
 /// Tabs: General (name, folder, protocol, profile, notes), Connection (SSH or local shell settings),
 /// Authentication (method, key file, saved secret). The saved password/passphrase goes to the Windows credential store
 /// through SessionManager::setSecret(); it is never part of the session object.
+///
+/// Purpose::Defaults edits the values a new session starts with (Sessions > Default Session...): the same pages without what
+/// belongs to one connection (name, folder, address, jump hosts, secret).
 class SessionEditorDialog : public QDialog {
     Q_OBJECT
 public:
+    enum class Purpose { Session, Defaults };
     SessionEditorDialog(st::sessions::SessionManager& manager, st::sessions::SavedSession initial, bool isNew,
-                        std::vector<st::shell::ShellInfo> shells, QWidget* parent = nullptr);
+                        std::vector<st::shell::ShellInfo> shells, QWidget* parent = nullptr, Purpose purpose = Purpose::Session);
 
     // The id of the saved session after a successful Save.
     [[nodiscard]] st::sessions::Id savedId() const { return m_savedId; }
@@ -61,6 +65,7 @@ public:
     QLineEdit* keyFileEdit() const noexcept { return m_keyFile; }
     QLineEdit* secretEdit() const noexcept { return m_secret; }
     QCheckBox* removeSecretCheck() const noexcept { return m_removeSecret; }
+    QComboBox* credentialSetCombo() const noexcept { return m_credentialSet; }
     QComboBox* folderCombo() const noexcept { return m_folder; }
     QComboBox* shellCombo() const noexcept { return m_shell; }
     QTableWidget* environmentTable() const noexcept { return m_env; }
@@ -105,6 +110,12 @@ private:
     st::sessions::SessionManager& m_manager;
     st::sessions::SavedSession m_original;
     bool m_isNew;
+    Purpose m_purpose = Purpose::Session;
+    void saveDefaults();
+    void hideWhatBelongsToOneSession();
+    std::vector<st::sessions::CredentialSet> m_sets;
+    QComboBox* m_credentialSet = nullptr;
+    QLabel* m_setNote = nullptr;
     std::vector<st::shell::ShellInfo> m_shells;
     st::sessions::Id m_savedId;
     bool m_dirty = false;

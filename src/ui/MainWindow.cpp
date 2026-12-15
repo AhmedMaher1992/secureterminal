@@ -1,7 +1,9 @@
 #include "ui/MainWindow.h"
 
 #include <QActionGroup>
+#include <algorithm>
 #include <set>
+#include <thread>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -13,6 +15,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QFile>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -24,6 +27,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QToolBar>
@@ -47,7 +51,14 @@
 #include "conn/SerialTransport.h"
 #include "ui/AppStyle.h"
 #include "ui/ButtonBar.h"
+#include "ui/ActiveSessionsPanel.h"
 #include "ui/AutoStartDialog.h"
+#include "ui/CredentialSetsDialog.h"
+#include "ui/DelimitedImportDialog.h"
+#include "platform/windows/PuttyRegistry.h"
+#include "security/SecureString.h"
+#include "sessions/OtherImports.h"
+#include "sessions/SecureCrtImport.h"
 #include "ui/CommandPalette.h"
 #include "ui/ConnectBar.h"
 #include "ui/SnapshotDialogs.h"
@@ -201,6 +212,7 @@ void MainWindow::build() {
     });
     buildTransfersDock();
 #endif
+    buildActiveSessionsDock();
 
     m_status = new QLabel(this);
     statusBar()->addPermanentWidget(m_status);
@@ -241,6 +253,44 @@ TerminalView* MainWindow::currentView() const {
 TerminalTransfer* MainWindow::currentTransfer() const {
     const ActiveTerminal* t = currentTerminal();
     return t != nullptr ? t->transfer() : nullptr;
+}
+
+void MainWindow::buildActiveSessionsDock() {
+    m_activePanel = new ActiveSessionsPanel(
+        *m_controller,
+        [this](const std::string& sessionId) {
+#ifdef ST_HAVE_SSH
+            return m_sftp->unsavedEditsOf(sessionId);
+#else
+            (void)sessionId;
+            return 0;
+#endif
+        },
+        this);
+    m_activeDock = new QDockWidget(tr("Active Sessions"), this);
+    m_activeDock->setObjectName(QStringLiteral("activeSessionsDock"));
+    m_activeDock->setWidget(m_activePanel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_activeDock);
+#ifdef ST_HAVE_SSH
+    tabifyDockWidget(m_sftpDock, m_activeDock);  // as the other docks at the bottom
+#endif
+    m_activeDock->hide();
+    connect(m_activePanel, &ActiveSessionsPanel::showPane, this, &MainWindow::showPaneAnywhere);
+}
+
+void MainWindow::showPaneAnywhere(PaneId pane) {
+    MainWindow* w = m_app->windowOfPane(pane);
+    if (w == nullptr) return;
+    m_controller->setActiveWindow(w->windowId());
+    m_controller->focusPane(pane);
+    if (w->isVisible()) {
+        if (w->isMinimized()) w->setWindowState(w->windowState() & ~Qt::WindowMinimized);
+        w->raise();
+        w->activateWindow();
+    } else {
+        m_app->tray().showWindow(*w);
+    }
+    if (TerminalView* view = w->currentView()) view->setFocus();
 }
 
 #ifdef ST_HAVE_SSH
@@ -420,6 +470,16 @@ void MainWindow::buildActions() {
     });
     addAction(ActionId::SaveSnapshot, [this] { saveSnapshot(); });
     addAction(ActionId::ManageSnapshots, [this] { manageSnapshots(); });
+    addAction(ActionId::ToggleActiveSessions, [this] {
+        m_activeDock->setVisible(m_activeDock->isHidden());
+        if (!m_activeDock->isHidden()) m_activeDock->raise();
+    });
+    {
+        // The action is the receiver: docks still change their visibility while the window is being taken apart.
+        QAction* toggle = action(ActionId::ToggleActiveSessions);
+        toggle->setCheckable(true);
+        connect(m_activeDock, &QDockWidget::visibilityChanged, toggle, [toggle, dock = m_activeDock] { toggle->setChecked(!dock->isHidden()); });
+    }
     action(ActionId::ToggleConnectBar)->setCheckable(true);
     action(ActionId::FullScreen)->setCheckable(true);
     action(ActionId::AlwaysOnTop)->setCheckable(true);
@@ -662,6 +722,7 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(action(ActionId::AlwaysOnTop));
     viewMenu->addSeparator();
     viewMenu->addAction(action(ActionId::ToggleConnectBar));
+    viewMenu->addAction(action(ActionId::ToggleActiveSessions));
 
     auto* tabMenu = menuBar()->addMenu(tr("&Tab"));
     tabMenu->addAction(action(ActionId::NextTab));
@@ -1454,6 +1515,26 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     menu->addAction(tr("Port &Forwarding for Selected Session..."), this, [this] { m_browser->openForwardingForSelected(); });
     menu->addSeparator();
 #endif
+    menu->addAction(tr("&Default Session..."), this, [this] { m_browser->editDefaultSession(); });
+    auto* several = menu->addAction(tr("&Edit Several Sessions..."), this, [this] { m_browser->editSeveralSelected(); });
+    auto* undo = menu->addAction(tr("&Undo Change to Several Sessions"), this, [this] { m_browser->undoEditSeveral(); });
+    undo->setEnabled(false);
+    connect(menu, &QMenu::aboutToShow, this, [this, several, undo] {
+        several->setEnabled(!m_browser->selectedSessions().empty());
+        undo->setEnabled(m_manager != nullptr && m_manager->undoableSessions() > 0);
+    });
+    menu->addAction(tr("&Credential Sets..."), this, &MainWindow::openCredentialSets);
+    menu->addSeparator();
+    auto* importMenu = menu->addMenu(tr("I&mport from"));
+    importMenu->addAction(tr("&Delimited Text (CSV)..."), this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import delimited text"), QString(), tr("Delimited text (*.csv *.tsv *.txt);;All files (*)"));
+        if (!path.isEmpty()) importDelimitedText(path);
+    });
+    importMenu->addAction(tr("&PuTTY Sessions..."), this, &MainWindow::importPuttySessions);
+    importMenu->addAction(tr("&SecureCRT Settings Export (XML)..."), this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import SecureCRT sessions"), QString(), tr("SecureCRT settings export (*.xml)"));
+        if (!path.isEmpty()) importSecureCrt(path);
+    });
     menu->addAction(tr("&Import OpenSSH Configuration..."), this, [this] {
         OpenSshImportDialog dialog(*m_manager, QString::fromStdString(st::sshimport::defaultConfigPath()), this);
         dialog.exec();
@@ -1484,14 +1565,7 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
             QMessageBox::warning(this, tr("Import sessions"), tr("The file cannot be imported: %1").arg(QString::fromStdString(parsed.error)));
             return;
         }
-        SessionImportDialog dialog(*m_manager, *parsed.bundle, this);
-        if (dialog.exec() == QDialog::Accepted) {
-            const auto& r = dialog.report();
-            statusBar()->showMessage(tr("Imported %1 session(s), %2 folder(s), %3 profile(s), %4 macro(s), %5 button(s); %6 skipped%7.")
-                                         .arg(r.sessions).arg(r.folders).arg(r.profiles).arg(r.macros).arg(r.buttons).arg(r.skipped)
-                                         .arg(r.errors.empty() ? QString() : tr(", %1 error(s)").arg(r.errors.size())), 10000);
-            m_browser->reload();
-        }
+        importBundle(*parsed.bundle);
     });
     menu->addSeparator();
     menu->addAction(tr("Terminal &Profiles..."), this, [this] {
@@ -1532,6 +1606,110 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     }
     startup->addSeparator();
     startup->addAction(tr("&Auto Sessions..."), this, &MainWindow::openAutoStartDialog);
+}
+
+bool MainWindow::importBundle(st::sessions::ImportBundle bundle) {
+    if (m_manager == nullptr) return false;
+    SessionImportDialog dialog(*m_manager, std::move(bundle), this);
+    if (dialog.exec() != QDialog::Accepted) return false;
+    const auto& r = dialog.report();
+    statusBar()->showMessage(tr("Imported %1 session(s), %2 folder(s), %3 profile(s), %4 macro(s), %5 button(s); %6 skipped%7.")
+                                 .arg(r.sessions).arg(r.folders).arg(r.profiles).arg(r.macros).arg(r.buttons).arg(r.skipped)
+                                 .arg(r.errors.empty() ? QString() : tr(", %1 error(s)").arg(r.errors.size())), 10000);
+    if (!r.notes.empty()) {
+        QStringList lines;
+        for (const auto& n : r.notes) lines << QString::fromStdString(n);
+        if (lines.size() > 15) lines = lines.mid(0, 15) << tr("and %1 more").arg(r.notes.size() - 15);
+        QMessageBox::information(this, tr("Import sessions"), lines.join(QLatin1Char('\n')));
+    }
+    m_browser->reload();
+    return true;
+}
+
+void MainWindow::openCredentialSets() {
+    if (m_manager == nullptr) return;
+    CredentialSetsDialog dialog(*m_manager, this);
+    dialog.exec();
+}
+
+void MainWindow::importDelimitedText(const QString& path) {
+    if (m_manager == nullptr) return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > static_cast<qint64>(st::sessions::kMaxImportBytes)) {
+        QMessageBox::warning(this, tr("Import delimited text"), tr("The file cannot be read or is too large."));
+        return;
+    }
+    auto defaults = m_manager->defaultSession();
+    DelimitedImportDialog dialog(QFileInfo(path).fileName(), f.readAll(), defaults.ok() ? std::move(defaults.value()) : st::sessions::SavedSession{}, this);
+    if (dialog.exec() == QDialog::Accepted) importBundle(dialog.bundle());
+}
+
+void MainWindow::importPuttySessions() {
+    if (m_manager == nullptr) return;
+    std::vector<st::sessions::PuttySession> found;
+    for (auto& s : st::platform::win::readRegistrySessions(nullptr, st::platform::win::kPuttySessionsKey, st::sessions::puttyValueNames())) {
+        // The escapes stand for bytes in the Windows code page.
+        found.push_back({textFileToUtf8(QByteArray::fromStdString(st::sessions::unescapePuttyName(s.key))), std::move(s.values)});
+    }
+    if (found.empty()) {
+        QMessageBox::information(this, tr("Import PuTTY sessions"), tr("No PuTTY sessions were found for your Windows account."));
+        return;
+    }
+    st::sessions::ImportDefaults defaults;
+    if (auto d = m_manager->defaultSession(); d.ok()) defaults.base = std::move(d.value());
+    defaults.username = defaults.base.ssh.username;
+    auto bundle = st::sessions::bundleFromPutty(found, defaults);
+    if (askForMissingUsers(bundle, tr("Import PuTTY sessions"))) importBundle(std::move(bundle));
+}
+
+bool MainWindow::askForMissingUsers(st::sessions::ImportBundle& bundle, const QString& title) {
+    const auto missing = [](const st::sessions::ImportBundle::SessionEntry& e) {
+        return e.session.protocol == st::sessions::Protocol::Ssh && e.session.ssh.username.empty() && !e.session.credentialSetId;
+    };
+    const auto n = std::ranges::count_if(bundle.sessions, missing);
+    if (n == 0) return true;
+    bool ok = false;
+    const QString user = QInputDialog::getText(this, title, tr("%n SSH session(s) have no user name. User name for them:", nullptr, static_cast<int>(n)),
+                                               QLineEdit::Normal, QString(), &ok);
+    if (!ok) return false;
+    for (auto& e : bundle.sessions) {
+        if (missing(e)) e.session.ssh.username = user.trimmed().toStdString();
+    }
+    return true;
+}
+
+void MainWindow::importSecureCrt(const QString& path) {
+    if (m_manager == nullptr) return;
+    const QString title = tr("Import SecureCRT sessions");
+    st::sessions::ImportDefaults defaults;
+    if (auto d = m_manager->defaultSession(); d.ok()) defaults.base = std::move(d.value());
+    defaults.username = defaults.base.ssh.username;
+    // An export of many sessions is large (about 17 KB each): it is read and parsed on another thread.
+    st::sessions::ParseResult parsed;
+    QProgressDialog busy(tr("Reading %1...").arg(QFileInfo(path).fileName()), QString(), 0, 0, this);
+    busy.setWindowTitle(title);
+    busy.setWindowModality(Qt::WindowModal);
+    busy.setMinimumDuration(400);
+    QEventLoop loop;
+    std::thread worker([&] {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly) || f.size() > st::sessions::kMaxSecureCrtBytes) {
+            parsed.error = "the file cannot be read or is larger than 64 MB";
+        } else {
+            QByteArray bytes = f.readAll();
+            parsed = st::sessions::bundleFromSecureCrt(bytes, defaults);
+            st::security::secureZero(bytes.data(), static_cast<std::size_t>(bytes.size()));  // it can hold passwords
+        }
+        QMetaObject::invokeMethod(&loop, &QEventLoop::quit, Qt::QueuedConnection);
+    });
+    loop.exec();
+    worker.join();
+    busy.reset();
+    if (!parsed.bundle) {
+        QMessageBox::warning(this, title, tr("The file cannot be imported: %1").arg(QString::fromStdString(parsed.error)));
+        return;
+    }
+    if (askForMissingUsers(*parsed.bundle, title)) importBundle(std::move(*parsed.bundle));
 }
 
 WorkspaceController::MissingHandler MainWindow::missingSessionHandler() {

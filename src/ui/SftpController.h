@@ -75,6 +75,8 @@ public:
     using UnsavedEditsPrompt = std::function<void(const QList<UnsavedEdit>& files, const QString& problem, UnsavedEditsAnswerFn answer)>;
     void setUnsavedEditsPrompt(UnsavedEditsPrompt prompt) { m_unsavedPrompt = std::move(prompt); }
     [[nodiscard]] bool hasUnsavedEdits();
+    /// Edited files that were not uploaded, in the browsers of one saved session (the Active Sessions panel).
+    [[nodiscard]] int unsavedEditsOf(const std::string& savedSessionId);
     /// Closes one browser (its tab's close button): when edited files were not uploaded, asks first and acts on the
     /// answer (upload and close when done, save copies, discard, or keep it open).
     void requestClose(Id id);

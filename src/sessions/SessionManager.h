@@ -37,11 +37,12 @@ struct ReconcileReport {
     int orphanRecordsRemoved = 0;  // credential references no session uses any more
     int orphanSecretsRemoved = 0;  // secrets in the store that no reference record points to
     std::vector<Id> sessionsWithMissingSecret;
+    std::vector<Id> setsWithMissingSecret;  // credential sets (Phase 15)
     bool storeAvailable = true;
 };
 
 struct Change {
-    enum class Kind { Sessions, Folders, Profiles, Settings, Macros, Buttons, Snapshots, AutoStart, Recent };
+    enum class Kind { Sessions, Folders, Profiles, Settings, Macros, Buttons, Snapshots, AutoStart, Recent, CredentialSets };
     Kind kind = Kind::Sessions;
 };
 
@@ -81,6 +82,36 @@ public:
     [[nodiscard]] Status moveSession(const Id& id, const std::optional<Id>& folder);
     [[nodiscard]] Result<SavedSession> duplicateSession(const Id& id);
     [[nodiscard]] Status recordLastUsed(const Id& id);
+
+    // --- several sessions at once (Phase 15, docs/sessions/session-manager.md)
+    /// Stores all of them or none (one transaction); the error names the first session that cannot be stored. Can be undone
+    /// as one step: what the change made meaningless (a stored password) is kept until then.
+    [[nodiscard]] Status updateSessions(std::vector<SavedSession> edited);
+    /// How many sessions undoUpdateSessions() would put back (0: nothing to undo).
+    [[nodiscard]] int undoableSessions() const noexcept { return static_cast<int>(m_undo.size()); }
+    /// Puts the sessions of the last updateSessions() back. Refused, changing nothing, when one was edited or deleted since.
+    [[nodiscard]] Status undoUpdateSessions();
+
+    // --- the values a new session starts with (Phase 15)
+    /// Without stored values: those of a plain SavedSession. Never carries a name, folder, id or secret.
+    [[nodiscard]] Result<SavedSession> defaultSession();
+    [[nodiscard]] Status setDefaultSession(const SavedSession& values);
+    [[nodiscard]] Status clearDefaultSession();
+
+    // --- credential sets (Phase 15)
+    [[nodiscard]] Result<std::vector<CredentialSet>> listCredentialSets();
+    [[nodiscard]] Result<CredentialSet> getCredentialSet(const Id& id);
+    [[nodiscard]] Result<CredentialSet> createCredentialSet(CredentialSet draft);
+    /// Switching to "always ask", or to the other kind, removes the stored secret.
+    [[nodiscard]] Result<CredentialSet> updateCredentialSet(CredentialSet edited);
+    /// Its sessions stay and ask for their password afterwards; the UI asks before (sessionsUsing).
+    [[nodiscard]] Status deleteCredentialSet(const Id& id);
+    [[nodiscard]] Result<std::vector<SavedSession>> sessionsUsing(const Id& credentialSetId);
+    [[nodiscard]] Status setCredentialSetSecret(const Id& id, const st::security::SecureString& secret);
+    [[nodiscard]] Status clearCredentialSetSecret(const Id& id);
+    [[nodiscard]] Result<SecretState> credentialSetSecretState(const Id& id);
+    /// Puts the set's user name into the session's settings, for a launch (never stored back).
+    void resolveCredentialSet(SavedSession& session);
 
     // --- folders
     [[nodiscard]] Result<std::vector<Folder>> listFolders();
@@ -165,6 +196,22 @@ private:
     std::unique_ptr<SettingsRepository> m_settings;
     std::unique_ptr<WorkspaceStateRepository> m_workspaceState;
     std::unique_ptr<StartupRepository> m_startup;
+    std::unique_ptr<CredentialSetRepository> m_sets;
+    struct Undo {
+        SavedSession before;
+        Timestamp writtenAt = 0;  // modified_at of our change: a later edit has another one
+    };
+    std::vector<Undo> m_undo;
+    std::vector<std::string> m_heldRefs;  // secrets only the undo still needs
+    void dropUndo();
+    /// Checks of a session against the database, inside a transaction: folder, profile, credential set, name.
+    [[nodiscard]] std::optional<Error> checkReferences(const SavedSession& session, const std::optional<Id>& self);
+    /// An SSH session without a user name of its own gets that of its credential set. A connection asks the set anyway
+    /// (resolveCredentialSet); this is what remains when the set is deleted.
+    void takeUserFromSet(SavedSession& session);
+    /// Which stored secret or set survives an edit (role and protocol rules).
+    void settleCredentials(SavedSession& edited, const SavedSession& existing);
+    [[nodiscard]] Status storeSecret(const std::string& ref, const st::security::SecureString& secret, const std::function<void()>& compensate);
     std::unique_ptr<CredentialRepository> m_credentialRecords;
     std::function<Timestamp()> m_clock;
     ValidationContext m_validation;

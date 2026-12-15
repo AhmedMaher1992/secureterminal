@@ -18,6 +18,7 @@ class SessionRepository {
 public:
     explicit SessionRepository(storage::Database& db) : m_db(db) {}
 
+    /// Sessions and credential sets that refer to the secret.
     // Batched: four statements in total regardless of the number of sessions (no per-row queries).
     [[nodiscard]] std::vector<SavedSession> loadAll();
     [[nodiscard]] std::optional<SavedSession> get(const Id& id);
@@ -110,6 +111,22 @@ public:
     [[nodiscard]] std::vector<RecentTarget> recentTargets();  // newest first
     void touchRecentTarget(const RecentTarget& target);       // inserts or refreshes, then drops the oldest beyond the limit
     void clearRecentTargets();
+
+private:
+    storage::Database& m_db;
+};
+
+/// Credential sets and the default session (Phase 15, schema v14).
+class CredentialSetRepository {
+public:
+    explicit CredentialSetRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::vector<CredentialSet> loadAll();  // by name
+    [[nodiscard]] std::optional<CredentialSet> get(const Id& id);
+    void insert(const CredentialSet& set);
+    void update(const CredentialSet& set);
+    bool remove(const Id& id);
+    [[nodiscard]] std::optional<std::string> defaultSession();
+    void setDefaultSession(const std::optional<std::string>& json, Timestamp when);
 
 private:
     storage::Database& m_db;

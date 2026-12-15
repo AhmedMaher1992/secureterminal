@@ -228,8 +228,13 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     m_terminals[pane] = std::move(term);
     m_activity[pane] = {};
     m_colors.erase(pane);
+    m_paneInfo[pane] = {};
     if (p != nullptr && p->kind == PaneKind::Saved && m_manager != nullptr) {
-        if (auto s = m_manager->getSession(p->savedSessionId); s.ok()) m_colors[pane] = s.value().tabColor;
+        if (auto s = m_manager->getSession(p->savedSessionId); s.ok()) {
+            m_colors[pane] = s.value().tabColor;
+            m_paneInfo[pane].name = QString::fromStdString(s.value().name);
+            m_paneInfo[pane].target = QString::fromStdString(st::sessions::endpointOf(s.value()));
+        }
     }
 }
 
@@ -263,6 +268,7 @@ void WorkspaceController::destroyTerminal(PaneId pane) {
     }
     m_activity.erase(pane);
     m_colors.erase(pane);
+    m_paneInfo.erase(pane);
     m_connectingSince.erase(pane);
     m_broadcastPanes.erase(pane);
     if (m_broadcastPanes.empty() && m_broadcastMode == BroadcastMode::SelectedPanes) setBroadcastMode(BroadcastMode::Disabled);
@@ -286,6 +292,14 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
     if (isConnecting(status)) m_connectingSince.try_emplace(pane, monotonicMs());
     else m_connectingSince.erase(pane);
     if (status == PaneStatus::Running && p->kind == PaneKind::Unsaved) recordRecent(pane);
+    if (const auto info = m_paneInfo.find(pane); info != m_paneInfo.end()) {
+        if (status == PaneStatus::Running) {
+            info->second.connectedAt = monotonicMs();
+            info->second.endedAt = -1;
+        } else if (info->second.connectedAt >= 0 && info->second.endedAt < 0) {
+            info->second.endedAt = monotonicMs();
+        }
+    }
     if (status == PaneStatus::Disconnected || status == PaneStatus::Failed) {
         ST_INFO("workspace", "session {} on pane {} ended", p->savedSessionId.empty() ? std::string("(unsaved)") : p->savedSessionId, pane);
     }
@@ -851,6 +865,69 @@ std::vector<std::pair<PaneId, QString>> WorkspaceController::livePanes() const {
         }
     }
     return out;
+}
+
+QString WorkspaceController::paneName(PaneId pane) const {
+    const auto info = m_paneInfo.find(pane);
+    if (info != m_paneInfo.end() && !info->second.name.isEmpty()) return info->second.name;
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr) return {};
+    return p->title.empty() ? tabTitle(p->tab) : QString::fromStdString(p->title);
+}
+
+QString WorkspaceController::paneTarget(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr) return {};
+    if (p->kind == PaneKind::LocalShell) return p->localSpec.empty() ? tr("local shell") : QString::fromStdString(p->localSpec);
+    if (const auto info = m_paneInfo.find(pane); info != m_paneInfo.end() && !info->second.target.isEmpty()) return info->second.target;
+    const auto origin = m_origins.find(pane);
+    if (origin == m_origins.end()) return {};
+    st::sessions::SavedSession s;  // the same text as for a saved session
+    if (const auto& c = origin->second.ssh) {
+        s.protocol = st::sessions::Protocol::Ssh;
+        s.ssh.host = c->host;
+        s.ssh.port = c->port;
+        s.ssh.username = c->username;
+    } else if (const auto& t = origin->second.telnet) {
+        s.protocol = st::sessions::Protocol::Telnet;
+        s.telnet.host = t->endpoint.host;
+        s.telnet.port = t->endpoint.port;
+    } else if (const auto& r = origin->second.raw) {
+        s.protocol = st::sessions::Protocol::RawTcp;
+        s.raw.host = r->endpoint.host;
+        s.raw.port = r->endpoint.port;
+    } else if (const auto& c2 = origin->second.serial) {
+        return QStringLiteral("%1 %2").arg(QString::fromStdString(c2->port)).arg(c2->baudRate);
+    } else {
+        return {};
+    }
+    return QString::fromStdString(st::sessions::endpointOf(s));
+}
+
+qint64 WorkspaceController::connectedSeconds(PaneId pane) const {
+    const auto info = m_paneInfo.find(pane);
+    if (info == m_paneInfo.end() || info->second.connectedAt < 0) return -1;
+    return ((info->second.endedAt >= 0 ? info->second.endedAt : monotonicMs()) - info->second.connectedAt) / 1000;
+}
+
+bool WorkspaceController::canDisconnect(PaneId pane) const {
+    const ActiveTerminal* t = terminal(pane);
+    if (t == nullptr || m_shuttingDown) return false;
+    if (isLive(t->status()) || isConnecting(t->status()) || t->status() == PaneStatus::Queued) return true;
+    const ReconnectScheduler* s = reconnectScheduler(pane);
+    return s != nullptr && (s->phase() == ReconnectScheduler::Phase::Waiting || s->phase() == ReconnectScheduler::Phase::Asking);
+}
+
+void WorkspaceController::disconnectPane(PaneId pane) {
+    if (!canDisconnect(pane)) return;
+    ST_INFO("workspace", "pane {} disconnected by the user", pane);
+    if (ReconnectScheduler* s = reconnectScheduler(pane)) s->cancel();  // a waiting retry, or an attempt that is running
+    ActiveTerminal* t = terminal(pane);
+    if (t == nullptr) return;
+    std::erase(m_queue, pane);
+    std::erase(m_restoreQueue, pane);
+    if (t->status() == PaneStatus::Queued) t->fail(tr("Disconnected before it was connected."));
+    else if (isLive(t->status()) || isConnecting(t->status())) t->requestShutdown();
 }
 
 int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::vector<PaneId>& targets, QStringList* refused) {
@@ -1455,6 +1532,7 @@ void WorkspaceController::refreshColors() {
         const Pane* p = m_ws.pane(id);
         if (p == nullptr || p->kind != PaneKind::Saved) continue;
         auto s = m_manager->getSession(p->savedSessionId);
+        if (s.ok()) m_paneInfo[id].name = QString::fromStdString(s.value().name);  // a renamed session
         const auto color = s.ok() ? s.value().tabColor : st::sessions::TabColor::None;
         if (paneColor(id) == color) continue;
         m_colors[id] = color;

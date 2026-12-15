@@ -21,6 +21,7 @@
 
 #include "common/Logger.h"
 #include "sessions/SessionManager.h"
+#include "ui/BulkEditDialog.h"
 #include "ui/SessionEditorDialog.h"
 
 namespace st::ui {
@@ -175,7 +176,7 @@ SessionBrowser::SessionBrowser(SessionManager& manager, std::vector<st::shell::S
     m_view->setHeaderHidden(true);
     m_view->setUniformRowHeights(true);  // keeps a tree with thousands of rows fast
     m_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_view->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);  // several sessions can be edited, moved and deleted at once
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
 
     m_filter = new QLineEdit(this);
@@ -396,6 +397,8 @@ std::optional<Id> SessionBrowser::currentFolderForNewItems() const {
 
 void SessionBrowser::newSession(Protocol protocol) {
     SavedSession s;
+    if (auto defaults = m_manager.defaultSession(); defaults.ok()) s = std::move(defaults.value());
+    if (protocol != Protocol::Ssh) s.credentialSetId.reset();  // never by default a password over an unencrypted connection
     s.protocol = protocol;
     s.folderId = currentFolderForNewItems();
     s.name = protocol == Protocol::LocalShell ? u8(tr("New local session")) : u8(tr("New %1 session").arg(QString::fromLatin1(displayName(protocol))));
@@ -484,7 +487,7 @@ void SessionBrowser::renameSelected() {
     if (!kind) return;
     const Id id = *m_model->idAt(i);
     bool ok = false;
-    const QString name = QInputDialog::getText(this, tr("Rename"), tr("New name:"), QLineEdit::Normal, i.data(Qt::DisplayRole).toString(), &ok);
+    const QString name = QInputDialog::getText(this, tr("Rename"), tr("New name:"), QLineEdit::Normal, nameAt(i), &ok);
     if (!ok) return;
     if (*kind == SessionTreeModel::Kind::Folder) {
         if (auto st = m_manager.renameFolder(id, u8(name)); !st.ok()) report(tr("Rename"), st.error().message);
@@ -514,6 +517,14 @@ void SessionBrowser::duplicateSelected() {
 }
 
 void SessionBrowser::moveSelected() {
+    if (const auto rows = m_view->selectionModel()->selectedRows(); rows.size() > 1) {
+        if (std::any_of(rows.begin(), rows.end(), [this](const QModelIndex& r) { return m_model->kindAt(r) == SessionTreeModel::Kind::Folder; })) {
+            emit statusMessage(tr("Select only sessions to move several at once."));
+            return;
+        }
+        moveSeveral(selectedSessions());
+        return;
+    }
     const QModelIndex i = m_view->currentIndex();
     const auto kind = m_model->kindAt(i);
     if (!kind) return;
@@ -542,12 +553,107 @@ void SessionBrowser::moveSelected() {
     if (const QModelIndex moved = m_model->indexOf(id); moved.isValid()) m_view->setCurrentIndex(moved);
 }
 
+QString SessionBrowser::nameAt(const QModelIndex& index) const {
+    const QString text = index.data(Qt::DisplayRole).toString();
+    return index.data(SessionTreeModel::FavoriteRole).toBool() ? text.mid(2) : text;  // "★ " (SessionTreeModel::load)
+}
+
+std::vector<Id> SessionBrowser::selectedSessions() const {
+    std::vector<Id> out;
+    const auto* selection = m_view->selectionModel();
+    std::function<void(const QModelIndex&, bool)> visit = [&](const QModelIndex& parent, bool all) {
+        for (int r = 0; r < m_model->rowCount(parent); ++r) {
+            const QModelIndex i = m_model->index(r, 0, parent);
+            const bool chosen = all || selection->isSelected(i);
+            if (m_model->kindAt(i) == SessionTreeModel::Kind::Folder) visit(i, chosen);
+            else if (chosen) out.push_back(*m_model->idAt(i));
+        }
+    };
+    visit({}, false);
+    return out;
+}
+
+void SessionBrowser::editSeveralSelected() {
+    std::vector<SavedSession> sessions;
+    for (const Id& id : selectedSessions()) {
+        if (auto s = m_manager.getSession(id); s.ok()) sessions.push_back(std::move(s.value()));
+    }
+    if (sessions.empty()) {
+        emit statusMessage(tr("Select the sessions, or a folder with sessions, first."));
+        return;
+    }
+    BulkEditDialog dialog(m_manager, std::move(sessions), this);
+    if (dialog.exec() == QDialog::Accepted) {
+        reload();
+        emit statusMessage(tr("%n session(s) changed. Sessions > Undo Change to Several Sessions takes it back.", nullptr, dialog.changedSessions()));
+    }
+}
+
+void SessionBrowser::undoEditSeveral() {
+    const int n = m_manager.undoableSessions();
+    if (const auto status = m_manager.undoUpdateSessions(); !status.ok()) {
+        report(tr("Undo Change to Several Sessions"), status.error().message);
+        return;
+    }
+    reload();
+    emit statusMessage(tr("%n session(s) are as they were before.", nullptr, n));
+}
+
+void SessionBrowser::editDefaultSession() {
+    auto values = m_manager.defaultSession();
+    SavedSession s = values.ok() ? std::move(values.value()) : SavedSession{};
+    s.protocol = Protocol::Ssh;
+    SessionEditorDialog dialog(m_manager, s, true, m_shells, this, SessionEditorDialog::Purpose::Defaults);
+    if (dialog.exec() == QDialog::Accepted) emit statusMessage(tr("Saved. New sessions start with these values."));
+}
+
+void SessionBrowser::deleteSeveral(const std::vector<Id>& sessions) {
+    QMessageBox box(QMessageBox::Warning, tr("Delete sessions"),
+                    tr("Delete %n session(s)?\n\nTheir saved passwords and passphrases will be removed from the Windows credential store. "
+                       "Connections that are already open are not affected.", nullptr, static_cast<int>(sessions.size())),
+                    QMessageBox::NoButton, this);
+    QPushButton* del = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
+    QPushButton* cancel = box.addButton(tr("Keep"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.setEscapeButton(cancel);
+    box.exec();
+    if (box.clickedButton() != del) return;
+    for (const Id& id : sessions) {
+        if (auto st = m_manager.deleteSession(id); !st.ok()) {
+            report(tr("Delete"), st.error().message);
+            break;
+        }
+    }
+    reload();
+}
+
+void SessionBrowser::moveSeveral(const std::vector<Id>& sessions) {
+    const auto destination = pickFolder(this, tr("Move"), m_folders, {}, currentFolderForNewItems());
+    if (!destination) return;
+    for (const Id& id : sessions) {
+        if (auto st = m_manager.moveSession(id, *destination); !st.ok()) {
+            report(tr("Move"), st.error().message);
+            break;
+        }
+    }
+    reload();
+}
+
 void SessionBrowser::deleteSelected() {
+    if (const auto rows = m_view->selectionModel()->selectedRows(); rows.size() > 1) {
+        // Folders are deleted one by one: each asks what happens to its contents.
+        if (std::any_of(rows.begin(), rows.end(), [this](const QModelIndex& r) { return m_model->kindAt(r) == SessionTreeModel::Kind::Folder; })) {
+            emit statusMessage(tr("Select only sessions to delete several at once."));
+            return;
+        }
+        deleteSeveral(selectedSessions());
+        return;
+    }
     const QModelIndex i = m_view->currentIndex();
     const auto kind = m_model->kindAt(i);
     if (!kind) return;
     const Id id = *m_model->idAt(i);
-    const QString name = i.data(Qt::DisplayRole).toString();
+    const QString name = nameAt(i);
     if (*kind == SessionTreeModel::Kind::Session) {
         QMessageBox box(QMessageBox::Warning, tr("Delete session"),
                         tr("Delete the session '%1'?\n\nIts saved password or passphrase will be removed from the Windows credential store. "
@@ -594,9 +700,21 @@ void SessionBrowser::deleteSelected() {
 
 void SessionBrowser::showContextMenu(const QPoint& pos) {
     const QModelIndex i = m_view->indexAt(pos);
-    if (i.isValid()) m_view->setCurrentIndex(i);
-    const auto kind = m_model->kindAt(i);
+    if (i.isValid() && !m_view->selectionModel()->isSelected(i)) m_view->setCurrentIndex(i);  // a click into a selection keeps it
     QMenu menu(this);
+    fillContextMenu(&menu, i);
+    menu.exec(m_view->viewport()->mapToGlobal(pos));
+}
+
+void SessionBrowser::fillContextMenu(QMenu* target, const QModelIndex& i) {
+    QMenu& menu = *target;
+    const auto kind = m_model->kindAt(i);
+    if (kind && m_view->selectionModel()->selectedRows().size() > 1) {
+        menu.addAction(tr("Edit Several Sessions..."), this, &SessionBrowser::editSeveralSelected)->setEnabled(!selectedSessions().empty());
+        menu.addAction(tr("Move to..."), this, &SessionBrowser::moveSelected);
+        menu.addAction(tr("Delete\tDel"), this, &SessionBrowser::deleteSelected);
+        return;
+    }
     if (kind == SessionTreeModel::Kind::Session) {
         menu.addAction(tr("Open"), this, &SessionBrowser::connectSelected);
         menu.addAction(tr("Open in Current Pane"), this, [this] { openSelectedIn(1); });
@@ -618,6 +736,9 @@ void SessionBrowser::showContextMenu(const QPoint& pos) {
         atStart->setCheckable(true);
         atStart->setChecked(selectedOpensAtStart());
         connect(atStart, &QAction::triggered, this, &SessionBrowser::setSelectedOpensAtStart);
+        if (kind == SessionTreeModel::Kind::Folder) {
+            menu.addAction(tr("Edit Several Sessions..."), this, &SessionBrowser::editSeveralSelected)->setEnabled(!selectedSessions().empty());
+        }
         menu.addAction(tr("Rename\tF2"), this, &SessionBrowser::renameSelected);
         menu.addAction(tr("Move to..."), this, &SessionBrowser::moveSelected);
         menu.addAction(tr("Delete\tDel"), this, &SessionBrowser::deleteSelected);
@@ -631,7 +752,6 @@ void SessionBrowser::showContextMenu(const QPoint& pos) {
     menu.addAction(tr("New folder..."), this, &SessionBrowser::newFolder);
     menu.addSeparator();
     menu.addAction(tr("Refresh"), this, &SessionBrowser::reload);
-    menu.exec(m_view->viewport()->mapToGlobal(pos));
 }
 
 }  // namespace st::ui

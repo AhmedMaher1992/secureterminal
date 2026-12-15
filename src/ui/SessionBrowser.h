@@ -13,6 +13,7 @@ class QLineEdit;
 class QComboBox;
 class QTreeView;
 class QLabel;
+class QMenu;
 
 namespace st::sessions {
 class SessionManager;
@@ -75,10 +76,20 @@ public slots:
     void moveSelected();
     void deleteSelected();
     void toggleFavoriteSelected();
+    /// The same setting for every selected session, also those in selected folders (docs/sessions/session-manager.md).
+    void editSeveralSelected();
+    void undoEditSeveral();
+    void editDefaultSession();
     void filterChanged(const QString& text);
     /// The selected session or folder is in the auto-start list (docs/workspace/startup.md).
     [[nodiscard]] bool selectedOpensAtStart() const;
     void setSelectedOpensAtStart(bool on);
+
+public:
+    /// The selected sessions and those in selected folders, each once, in the order of the tree.
+    [[nodiscard]] std::vector<st::sessions::Id> selectedSessions() const;
+    /// The context menu for what is selected (filled; not shown).
+    void fillContextMenu(QMenu* menu, const QModelIndex& index);
 
 signals:
     void connectRequested(const QString& sessionId);
@@ -92,6 +103,10 @@ private:
     void report(const QString& title, const std::string& message);
     [[nodiscard]] std::optional<st::sessions::Id> currentFolderForNewItems() const;
     void applyFilter(const QString& text);
+    /// The name without the star of a favourite.
+    [[nodiscard]] QString nameAt(const QModelIndex& index) const;
+    void deleteSeveral(const std::vector<st::sessions::Id>& sessions);
+    void moveSeveral(const std::vector<st::sessions::Id>& sessions);
 
     st::sessions::SessionManager& m_manager;
     std::vector<st::shell::ShellInfo> m_shells;

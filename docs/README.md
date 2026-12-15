@@ -7,7 +7,7 @@
 | Overview | [Architecture](architecture.md), [threading](threading.md), [decisions](decisions.md), [performance](performance.md) |
 | Terminal | [Engine](terminal-engine.md), [productivity features](productivity/) |
 | Workspace | [Architecture](workspace/architecture.md), [several windows](workspace/windows.md), [snapshots and start](workspace/startup.md), [persistence](workspace/persistence.md), [shortcuts](workspace/shortcuts.md), [testing](workspace/testing.md) |
-| Sessions and secrets | [Sessions](sessions/sessions.md), [macros](sessions/macros.md), [logon actions](sessions/logon.md), [export and import](sessions/portability.md), [credentials](security/credentials.md), [storage](storage/architecture.md), [migrations](storage/migrations.md) |
+| Sessions and secrets | [Sessions](sessions/sessions.md), [session manager](sessions/session-manager.md), [macros](sessions/macros.md), [logon actions](sessions/logon.md), [export and import](sessions/portability.md), [credentials](security/credentials.md), [storage](storage/architecture.md), [migrations](storage/migrations.md) |
 | Connections | [SSH](ssh/architecture.md), [SFTP](sftp/architecture.md), [forwarding](forwarding/architecture.md), [other protocols](protocols/) |
 | Windows | [ConPTY](windows/conpty.md), [UI checks](windows/ui-checks.md), [accessibility](windows/accessibility.md), [crash records](windows/crash-records.md) |
 | Release | [Release](release/release.md), [packaging](release/packaging.md), [CI](release/ci.md), [manual test checklist](release/manual-test-checklist.md) |

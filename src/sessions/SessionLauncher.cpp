@@ -285,6 +285,7 @@ void SessionLauncher::resolveHops(LaunchPlan& plan) {
             continue;
         }
         auto ref = m_manager.getSession(hop.savedSessionId);
+        if (ref.ok()) m_manager.resolveCredentialSet(ref.value());
         if (!ref.ok() || ref.value().protocol != Protocol::Ssh) {
             plan.warnings.push_back("Jump host " + std::to_string(i + 1) + ": the saved session it refers to no longer exists; you will be asked for credentials.");
             continue;
@@ -311,6 +312,7 @@ Result<LaunchPlan> SessionLauncher::prepare(const Id& sessionId) {
     if (!session.ok()) {
         return session.error();
     }
+    m_manager.resolveCredentialSet(session.value());  // the set's user name; its secret comes from loadSecret() below
     auto profile = m_manager.profileFor(session.value());
     if (!profile.ok()) {
         return profile.error();

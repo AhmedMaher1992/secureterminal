@@ -447,6 +447,34 @@ CREATE TABLE recent_targets (
 )sql");
 }
 
+// Version 14: credential sets and the default session (Phase 15). A set that always asks can hold no reference to a stored
+// secret (CHECK). Deleting a set leaves its sessions without one; they ask for their password again.
+void applyV14(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE credential_sets (
+    id             TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name           TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    username       TEXT NOT NULL DEFAULT '' CHECK (length(username) <= 255),
+    kind           TEXT NOT NULL CHECK (kind IN ('password', 'passphrase')),
+    always_ask     INTEGER NOT NULL DEFAULT 0 CHECK (always_ask IN (0, 1)),
+    credential_ref TEXT REFERENCES credentials(ref) ON DELETE SET NULL,
+    created_at     INTEGER NOT NULL,
+    modified_at    INTEGER NOT NULL,
+    CHECK (always_ask = 0 OR credential_ref IS NULL)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX uq_credential_sets_name ON credential_sets(name COLLATE NOCASE);
+
+ALTER TABLE sessions ADD COLUMN credential_set_id TEXT REFERENCES credential_sets(id) ON DELETE SET NULL;
+CREATE INDEX idx_sessions_credential_set ON sessions(credential_set_id);
+
+CREATE TABLE session_defaults (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    json        TEXT NOT NULL CHECK (length(json) BETWEEN 2 AND 1048576),
+    modified_at INTEGER NOT NULL
+);
+)sql");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -464,6 +492,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {11, "macros and the button bar", applyV11},
         {12, "tab colour per session", applyV12},
         {13, "named snapshots, auto sessions and recent targets", applyV13},
+        {14, "credential sets and the default session", applyV14},
     };
     return migrations;
 }

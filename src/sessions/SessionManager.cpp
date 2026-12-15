@@ -82,6 +82,7 @@ Result<std::unique_ptr<SessionManager>> SessionManager::open(const std::filesyst
     m->m_settings = std::make_unique<SettingsRepository>(*m->m_db);
     m->m_workspaceState = std::make_unique<WorkspaceStateRepository>(*m->m_db);
     m->m_startup = std::make_unique<StartupRepository>(*m->m_db);
+    m->m_sets = std::make_unique<CredentialSetRepository>(*m->m_db);
     m->m_credentialRecords = std::make_unique<CredentialRepository>(*m->m_db);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     ST_INFO(kLog, "session database ready: schema v{} (migrated from v{}), journal {}, SQLite {}, {} ms", m->m_schemaVersion,
@@ -89,7 +90,7 @@ Result<std::unique_ptr<SessionManager>> SessionManager::open(const std::filesyst
     return m;
 }
 
-SessionManager::~SessionManager() = default;
+SessionManager::~SessionManager() { dropUndo(); }  // secrets that only the undo still needed
 
 const std::filesystem::path& SessionManager::databasePath() const { return m_db->path(); }
 std::string SessionManager::journalMode() const { return m_db->journalMode(); }
@@ -181,15 +182,8 @@ Result<SavedSession> SessionManager::createSession(SavedSession s) {
     }
     auto result = guarded([&]() -> Result<SavedSession> {
         Transaction tx(*m_db);
-        if (s.folderId && !m_folders->get(*s.folderId)) {
-            return makeError(ErrorCode::NotFound, "The destination folder no longer exists.");
-        }
-        if (s.profileId && !m_profiles->get(*s.profileId)) {
-            return makeError(ErrorCode::NotFound, "The terminal profile no longer exists.");
-        }
-        if (m_sessions->nameExists(s.folderId, s.name, std::nullopt)) {
-            return makeError(ErrorCode::Duplicate, "A session named '" + s.name + "' already exists in this folder.");
-        }
+        takeUserFromSet(s);
+        if (auto problem = checkReferences(s, std::nullopt)) return std::move(*problem);
         s.id = newId();
         s.createdAt = s.modifiedAt = m_clock();
         s.lastUsedAt.reset();
@@ -218,28 +212,13 @@ Result<SavedSession> SessionManager::updateSession(SavedSession s) {
         if (!existing) {
             return makeError(ErrorCode::NotFound, "The session no longer exists.");
         }
-        if (s.folderId && !m_folders->get(*s.folderId)) {
-            return makeError(ErrorCode::NotFound, "The destination folder no longer exists.");
-        }
-        if (s.profileId && !m_profiles->get(*s.profileId)) {
-            return makeError(ErrorCode::NotFound, "The terminal profile no longer exists.");
-        }
-        if (m_sessions->nameExists(s.folderId, s.name, s.id)) {
-            return makeError(ErrorCode::Duplicate, "A session named '" + s.name + "' already exists in this folder.");
-        }
         s.createdAt = existing->createdAt;
         s.lastUsedAt = existing->lastUsedAt;
-        s.credentialRef = existing->credentialRef;
         s.sortOrder = s.folderId == existing->folderId ? existing->sortOrder : m_sessions->nextSortOrder(s.folderId);
         s.modifiedAt = m_clock();
-        // A stored secret only makes sense for the role it was saved for (password vs key passphrase), and for the
-        // protocol it was saved for: an SSH password must never become a Telnet logon secret sent in clear text.
-        if (s.credentialRef) {
-            const auto record = m_credentialRecords->get(*s.credentialRef);
-            if (!record || credentialKindFor(s) != std::optional<CredentialKind>(record->kind) || s.protocol != existing->protocol) {
-                s.credentialRef.reset();
-            }
-        }
+        settleCredentials(s, *existing);
+        takeUserFromSet(s);
+        if (auto problem = checkReferences(s, s.id)) return std::move(*problem);
         m_sessions->update(s);
         erase = releaseCredentialIfUnused(existing->credentialRef != s.credentialRef ? existing->credentialRef : std::nullopt);
         tx.commit();
@@ -253,6 +232,44 @@ Result<SavedSession> SessionManager::updateSession(SavedSession s) {
         notify(Change::Kind::Sessions);
     }
     return result;
+}
+
+std::optional<Error> SessionManager::checkReferences(const SavedSession& s, const std::optional<Id>& self) {
+    if (s.folderId && !m_folders->get(*s.folderId)) return makeError(ErrorCode::NotFound, "The destination folder no longer exists.");
+    if (s.profileId && !m_profiles->get(*s.profileId)) return makeError(ErrorCode::NotFound, "The terminal profile no longer exists.");
+    if (s.credentialSetId) {
+        const auto set = m_sets->get(*s.credentialSetId);
+        if (!set) return makeError(ErrorCode::NotFound, "The credential set no longer exists.");
+        if (s.protocol == Protocol::LocalShell) return makeError(ErrorCode::Validation, "A local shell uses no credential set.");
+        if (s.protocol == Protocol::Ssh && trimmed(s.ssh.username).empty() && set->username.empty()) {
+            return makeError(ErrorCode::Validation, "A user name is required: neither the session nor the credential set '" + set->name + "' has one.");
+        }
+    }
+    if (m_sessions->nameExists(s.folderId, s.name, self)) {
+        return makeError(ErrorCode::Duplicate, "A session named '" + s.name + "' already exists in this folder.");
+    }
+    return std::nullopt;
+}
+
+void SessionManager::takeUserFromSet(SavedSession& s) {
+    if (s.protocol != Protocol::Ssh || !s.credentialSetId || !trimmed(s.ssh.username).empty()) return;
+    if (const auto set = m_sets->get(*s.credentialSetId)) s.ssh.username = set->username;
+}
+
+void SessionManager::settleCredentials(SavedSession& s, const SavedSession& existing) {
+    s.credentialRef = existing.credentialRef;
+    // A stored secret only makes sense for the role it was saved for (password vs key passphrase), and for the
+    // protocol it was saved for: an SSH password must never become a Telnet logon secret sent in clear text. The same
+    // for a credential set, unless the edit chose another one for the new protocol.
+    if (s.protocol != existing.protocol && s.credentialSetId && s.credentialSetId == existing.credentialSetId) s.credentialSetId.reset();
+    if (s.credentialSetId) {
+        s.credentialRef.reset();  // the set replaces the session's own secret
+    } else if (s.credentialRef) {
+        const auto record = m_credentialRecords->get(*s.credentialRef);
+        if (!record || credentialKindFor(s) != std::optional<CredentialKind>(record->kind) || s.protocol != existing.protocol) {
+            s.credentialRef.reset();
+        }
+    }
 }
 
 Status SessionManager::deleteSession(const Id& id) {
@@ -846,6 +863,9 @@ Status SessionManager::setSecret(const Id& sessionId, const st::security::Secure
         if (!kind) {
             return makeError(ErrorCode::Validation, "This session's authentication method does not use a stored password or passphrase.");
         }
+        if (s->credentialSetId) {
+            return makeError(ErrorCode::Validation, "This session uses a credential set; change the password there.");
+        }
         if (s->credentialRef && m_credentialRecords->get(*s->credentialRef)) {
             ref = *s->credentialRef;
             m_credentialRecords->setKind(ref, *kind);
@@ -907,6 +927,12 @@ Status SessionManager::clearSecret(const Id& sessionId) {
 }
 
 Result<SecretState> SessionManager::secretState(const Id& sessionId) {
+    const auto stateOf = [this](const std::optional<std::string>& ref) -> Result<SecretState> {
+        if (!ref) return SecretState::None;
+        const auto list = m_credentials->listAccounts(m_service);
+        if (list.status != CredentialStatus::Ok) return SecretState::StoreUnavailable;
+        return std::find(list.accounts.begin(), list.accounts.end(), *ref) != list.accounts.end() ? SecretState::Present : SecretState::Missing;
+    };
     return guarded([&]() -> Result<SecretState> {
         auto s = m_sessions->get(sessionId);
         if (!s) {
@@ -915,15 +941,12 @@ Result<SecretState> SessionManager::secretState(const Id& sessionId) {
         if (!credentialKindFor(*s)) {
             return SecretState::NotApplicable;
         }
-        if (!s->credentialRef) {
-            return SecretState::None;
+        auto ref = s->credentialRef;
+        if (s->credentialSetId) {
+            const auto set = m_sets->get(*s->credentialSetId);
+            ref = set && credentialKindFor(*s) == std::optional<CredentialKind>(set->kind) ? set->credentialRef : std::nullopt;
         }
-        const auto list = m_credentials->listAccounts(m_service);
-        if (list.status != CredentialStatus::Ok) {
-            return SecretState::StoreUnavailable;
-        }
-        return std::find(list.accounts.begin(), list.accounts.end(), *s->credentialRef) != list.accounts.end() ? SecretState::Present
-                                                                                                                : SecretState::Missing;
+        return stateOf(ref);
     });
 }
 
@@ -938,11 +961,17 @@ Result<LoadedSecret> SessionManager::loadSecret(const Id& sessionId) {
             out.state = SecretState::NotApplicable;
             return out;
         }
-        if (!s->credentialRef) {
+        auto ref = s->credentialRef;
+        if (s->credentialSetId) {
+            // The set's secret, if it is of the kind this session's authentication needs; "always ask" has none.
+            const auto set = m_sets->get(*s->credentialSetId);
+            ref = set && credentialKindFor(*s) == std::optional<CredentialKind>(set->kind) ? set->credentialRef : std::nullopt;
+        }
+        if (!ref) {
             out.state = SecretState::None;
             return out;
         }
-        auto loaded = m_credentials->load(keyFor(*s->credentialRef));
+        auto loaded = m_credentials->load(keyFor(*ref));
         switch (loaded.status) {
             case CredentialStatus::Ok:
                 out.secret = std::move(loaded.secret);
@@ -950,7 +979,7 @@ Result<LoadedSecret> SessionManager::loadSecret(const Id& sessionId) {
                 break;
             case CredentialStatus::NotFound:
                 out.state = SecretState::Missing;
-                ST_WARN(kLog, "session {} references credential {} that is not in the credential store", sessionId, *s->credentialRef);
+                ST_WARN(kLog, "session {} references credential {} that is not in the credential store", sessionId, *ref);
                 break;
             default:
                 out.state = SecretState::StoreUnavailable;
@@ -967,7 +996,8 @@ Result<ReconcileReport> SessionManager::reconcileCredentials() {
     auto db = guarded([&]() -> Status {
         Transaction tx(*m_db);
         for (const auto& record : m_credentialRecords->all()) {
-            if (m_sessions->countReferencing(record.ref) == 0) {
+            const bool held = std::find(m_heldRefs.begin(), m_heldRefs.end(), record.ref) != m_heldRefs.end();  // undo may need it
+            if (!held && m_sessions->countReferencing(record.ref) == 0) {
                 m_credentialRecords->remove(record.ref);
                 orphanRefs.push_back(record.ref);
                 ++report.orphanRecordsRemoved;
@@ -998,6 +1028,11 @@ Result<ReconcileReport> SessionManager::reconcileCredentials() {
         return known.error();
     }
     const std::set<std::string> stored(list.accounts.begin(), list.accounts.end());
+    if (auto sets = listCredentialSets(); sets.ok()) {
+        for (const auto& set : sets.value()) {
+            if (set.credentialRef && !stored.contains(*set.credentialRef)) report.setsWithMissingSecret.push_back(set.id);
+        }
+    }
     for (const auto& account : list.accounts) {
         if (isValidId(account) && !known.value().contains(account)) {
             eraseSecret(account);

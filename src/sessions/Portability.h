@@ -18,7 +18,8 @@ class SessionManager;
 /// never overwrites anything, and turns imported forwarding rules and agent forwarding off.
 inline constexpr const char* kExportFormat = "securet-sessions";
 /// 2 (Phase 10) adds Telnet, serial and raw TCP sessions; 3 (Phase 10) adds macros and buttons (a credential step is
-/// a reference, never a secret) and a file-local key per session; 4 (1.1) adds the tab colour. Older versions are still
+/// a reference, never a secret) and a file-local key per session; 4 (1.1) adds the tab colour and the NAME of a session's
+/// credential set (nothing else of the set). Older versions are still
 /// read; 1.0 refuses version 4 with "written by a newer version".
 inline constexpr int kExportVersion = 4;
 inline constexpr int kOldestImportVersion = 1;
@@ -39,6 +40,7 @@ struct ImportBundle {
         SavedSession session;            // ids, timestamps and credential references cleared
         std::optional<std::string> folderKey;
         std::optional<std::string> profileName;
+        std::optional<std::string> credentialSetName;  // version 4: attached when a set of that name exists here
         std::optional<std::string> key;  // file-local identity (buttons refer to it); version 3
     };
     struct ButtonEntry {
@@ -53,6 +55,10 @@ struct ImportBundle {
     std::vector<ButtonEntry> buttons;
     std::vector<std::string> notes;      // what the import changed on the way in (rules disabled, ...)
 };
+
+/// The default session as text: the session part of an export for every protocol, so it can hold no secret.
+[[nodiscard]] std::string sessionTemplateJson(const SavedSession& values);
+[[nodiscard]] std::optional<SavedSession> parseSessionTemplate(const std::string& json, std::string* error = nullptr);
 
 /// Parses and validates an export. Errors name the first problem; nothing is partially accepted.
 struct ParseResult {
@@ -88,6 +94,7 @@ struct ImportReport {
     int buttons = 0;
     int skipped = 0;
     std::vector<std::string> errors;
+    std::vector<std::string> notes;  // what is different from the file although it worked
 };
 /// Applies the plan (only items whose action is Import or ImportAsCopy).
 [[nodiscard]] ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, const ImportPlan& plan);

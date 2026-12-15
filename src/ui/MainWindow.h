@@ -41,6 +41,9 @@ class SftpTransferModel;
 namespace st::conn {
 class SerialTransport;
 }
+namespace st::sessions {
+struct ImportBundle;
+}
 
 namespace st::ui {
 
@@ -51,6 +54,7 @@ class SftpBrowser;
 class SftpController;
 class ButtonBar;
 class ConnectBar;
+class ActiveSessionsPanel;
 struct SnapshotContent;
 class MacroEditorDialog;
 class ForwardingController;
@@ -105,6 +109,18 @@ public:
     [[nodiscard]] QToolBar* mainToolBar() const noexcept { return m_mainToolBar; }
     [[nodiscard]] SessionBrowser* sessionBrowser() const noexcept { return m_browser; }
     [[nodiscard]] ConnectBar* connectBar() const noexcept { return m_connectBar; }
+    [[nodiscard]] ActiveSessionsPanel* activeSessions() const noexcept { return m_activePanel; }
+    [[nodiscard]] QDockWidget* activeSessionsDock() const noexcept { return m_activeDock; }
+    /// Brings a pane to the front, in whichever window it is (also one that is minimised or in the notification area).
+    void showPaneAnywhere(st::workspace::PaneId pane);
+    /// The dialog that previews and stores what an import found; false when it was cancelled.
+    bool importBundle(st::sessions::ImportBundle bundle);
+    void openCredentialSets();
+    void importDelimitedText(const QString& path);
+    void importPuttySessions();
+    void importSecureCrt(const QString& path);
+    /// SSH sessions of an import that have no user name: asks for one for all of them. False: cancelled.
+    bool askForMissingUsers(st::sessions::ImportBundle& bundle, const QString& title);
     // Macros (Phase 10): recording of the active pane's typed input, then a review before anything is saved.
     void startMacroRecording();
     void stopMacroRecording();
@@ -279,6 +295,9 @@ private:
     QAction* m_xferAutoDetect = nullptr;
     ButtonBar* m_buttonBar = nullptr;
     ConnectBar* m_connectBar = nullptr;
+    ActiveSessionsPanel* m_activePanel = nullptr;
+    QDockWidget* m_activeDock = nullptr;
+    void buildActiveSessionsDock();
     QMenu* m_recentMenu = nullptr;
     QMenu* m_snapshotMenu = nullptr;
     void fillSnapshotMenu();

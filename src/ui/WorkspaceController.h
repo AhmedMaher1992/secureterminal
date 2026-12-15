@@ -255,6 +255,16 @@ public:
     void cancelMacro(st::workspace::PaneId pane, const QString& why = {});
     /// Connected panes in display order with a title for each (for the target choice).
     [[nodiscard]] std::vector<std::pair<st::workspace::PaneId, QString>> livePanes() const;
+    // ---- for the Active Sessions panel (docs/sessions/session-manager.md)
+    /// The saved session's name; for other panes the title.
+    [[nodiscard]] QString paneName(st::workspace::PaneId pane) const;
+    /// Where the pane leads, as it was when it connected: "user@host", "COM3 9600 8N1", "powershell".
+    [[nodiscard]] QString paneTarget(st::workspace::PaneId pane) const;
+    /// How long the connection has lasted, or lasted before it ended; -1: there was none.
+    [[nodiscard]] qint64 connectedSeconds(st::workspace::PaneId pane) const;
+    [[nodiscard]] bool canDisconnect(st::workspace::PaneId pane) const;
+    /// Ends the connection (or the attempt) and keeps the pane with its screen. No automatic reconnect follows.
+    void disconnectPane(st::workspace::PaneId pane);
     /// Records what the user types into `pane` (keyboard and paste) until stopRecording(). Input at a password or
     /// verification-code prompt is never recorded. False when a recording runs already or the pane is not live.
     bool startRecording(st::workspace::PaneId pane);
@@ -398,6 +408,13 @@ private:
     WindowStateSource m_windowState;
     std::function<TerminalTransferDialogs(st::workspace::PaneId)> m_transferDialogsFactory;
     int m_sessionObserver = 0;
+    struct PaneInfo {
+        QString name;    // of the saved session
+        QString target;
+        std::int64_t connectedAt = -1;
+        std::int64_t endedAt = -1;
+    };
+    std::unordered_map<st::workspace::PaneId, PaneInfo> m_paneInfo;
     void refreshColors();
     void afterMove(st::workspace::WindowId from);
     void emitActive(st::workspace::WindowId window);

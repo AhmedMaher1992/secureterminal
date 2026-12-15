@@ -76,6 +76,7 @@ const char* stableKey(ActionId id) {
         case ActionId::ToggleConnectBar: return "view.connect-bar";
         case ActionId::SaveSnapshot: return "workspace.save-snapshot";
         case ActionId::ManageSnapshots: return "workspace.manage-snapshots";
+        case ActionId::ToggleActiveSessions: return "view.active-sessions";
     }
     return "";
 }
@@ -141,6 +142,7 @@ std::vector<ActionDef> build() {
         {ActionId::ToggleConnectBar, App, "Connect Bar", {}},
         {ActionId::SaveSnapshot, App, "Save Snapshot...", {}},
         {ActionId::ManageSnapshots, App, "Manage Snapshots...", {}},
+        {ActionId::ToggleActiveSessions, App, "Active Sessions", {}},
     };
     static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
                                                   "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};

@@ -201,7 +201,8 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
             error(out, "ssh.port", "Port must be between 1 and 65535");
         }
         if (trimmed(c.username).empty()) {
-            error(out, "ssh.username", "User name is required");
+            // A credential set can bring the user name; SessionManager checks that it does.
+            if (!s.credentialSetId) error(out, "ssh.username", "User name is required");
         } else if (!st::ssh::isValidUserName(c.username)) {
             error(out, "ssh.username", "Invalid user name");
         }

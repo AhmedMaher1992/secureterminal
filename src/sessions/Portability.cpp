@@ -490,6 +490,9 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
             o["profile"] = q(profileById[*s.profileId]->name);
             usedProfiles.insert(*s.profileId);
         }
+        if (s.credentialSetId) {
+            if (const auto set = manager.getCredentialSet(*s.credentialSetId); set.ok()) o["credentialSet"] = q(set.value().name);  // the name, nothing else
+        }
         sessionArray.append(o);
     }
     QJsonArray folderArray;
@@ -551,6 +554,74 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
                            {"macros", macroArray},
                            {"buttons", buttonArray}};
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+// --------------------------------------------------------------------------------------- default session
+
+namespace {
+// parseSession() insists on a host, a template usually has none: this stands for "empty" in the stored text.
+constexpr const char* kNoHost = "template.invalid";
+}  // namespace
+
+std::string sessionTemplateJson(const SavedSession& values) {
+    QJsonObject root{{"format", "securet-session-template"}, {"version", kExportVersion}};
+    for (const Protocol p : {Protocol::Ssh, Protocol::Telnet, Protocol::RawTcp, Protocol::Serial, Protocol::LocalShell}) {
+        SavedSession s = values;
+        s.protocol = p;
+        s.name = "template";
+        s.ssh.forwards.clear();  // rules and hops belong to one connection
+        s.ssh.jumpChain.clear();
+        for (std::string* host : {&s.ssh.host, &s.telnet.host, &s.raw.host}) {
+            if (host->empty()) *host = kNoHost;
+        }
+        if (s.raw.port == 0) s.raw.port = 1;
+        if (s.serial.port.empty()) s.serial.port = "COM1";
+        root[toDb(p)] = sessionJson(s);
+    }
+    if (values.profileId) root["profileId"] = q(*values.profileId);
+    if (values.credentialSetId) root["credentialSetId"] = q(*values.credentialSetId);
+    root["noRawPort"] = values.raw.port == 0;
+    root["noSerialPort"] = values.serial.port.empty();
+    return QJsonDocument(root).toJson(QJsonDocument::Compact).toStdString();
+}
+
+std::optional<SavedSession> parseSessionTemplate(const std::string& json, std::string* error) {
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(json.data(), static_cast<qsizetype>(json.size())));
+    try {
+        const QJsonObject root = doc.object();
+        if (str(root, "format", 64) != "securet-session-template") throw Bad("not a session template");
+        std::vector<std::string> notes;
+        SavedSession out;
+        for (const Protocol p : {Protocol::Ssh, Protocol::Telnet, Protocol::RawTcp, Protocol::Serial, Protocol::LocalShell}) {
+            QJsonObject storage;
+            SavedSession s = parseSession(object(root.value(QLatin1String(toDb(p))), toDb(p), storage), notes);
+            if (p == Protocol::Ssh) {
+                const bool agent = flag(storage.value(QLatin1String("ssh")).toObject(), "forwardAgent", false);
+                out = s;  // with the settings all protocols share
+                out.ssh.forwardAgent = agent;  // an import switches it off; these are the user's own values
+            } else if (p == Protocol::Telnet) {
+                out.telnet = s.telnet;
+            } else if (p == Protocol::RawTcp) {
+                out.raw = s.raw;
+            } else if (p == Protocol::Serial) {
+                out.serial = s.serial;
+            } else {
+                out.local = s.local;
+            }
+        }
+        for (std::string* host : {&out.ssh.host, &out.telnet.host, &out.raw.host}) {
+            if (*host == kNoHost) host->clear();
+        }
+        if (flag(root, "noRawPort", false)) out.raw.port = 0;
+        if (flag(root, "noSerialPort", false)) out.serial.port.clear();
+        out.name.clear();
+        if (const auto id = str(root, "profileId", 64); isValidId(id)) out.profileId = id;
+        if (const auto id = str(root, "credentialSetId", 64); isValidId(id)) out.credentialSetId = id;
+        return out;
+    } catch (const Bad& e) {
+        if (error != nullptr) *error = e.what();
+        return std::nullopt;
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ parse
@@ -615,6 +686,7 @@ ParseResult parseExport(const QByteArray& json) {
                 e.folderKey = f;
             }
             if (const auto p = str(o, "profile", 255); !p.empty()) e.profileName = p;
+            if (const auto c = str(o, "credentialSet", 255); !c.empty()) e.credentialSetName = c;
             if (const auto k = str(o, "key", 64); !k.empty()) {
                 if (!sessionKeys.insert(k).second) throw Bad("duplicate session key");
                 e.key = k;
@@ -755,6 +827,10 @@ ImportPlan planImport(SessionManager& manager, const ImportBundle& bundle) {
             taken.emplace(path, lowerAscii(s.name));
         }
     }
+    std::map<std::string, Id> setByName;
+    if (const auto sets = manager.listCredentialSets(); sets.ok()) {
+        for (const auto& set : sets.value()) setByName[lowerAscii(set.name)] = set.id;
+    }
     for (std::size_t i = 0; i < bundle.sessions.size(); ++i) {
         const auto& e = bundle.sessions[i];
         ImportPlan::Item item;
@@ -762,12 +838,20 @@ ImportPlan planImport(SessionManager& manager, const ImportBundle& bundle) {
         item.index = i;
         const std::string path = e.folderKey ? bundleFolderPath(bundle, *e.folderKey) : std::string();
         item.displayName = (e.folderKey ? bundleFolderPath(bundle, *e.folderKey, false) + "/" : std::string()) + e.session.name;
-        const auto issues = validate(e.session);
+        SavedSession checked = e.session;
+        bool setMissing = false;
+        if (e.credentialSetName) {
+            const auto it = setByName.find(lowerAscii(*e.credentialSetName));
+            if (it != setByName.end()) checked.credentialSetId = it->second;
+            else setMissing = true;
+        }
+        const auto issues = validate(checked);
         const auto error = std::find_if(issues.begin(), issues.end(), [](const Issue& x) { return x.severity == Issue::Severity::Error; });
         if (error != issues.end()) {
             item.status = ImportPlan::Status::Invalid;
             item.action = ImportPlan::Action::Skip;
             item.problem = error->message;
+            if (setMissing) item.problem += " (its credential set \"" + *e.credentialSetName + "\" does not exist here)";
         } else if (taken.count({path, lowerAscii(e.session.name)})) {
             item.status = ImportPlan::Status::Conflict;
             item.action = ImportPlan::Action::Skip;
@@ -919,6 +1003,10 @@ ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, co
         importedProfile[fileName] = created.value().id;
     }
     // Sessions.
+    std::map<std::string, Id> setIdByName;
+    if (const auto sets = manager.listCredentialSets(); sets.ok()) {
+        for (const auto& set : sets.value()) setIdByName[lowerAscii(set.name)] = set.id;
+    }
     std::map<std::string, Id> sessionIdByKey;  // file-local key -> created session (for the session's buttons)
     std::set<std::pair<std::optional<Id>, std::string>> names;
     if (auto sessions = manager.listSessions(); sessions.ok()) {
@@ -946,6 +1034,11 @@ ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, co
             const std::string key = lowerAscii(*e.profileName);
             if (importedProfile.count(key)) s.profileId = importedProfile[key];
             else if (profileIdByName.count(key)) s.profileId = profileIdByName[key];
+        }
+        if (e.credentialSetName) {
+            const auto it = setIdByName.find(lowerAscii(*e.credentialSetName));
+            if (it != setIdByName.end()) s.credentialSetId = it->second;
+            else report.notes.push_back("session \"" + s.name + "\": the credential set \"" + *e.credentialSetName + "\" does not exist here; the session asks for its password");
         }
         if (item->action == ImportPlan::Action::ImportAsCopy || names.count({s.folderId, lowerAscii(s.name)})) {
             const std::string base = s.name;

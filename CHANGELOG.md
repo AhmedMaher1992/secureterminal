@@ -15,6 +15,10 @@
 * **Snapshots**: save windows, tabs and splits under a name and open them again.
 * **Auto sessions**: sessions, folders and one snapshot that open at start. One that cannot connect holds nothing up.
 * **Notification area**: minimise or close to it. Both are off by default.
+* **Active Sessions**: a list of every open session in every window, to find, show, disconnect, reconnect and close them.
+* **Edit several sessions** at once, with a preview and undo, and a **default session** for new ones.
+* **Credential sets**: a user name and password that several sessions share, stored only in the Windows credential store.
+* **Imports** from CSV files, PuTTY and SecureCRT's XML export. Passwords are never imported.
 
 ### Changed
 
@@ -25,6 +29,7 @@
 
 * **SFTP downloads** could fail at the very end with "Could not move the downloaded file into place" when another program,
   such as a virus scanner, had the new file open at that moment. SecureTerminal now waits for up to two seconds.
+* Renaming a favourite session added the star to its name.
 * **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.
 
 ## 1.0.0 (Phase 14)

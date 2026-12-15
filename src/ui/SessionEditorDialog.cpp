@@ -56,9 +56,9 @@ QString q(const std::string& s) { return QString::fromUtf8(s.data(), static_cast
 }  // namespace
 
 SessionEditorDialog::SessionEditorDialog(SessionManager& manager, SavedSession initial, bool isNew, std::vector<st::shell::ShellInfo> shells,
-                                         QWidget* parent)
-    : QDialog(parent), m_manager(manager), m_original(initial), m_isNew(isNew), m_shells(std::move(shells)) {
-    setWindowTitle(isNew ? tr("New Session") : tr("Edit Session"));
+                                         QWidget* parent, Purpose purpose)
+    : QDialog(parent), m_manager(manager), m_original(initial), m_isNew(isNew), m_purpose(purpose), m_shells(std::move(shells)) {
+    setWindowTitle(purpose == Purpose::Defaults ? tr("Default Session") : isNew ? tr("New Session") : tr("Edit Session"));
     setMinimumWidth(560);
     m_confirmDiscard = [this] {
         return QMessageBox::question(this, tr("Discard changes?"), tr("This session has unsaved changes. Discard them?"),
@@ -71,6 +71,7 @@ SessionEditorDialog::SessionEditorDialog(SessionManager& manager, SavedSession i
     if (auto folders = m_manager.listFolders(); folders.ok()) {
         m_folders = std::move(folders.value());
     }
+    if (auto sets = m_manager.listCredentialSets(); sets.ok()) m_sets = std::move(sets.value());
 
     auto* tabs = new QTabWidget(this);
     buildGeneralTab(tabs);
@@ -90,6 +91,21 @@ SessionEditorDialog::SessionEditorDialog(SessionManager& manager, SavedSession i
     layout->addWidget(m_problem);
     layout->addWidget(m_buttons);
 
+    if (purpose == Purpose::Defaults) {
+        auto* reset = m_buttons->addButton(tr("Use Built-in Values"), QDialogButtonBox::ResetRole);
+        connect(reset, &QPushButton::clicked, this, [this] {
+            if (const auto status = m_manager.clearDefaultSession(); !status.ok()) {
+                showProblem(q(status.error().message));
+                return;
+            }
+            m_dirty = false;
+            QDialog::accept();
+        });
+        hideWhatBelongsToOneSession();
+        auto* note = new QLabel(tr("New sessions start with these values. Sessions you already have do not change."), this);
+        note->setWordWrap(true);
+        layout->insertWidget(0, note);
+    }
     load(initial);
     m_loading = false;
     m_dirty = false;
@@ -429,10 +445,25 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     m_secret->setPlaceholderText(tr("(leave empty to keep the saved one)"));
     m_secretState = new QLabel(m_authTab);
     m_removeSecret = new QCheckBox(tr("Remove the saved secret from the Windows credential store"), m_authTab);
+    m_credentialSet = new QComboBox(m_authTab);
+    m_credentialSet->setObjectName(QStringLiteral("credentialSet"));
+    m_credentialSet->setToolTip(tr("A user name and a password that several sessions share (Sessions > Credential Sets...)."));
+    m_credentialSet->addItem(tr("(none: this session's own)"), QString());
+    for (const auto& c : m_sets) m_credentialSet->addItem(q(c.name), q(c.id));
+    m_setNote = new QLabel(m_authTab);
+    m_setNote->setWordWrap(true);
+    connect(m_credentialSet, &QComboBox::currentIndexChanged, this, [this] {
+        updateVisibility();
+        markDirty();
+    });
     auto* note = new QLabel(tr("Saved passwords and passphrases are kept only in the Windows credential store, never in the session database."), m_authTab);
     note->setWordWrap(true);
     form->addRow(tr("Method"), m_auth);
     form->addRow(tr("Private key"), keyRow);
+    form->addRow(tr("Credential set"), m_credentialSet);
+    form->addRow(QString(), m_setNote);
+    setTabOrder(m_browseKey, m_credentialSet);
+    setTabOrder(m_credentialSet, m_secret);
     form->addRow(m_secretLabel, m_secret);
     form->addRow(QString(), m_secretState);
     form->addRow(QString(), m_removeSecret);
@@ -627,6 +658,7 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_protocol->setCurrentIndex(m_protocol->findData(static_cast<int>(s.protocol)));
     m_profile->setCurrentIndex(std::max(0, m_profile->findData(s.profileId ? q(*s.profileId) : QString())));
     m_tabColor->setCurrentIndex(std::max(0, m_tabColor->findData(static_cast<int>(s.tabColor))));
+    m_credentialSet->setCurrentIndex(std::max(0, m_credentialSet->findData(s.credentialSetId ? q(*s.credentialSetId) : QString())));
     m_enabled->setChecked(s.enabled);
     m_notes->setPlainText(q(s.description));
 
@@ -756,8 +788,28 @@ void SessionEditorDialog::updateVisibility() {
     m_auth->setEnabled(ssh);
     // Telnet, raw TCP and serial: the saved password exists only for "saved secret" logon steps.
     const bool secret = (ssh && (method == SshAuthMethod::Automatic || method == SshAuthMethod::Password || key)) || (connection && !ssh);
-    m_secret->setEnabled(secret);
-    m_removeSecret->setEnabled(secret && !m_isNew);
+    const auto set = std::find_if(m_sets.begin(), m_sets.end(), [this](const CredentialSet& c) { return q(c.id) == m_credentialSet->currentData().toString(); });
+    const bool usesSet = connection && set != m_sets.end();
+    m_credentialSet->setEnabled(connection);
+    m_secret->setEnabled(secret && !usesSet);
+    m_removeSecret->setEnabled(secret && !m_isNew && !usesSet);
+    m_user->setPlaceholderText(usesSet && !set->username.empty() ? tr("from the credential set: %1").arg(q(set->username)) : QString());
+    QString note;
+    if (usesSet) {
+        const bool wantsPassphrase = ssh && key;
+        if (secret && wantsPassphrase != (set->kind == CredentialKind::Passphrase)) {
+            note = wantsPassphrase ? tr("This set holds a password, but the key file needs a passphrase: its secret is not used here.")
+                                   : tr("This set holds a key passphrase, not a password: its secret is not used here.");
+        } else if (set->alwaysAsk) {
+            note = tr("This set always asks; its secret is never stored.");
+        } else if (secret) {
+            note = tr("The set's secret is used instead of one of this session.");
+        }
+        if (ssh && !set->username.empty()) note += (note.isEmpty() ? QString() : QStringLiteral(" ")) + tr("Its user name is used for the connection.");
+    }
+    m_setNote->setText(note);
+    m_setNote->setVisible(!note.isEmpty());
+    m_secretState->setVisible(!usesSet && m_purpose == Purpose::Session);
     m_secretLabel->setText(ssh && key ? tr("Key passphrase") : (ssh ? tr("Password") : tr("Password for logon actions")));
 }
 
@@ -772,6 +824,8 @@ SavedSession SessionEditorDialog::collect() const {
     s.tabColor = static_cast<TabColor>(m_tabColor->currentData().toInt());
     s.enabled = m_enabled->isChecked();
     s.description = u8(m_notes->toPlainText());
+    const QString set = m_credentialSet->currentData().toString();
+    s.credentialSetId = set.isEmpty() || s.protocol == Protocol::LocalShell ? std::nullopt : std::optional<Id>(u8(set));
 
     s.ssh.host = u8(m_host->text().trimmed());
     s.ssh.port = m_port->value();
@@ -887,8 +941,45 @@ void SessionEditorDialog::showProblem(const QString& text) {
     m_problem->setVisible(!text.isEmpty());
 }
 
+void SessionEditorDialog::hideWhatBelongsToOneSession() {
+    for (QWidget* field : std::initializer_list<QWidget*>{m_name, m_folder, m_host, m_jumpHosts, m_telnetHost, m_rawHost, m_rawPort, m_serialPort, m_secret,
+                                                         m_secretState, m_removeSecret}) {
+        if (auto* form = qobject_cast<QFormLayout*>(field->parentWidget()->layout())) form->setRowVisible(field, false);
+    }
+    m_notes->setMaximumHeight(QWIDGETSIZE_MAX);  // takes the room of the hidden rows, instead of spreading the others
+    m_notes->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    if (auto* form = qobject_cast<QFormLayout*>(m_protocol->parentWidget()->layout())) {
+        if (auto* label = qobject_cast<QLabel*>(form->labelForField(m_protocol))) label->setText(tr("Show settings for"));
+    }
+}
+
+void SessionEditorDialog::saveDefaults() {
+    SavedSession s = collect();
+    s.name.clear();
+    s.folderId.reset();
+    s.ssh.host.clear();
+    s.ssh.jumpChain.clear();
+    s.telnet.host.clear();
+    s.raw.host.clear();
+    s.raw.port = 0;
+    s.serial.port.clear();
+    // A set is for the SSH sessions; collect() leaves it out while the local shell's settings are shown.
+    const QString set = m_credentialSet->currentData().toString();
+    s.credentialSetId = set.isEmpty() ? std::nullopt : std::optional<Id>(u8(set));
+    if (const auto status = m_manager.setDefaultSession(s); !status.ok()) {
+        showProblem(q(status.error().message));
+        return;
+    }
+    m_dirty = false;
+    QDialog::accept();
+}
+
 void SessionEditorDialog::accept() {
     showProblem({});
+    if (m_purpose == Purpose::Defaults) {
+        saveDefaults();
+        return;
+    }
     SavedSession s = collect();
     if (!m_jumpError.isEmpty()) {
         showProblem(tr("Jump hosts: %1").arg(m_jumpError));

@@ -10,6 +10,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QLabel>
+#include <QCheckBox>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
@@ -30,6 +31,10 @@
 #include "ssh/SshConfig.h"
 #include "ssh_fixture.h"
 #include "ui/AboutDialog.h"
+#include "ui/ActiveSessionsPanel.h"
+#include "ui/BulkEditDialog.h"
+#include "ui/CredentialSetsDialog.h"
+#include "ui/DelimitedImportDialog.h"
 #include "ui/ButtonBar.h"
 #include "ui/ConnectBar.h"
 #include "ui/ForwardingController.h"
@@ -844,6 +849,52 @@ std::vector<Entry> entries() {
         (void)env.manager().saveSnapshot("Morning checks", st::workspace::toJson(env.window().controller().snapshotWorkspace()));
         QAction* a = env.menuAction(QStringLiteral("Sessions > Startup > Auto Sessions..."));
         return a != nullptr ? modal([a] { a->trigger(); }) : nullptr;
+    });
+    // Phase 15 part 4.
+    add(QStringLiteral("active-sessions"), QStringLiteral("Active Sessions dock: every open pane of every window"), false, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        if (env.window().activeSessionsDock()->isHidden()) env.window().action(st::ui::ActionId::ToggleActiveSessions)->trigger();
+        settle(500);
+        env.window().activeSessions()->refresh();
+        return env.window().activeSessionsDock();
+    });
+    out.back().close = [](Env& env) {
+        env.window().action(st::ui::ActionId::ToggleActiveSessions)->trigger();
+        settle(100);
+    };
+    const auto credentialSet = [](Env& env) {
+        if (const auto sets = env.manager().listCredentialSets(); sets.ok() && !sets.value().empty()) return sets.value().front();
+        st::sessions::CredentialSet set;
+        set.name = "Web team";
+        set.username = "deploy";
+        return env.manager().createCredentialSet(set).value();
+    };
+    add(QStringLiteral("credential-sets"), QStringLiteral("Sessions > Credential Sets..."), true, [credentialSet](Env& env) -> QWidget* {
+        (void)credentialSet(env);
+        return modal([&env] { env.window().openCredentialSets(); });
+    });
+    add(QStringLiteral("credential-set-editor"), QStringLiteral("Credential set editor"), true, [credentialSet](Env& env) -> QWidget* {
+        return modal([&env, credentialSet] { st::ui::CredentialSetEditor(env.manager(), credentialSet(env), &env.window()).exec(); });
+    });
+    add(QStringLiteral("edit-several-sessions"), QStringLiteral("Sessions > Edit Several Sessions..., two settings checked"), true, [](Env& env) -> QWidget* {
+        return modal([&env] {
+            auto all = env.manager().listSessions();
+            st::ui::BulkEditDialog d(env.manager(), all.ok() ? all.value() : std::vector<SavedSession>{}, &env.window());
+            d.check(st::sessions::BulkField::TabColor)->setChecked(true);
+            d.check(st::sessions::BulkField::Reconnect)->setChecked(true);
+            d.exec();
+        });
+    });
+    add(QStringLiteral("default-session"), QStringLiteral("Sessions > Default Session..."), true, [](Env& env) -> QWidget* {
+        return modal([&env] { env.window().sessionBrowser()->editDefaultSession(); });
+    });
+    add(QStringLiteral("csv-import"), QStringLiteral("Sessions > Import from > Delimited Text (CSV)...: what the columns are"), true, [](Env& env) -> QWidget* {
+        return modal([&env] {
+            const QByteArray csv = "Name;Group;Address;Port;Login;Password;Notes\n"
+                                   "web-1;Production/Web;web-1.example;22;deploy;not-shown;front end\n"
+                                   "db-1;Production/Database;db-1.example;2200;;not-shown;\n";
+            st::ui::DelimitedImportDialog(QStringLiteral("hosts.csv"), csv, SavedSession{}, &env.window()).exec();
+        });
     });
     add(QStringLiteral("profiles"), QStringLiteral("Sessions > Terminal Profiles..."), true, [](Env& env) -> QWidget* {
         QAction* a = env.menuAction(QStringLiteral("Sessions > Terminal Profiles..."));

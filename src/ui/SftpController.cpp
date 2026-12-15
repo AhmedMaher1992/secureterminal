@@ -341,6 +341,14 @@ QList<UnsavedEdit> SftpController::unsavedFor(const std::vector<Id>& ids) {
 
 bool SftpController::hasUnsavedEdits() { return !unsavedFor(ids()).isEmpty(); }
 
+int SftpController::unsavedEditsOf(const std::string& savedSessionId) {
+    std::vector<Id> mine;
+    for (const auto& a : m_active) {
+        if (a->launch.savedSessionId == std::optional(savedSessionId)) mine.push_back(a->id);
+    }
+    return static_cast<int>(unsavedFor(mine).size());
+}
+
 void SftpController::requestClose(Id id) {
     (void)beginClose({id}, [this, id] { close(id); });
 }
