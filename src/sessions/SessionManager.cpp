@@ -67,6 +67,9 @@ Result<std::unique_ptr<SessionManager>> SessionManager::open(const std::filesyst
         const auto& list = options.migrations.empty() ? sessionMigrations() : options.migrations;
         m->m_migration = storage::migrate(*m->m_db, list, options.migration);
         m->m_schemaVersion = m->m_migration.toVersion;
+        if (m->m_db->queryInt("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='database_identity'").value_or(0) == 1) {
+            m->m_identity = m->m_db->queryText("SELECT uuid FROM database_identity WHERE id = 1").value_or("");
+        }
     } catch (const StorageError& e) {
         ST_ERROR(kLog, "cannot open the session database ({}): {}", storage::toString(e.kind()), e.what());
         Error err = fromStorage(e);
@@ -111,10 +114,49 @@ void SessionManager::notify(Change::Kind kind) {
     }
 }
 
-st::security::CredentialKey SessionManager::keyFor(const std::string& ref) const { return {m_service, ref}; }
+st::security::CredentialKey SessionManager::oldKeyFor(const std::string& ref) const { return {m_service, ref}; }
+
+st::security::CredentialKey SessionManager::keyFor(const std::string& ref) const {
+    return m_identity.empty() ? oldKeyFor(ref) : st::security::CredentialKey{m_service, m_identity + "/" + ref};
+}
+
+CredentialStatus SessionManager::storeStored(const std::string& ref, const st::security::SecureString& secret) {
+    const auto status = m_credentials->store(keyFor(ref), secret);
+    if (status == CredentialStatus::Ok && !m_identity.empty()) (void)m_credentials->remove(oldKeyFor(ref));  // replaced
+    return status;
+}
+
+st::security::CredentialResult SessionManager::loadStored(const std::string& ref) {
+    auto own = m_credentials->load(keyFor(ref));
+    if (own.status != CredentialStatus::NotFound || m_identity.empty()) return own;
+    return m_credentials->load(oldKeyFor(ref));
+}
+
+std::optional<std::set<std::string>> SessionManager::storedRefs() {
+    const auto list = m_credentials->listAccounts(m_service);
+    if (list.status != CredentialStatus::Ok) return std::nullopt;
+    const std::string mine = m_identity + "/";
+    std::set<std::string> refs;
+    for (const auto& account : list.accounts) {
+        if (!m_identity.empty() && account.rfind(mine, 0) == 0) refs.insert(account.substr(mine.size()));
+        else refs.insert(account);
+    }
+    return refs;
+}
+
+SecretState SessionManager::stateOf(const std::optional<std::string>& ref) {
+    if (!ref) return SecretState::None;
+    const auto refs = storedRefs();
+    if (!refs) return SecretState::StoreUnavailable;
+    return refs->contains(*ref) ? SecretState::Present : SecretState::Missing;
+}
 
 void SessionManager::eraseSecret(const std::string& ref) {
-    const auto status = m_credentials->remove(keyFor(ref));
+    auto status = m_credentials->remove(keyFor(ref));
+    if (!m_identity.empty()) {
+        const auto old = m_credentials->remove(oldKeyFor(ref));
+        if (status == CredentialStatus::NotFound) status = old;
+    }
     if (status != CredentialStatus::Ok && status != CredentialStatus::NotFound) {
         ST_WARN(kLog, "could not delete the stored secret for credential {} ({}); reconciliation will retry", ref, st::security::toString(status));
     }
@@ -353,7 +395,7 @@ Result<SavedSession> SessionManager::duplicateSession(const Id& id) {
     if (result.ok() && sourceRef) {
         // The copy gets its own credential reference holding a copy of the secret, so later edits of one
         // session's secret never silently change the other's.
-        auto loaded = m_credentials->load(keyFor(*sourceRef));
+        auto loaded = loadStored(*sourceRef);
         if (loaded.status == CredentialStatus::Ok && loaded.secret) {
             if (auto st = setSecret(result.value().id, *loaded.secret); !st.ok()) {
                 ST_WARN(kLog, "the duplicate was created but its secret could not be copied: {}", st.error().message);
@@ -881,7 +923,7 @@ Status SessionManager::setSecret(const Id& sessionId, const st::security::Secure
     if (!status.ok()) {
         return status;
     }
-    const auto stored = m_credentials->store(keyFor(ref), secret);
+    const auto stored = storeStored(ref, secret);
     if (stored != CredentialStatus::Ok) {
         ST_ERROR(kLog, "storing the secret for session {} failed: {}", sessionId, st::security::toString(stored));
         if (created) {  // compensate: do not leave a reference to a secret that was never stored
@@ -927,12 +969,6 @@ Status SessionManager::clearSecret(const Id& sessionId) {
 }
 
 Result<SecretState> SessionManager::secretState(const Id& sessionId) {
-    const auto stateOf = [this](const std::optional<std::string>& ref) -> Result<SecretState> {
-        if (!ref) return SecretState::None;
-        const auto list = m_credentials->listAccounts(m_service);
-        if (list.status != CredentialStatus::Ok) return SecretState::StoreUnavailable;
-        return std::find(list.accounts.begin(), list.accounts.end(), *ref) != list.accounts.end() ? SecretState::Present : SecretState::Missing;
-    };
     return guarded([&]() -> Result<SecretState> {
         auto s = m_sessions->get(sessionId);
         if (!s) {
@@ -971,7 +1007,7 @@ Result<LoadedSecret> SessionManager::loadSecret(const Id& sessionId) {
             out.state = SecretState::None;
             return out;
         }
-        auto loaded = m_credentials->load(keyFor(*ref));
+        auto loaded = loadStored(*ref);
         switch (loaded.status) {
             case CredentialStatus::Ok:
                 out.secret = std::move(loaded.secret);
@@ -1027,15 +1063,20 @@ Result<ReconcileReport> SessionManager::reconcileCredentials() {
     if (!known.ok()) {
         return known.error();
     }
-    const std::set<std::string> stored(list.accounts.begin(), list.accounts.end());
+    const std::set<std::string> stored = storedRefs().value_or(std::set<std::string>{});
     if (auto sets = listCredentialSets(); sets.ok()) {
         for (const auto& set : sets.value()) {
             if (set.credentialRef && !stored.contains(*set.credentialRef)) report.setsWithMissingSecret.push_back(set.id);
         }
     }
+    // Only names that carry the id of this database. Until 1.0 every unknown one was removed, also the secrets of another
+    // copy of SecureTerminal with a data folder of its own (Phase 15).
+    const std::string mine = m_identity + "/";
     for (const auto& account : list.accounts) {
-        if (isValidId(account) && !known.value().contains(account)) {
-            eraseSecret(account);
+        if (m_identity.empty() || account.rfind(mine, 0) != 0) continue;
+        const std::string ref = account.substr(mine.size());
+        if (isValidId(ref) && !known.value().contains(ref)) {
+            eraseSecret(ref);
             ++report.orphanSecretsRemoved;
         }
     }

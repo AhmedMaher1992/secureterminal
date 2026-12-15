@@ -261,7 +261,7 @@ Result<std::vector<SavedSession>> SessionManager::sessionsUsing(const Id& creden
 
 // The database reference is committed first; when the store then refuses the secret, `compensate` takes it back.
 Status SessionManager::storeSecret(const std::string& ref, const st::security::SecureString& secret, const std::function<void()>& compensate) {
-    const auto stored = m_credentials->store(keyFor(ref), secret);
+    const auto stored = storeStored(ref, secret);
     if (stored == CredentialStatus::Ok) return Status();
     ST_ERROR(kLog, "storing a secret (credential {}) failed: {}", ref, st::security::toString(stored));
     if (compensate) compensate();
@@ -337,9 +337,7 @@ Result<SecretState> SessionManager::credentialSetSecretState(const Id& id) {
         if (!set) return problem(ErrorCode::NotFound, "The credential set no longer exists.");
         if (set->alwaysAsk) return SecretState::NotApplicable;
         if (!set->credentialRef) return SecretState::None;
-        const auto list = m_credentials->listAccounts(m_service);
-        if (list.status != CredentialStatus::Ok) return SecretState::StoreUnavailable;
-        return std::find(list.accounts.begin(), list.accounts.end(), *set->credentialRef) != list.accounts.end() ? SecretState::Present : SecretState::Missing;
+        return stateOf(set->credentialRef);
     });
 }
 

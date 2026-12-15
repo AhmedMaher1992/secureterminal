@@ -242,9 +242,9 @@ private slots:
         const auto set = r.set("ops"), gone = r.set("gone");
         OK(r.m().setCredentialSetSecret(set.id, SecureString("x")));
         OK(r.m().setCredentialSetSecret(gone.id, SecureString("y")));
-        (void)r.store->store({kCredentialService, newId()}, SecureString("orphan"));
+        (void)r.store->store(r.m().keyFor(newId()), SecureString("orphan"));
         const auto ref = r.m().getCredentialSet(gone.id).value().credentialRef;
-        (void)r.store->remove({kCredentialService, *ref});  // deleted in Windows' Credential Manager
+        (void)r.store->remove(r.m().keyFor(*ref));  // deleted in Windows' Credential Manager
         auto report = r.m().reconcileCredentials();
         OK(report);
         QCOMPARE(report.value().orphanSecretsRemoved, 1);

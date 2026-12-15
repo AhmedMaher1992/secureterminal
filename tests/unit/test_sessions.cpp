@@ -90,7 +90,7 @@ struct Rig {
         auto r = m().createSession(std::move(s));
         return r.ok() ? r.value().id : Id();
     }
-    CredentialKey key(const std::string& ref) const { return {kCredentialService, ref}; }
+    CredentialKey key(const std::string& ref) const { return manager->keyFor(ref); }
 };
 
 // A simulated Windows machine for shell discovery.
@@ -1125,6 +1125,54 @@ private slots:
         auto offline = r.m().reconcileCredentials();
         OK(offline);
         QVERIFY(!offline.value().storeAvailable);
+    }
+
+    // Phase 15: an installed and a portable copy share the Windows account's credential store. Until 1.0 each one removed
+    // the other's secrets when it started.
+    void twoDatabasesLeaveEachOthersSecretsAlone() {
+        Rig a;
+        QTemporaryDir otherDir;
+        auto opened = SessionManager::open(std::filesystem::path(otherDir.filePath("sessions.db").toStdWString()), a.store, a.options());
+        QVERIFY(opened.ok());
+        auto& b = *opened.value();
+        const Id mine = a.add(sshSession("mine"));
+        OK(a.m().setSecret(mine, SecureString("secret-of-a")));
+        const Id theirs = b.createSession(sshSession("theirs")).value().id;
+        OK(b.setSecret(theirs, SecureString("secret-of-b")));
+        // Also a secret with the name 1.0 gave: it can belong to a 1.0 that is still in use.
+        const CredentialKey old{kCredentialService, newId()};
+        QCOMPARE(int(a.store->store(old, SecureString("of a 1.0"))), int(CredentialStatus::Ok));
+        for (int round = 0; round < 2; ++round) {
+            OK(a.m().reconcileCredentials());
+            OK(b.reconcileCredentials());
+        }
+        QCOMPARE(a.m().loadSecret(mine).value().secret->view(), std::string_view("secret-of-a"));
+        QCOMPARE(b.loadSecret(theirs).value().secret->view(), std::string_view("secret-of-b"));
+        QVERIFY(a.store->contains(old));
+        // 1.0 removes only names that are an id and nothing else; ours are not.
+        for (const auto& account : a.store->listAccounts(kCredentialService).accounts) QVERIFY(account == old.account || !isValidId(account));
+        OK(a.m().deleteSession(mine));
+        QCOMPARE(a.store->size(), size_t(2));  // its own secret goes with the session, nobody else's
+    }
+
+    // A secret that 1.0 stored stays usable, moves to its new name when it is changed, and goes with its session.
+    void secretsOf10StayUsable() {
+        Rig r;
+        const Id id = r.add(sshSession("a"));
+        OK(r.m().setSecret(id, SecureString("first")));
+        const std::string ref = *r.m().getSession(id).value().credentialRef;
+        const CredentialKey old{kCredentialService, ref};
+        // As 1.0 left it.
+        QCOMPARE(int(r.store->remove(r.key(ref))), int(CredentialStatus::Ok));
+        QCOMPARE(int(r.store->store(old, SecureString("from-1.0"))), int(CredentialStatus::Ok));
+        OK(r.m().reconcileCredentials());
+        QCOMPARE(r.m().secretState(id).value(), SecretState::Present);
+        QCOMPARE(r.m().loadSecret(id).value().secret->view(), std::string_view("from-1.0"));
+        OK(r.m().setSecret(id, SecureString("changed")));
+        QVERIFY(!r.store->contains(old) && r.store->contains(r.key(ref)));
+        QCOMPARE(int(r.store->store(old, SecureString("left over"))), int(CredentialStatus::Ok));
+        OK(r.m().deleteSession(id));
+        QCOMPARE(r.store->size(), size_t(0));
     }
 
     // ===================================================================== launcher

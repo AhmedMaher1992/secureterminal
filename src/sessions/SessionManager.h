@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -169,7 +170,10 @@ public:
     [[nodiscard]] Status clearSecret(const Id& sessionId);
     [[nodiscard]] Result<SecretState> secretState(const Id& sessionId);
     [[nodiscard]] Result<LoadedSecret> loadSecret(const Id& sessionId);
+    /// Cleans up only what is this database's own.
     [[nodiscard]] Result<ReconcileReport> reconcileCredentials();
+    /// The name of a secret in the credential store: "SecureTerminal/<id of this database>/<ref>".
+    [[nodiscard]] st::security::CredentialKey keyFor(const std::string& ref) const;
 
     // --- change notification (GUI thread)
     int addObserver(std::function<void(const Change&)> observer);
@@ -222,7 +226,15 @@ private:
     int m_nextToken = 1;
 
     void notify(Change::Kind kind);
-    [[nodiscard]] st::security::CredentialKey keyFor(const std::string& ref) const;
+    /// "SecureTerminal/<ref>", the name 1.0 gave a secret: still read, and removed with its session, but never cleaned up
+    /// when it is unknown, because it can belong to another copy's database.
+    [[nodiscard]] st::security::CredentialKey oldKeyFor(const std::string& ref) const;
+    [[nodiscard]] st::security::CredentialStatus storeStored(const std::string& ref, const st::security::SecureString& secret);
+    [[nodiscard]] st::security::CredentialResult loadStored(const std::string& ref);
+    /// Every reference whose secret is in the store, under either name; nullopt: the store cannot be read.
+    [[nodiscard]] std::optional<std::set<std::string>> storedRefs();
+    [[nodiscard]] SecretState stateOf(const std::optional<std::string>& ref);
+    std::string m_identity;  // of this database (schema v15); empty: a database without one (tests)
     // Deletes the secret behind `ref` (if the DB no longer references it). Best effort; failures are logged and left to reconcile.
     void eraseSecret(const std::string& ref);
     [[nodiscard]] std::optional<std::string> releaseCredentialIfUnused(const std::optional<std::string>& ref);

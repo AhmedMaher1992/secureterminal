@@ -434,7 +434,7 @@ private slots:
             for (int t = 0;; ++t) {
                 const auto table = db.queryText("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN "
                                                 "('schema_version', 'workspace_snapshots', 'auto_start', 'recent_targets', 'credential_sets', "
-                                                "'session_defaults') ORDER BY name LIMIT 1 OFFSET " + std::to_string(t));
+                                                "'session_defaults', 'database_identity') ORDER BY name LIMIT 1 OFFSET " + std::to_string(t));
                 if (!table) break;
                 if (learn) {
                     columns[*table] = db.queryText("SELECT group_concat('quote(' || name || ')', '||''|''||') FROM pragma_table_info('" + *table + "')").value_or("");
@@ -468,6 +468,7 @@ private slots:
         for (const char* table : {"workspace_snapshots", "auto_start", "recent_targets"}) {
             QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM ") + table).value_or(-1), std::int64_t(0));
         }
+        QCOMPARE(db->queryText("SELECT uuid FROM database_identity").value_or("").size(), size_t(36));
         QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
         // An auto-start entry names exactly one thing, and goes with it.
         QCOMPARE(kindOf([&] { db->exec("INSERT INTO auto_start(position) VALUES (0)"); }), ErrorKind::Constraint);

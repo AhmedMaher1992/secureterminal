@@ -110,7 +110,7 @@ private slots:
         QCOMPARE(QString::fromStdString(std::string(loaded.value().secret->view())), QString("Vault-P4ss!"));
         QCOMPARE(store->listAccounts(m_service).accounts.size(), std::size_t(1));
         // deleting the Credential Manager entry behind the application's back is detected
-        QCOMPARE(int(store->remove(key(*m.getSession(id).value().credentialRef))), int(CredentialStatus::Ok));
+        QCOMPARE(int(store->remove(m.keyFor(*m.getSession(id).value().credentialRef))), int(CredentialStatus::Ok));
         QVERIFY(m.secretState(id).value() == SecretState::Missing);
         QVERIFY(m.setSecret(id, SecureString("again")).ok());
         QVERIFY(m.deleteSession(id).ok());

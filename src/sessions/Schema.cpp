@@ -475,6 +475,15 @@ CREATE TABLE session_defaults (
 )sql");
 }
 
+// Version 15: an id of this database. The names of its secrets in the credential store contain it, so that two databases of
+// one Windows account (an installed and a portable copy) never clean up each other's secrets.
+void applyV15(storage::Database& db) {
+    db.exec("CREATE TABLE database_identity (id INTEGER PRIMARY KEY CHECK (id = 1), uuid TEXT NOT NULL CHECK (length(uuid) = 36))");
+    storage::Statement s = db.prepare("INSERT INTO database_identity(id, uuid) VALUES (1, ?1)");
+    s.bind(1, newId());
+    s.run();
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -493,6 +502,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {12, "tab colour per session", applyV12},
         {13, "named snapshots, auto sessions and recent targets", applyV13},
         {14, "credential sets and the default session", applyV14},
+        {15, "an id for this database's secrets", applyV15},
     };
     return migrations;
 }

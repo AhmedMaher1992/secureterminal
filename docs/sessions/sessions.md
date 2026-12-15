@@ -95,7 +95,7 @@ use" and invalid serial settings are not.
 
 ## Phase 15: tab colour
 
-Schema v14 adds `credential_sets`, `sessions.credential_set_id` and `session_defaults`
+Schema v15 adds `database_identity` ([credentials](../security/credentials.md)). Schema v14 adds `credential_sets`, `sessions.credential_set_id` and `session_defaults`
 ([session-manager.md](session-manager.md)); of these an export contains only the name of a session's credential set. Schema v13 adds `workspace_snapshots`, `auto_start` and `recent_targets` ([workspace/startup.md](../workspace/startup.md)); none
 of them is exported. Schema v12 adds `sessions.tab_color`, one of eight names or empty ([workspace/windows.md](../workspace/windows.md)). Export
 format 4 carries it.

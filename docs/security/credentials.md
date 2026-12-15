@@ -31,7 +31,21 @@ system already has a per-user protected store whose key material is bound to the
 | Deleting a session or folder | references are reference-counted; the secret is removed with its last user |
 | Duplicating a session | the secret is copied to a *new* reference so deleting one copy cannot break the other |
 | Missing / stale secret | reported as `SecretState::Missing`, the session still opens and asks interactively; never fatal |
-| Startup | `reconcileCredentials()` removes unreferenced DB records and unreferenced store entries under our service |
+| Startup | `reconcileCredentials()` removes unreferenced DB records and unreferenced store entries of **this database** |
+
+## Names in the credential store (Phase 15)
+
+A secret is called `SecureTerminal/<id of the database>/<reference>` (schema 15, table `database_identity`). Until 1.0 the id
+was missing, and at start every secret was removed that the own database did not know. An installed copy and a portable one
+with a data folder of its own (`SECURETERMINAL_HOME`) therefore deleted each other's passwords. Now:
+
+* only names with the own id are cleaned up;
+* names without an id are read as before, replaced when the password is changed, and removed with their session, but an
+  unknown one is left alone: it can belong to a 1.0 that is still used. Such a leftover can be deleted in Windows'
+  Credential Manager;
+* 1.0 does not recognise the new names as its own and leaves them alone.
+
+Copying a database file copies its id: two copies of one database share their secrets, as before.
 
 ## Known limits
 
