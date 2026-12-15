@@ -142,7 +142,7 @@ ImportBundle bundleFromTable(const st::textimport::Table& table, const std::vect
         }
         return {};
     };
-    int withPassword = 0, unknownProtocol = 0, badPort = 0;
+    int withPassword = 0, unknownProtocol = 0, badPort = 0, noHost = 0;
     std::string firstPasswordRow;
     for (std::size_t r = 0; r < table.rows.size(); ++r) {
         const auto& row = table.rows[r];
@@ -183,6 +183,10 @@ ImportBundle bundleFromTable(const st::textimport::Table& table, const std::vect
             ++badPort;
             continue;
         }
+        if (name.empty() && a.host.empty()) {  // "user@": nothing to name the session after, and nothing to connect to
+            ++noHost;
+            continue;
+        }
         std::string user = cell(row, Field::Username);
         if (user.empty()) user = a.user;
         if (user.empty()) user = defaults.username;
@@ -212,6 +216,7 @@ ImportBundle bundleFromTable(const st::textimport::Table& table, const std::vect
     if (withPassword > 0) bundle.notes.push_back(std::to_string(withPassword) + " row(s) have a password in the address and are not imported (the first is " + firstPasswordRow + ").");
     if (unknownProtocol > 0) bundle.notes.push_back(std::to_string(unknownProtocol) + " row(s) have an unknown protocol and are not imported.");
     if (badPort > 0) bundle.notes.push_back(std::to_string(badPort) + " row(s) have an invalid port and are not imported.");
+    if (noHost > 0) bundle.notes.push_back(std::to_string(noHost) + " row(s) have an address without a host and are not imported.");
     if (std::any_of(table.secret.begin(), table.secret.end(), [](bool b) { return b; })) bundle.notes.push_back("Columns with passwords or keys were not read.");
     return bundle;
 }

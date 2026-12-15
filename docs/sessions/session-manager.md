@@ -63,7 +63,8 @@ or *Import as copy*) or invalid; nothing existing is ever replaced.
    so). `textimport/DelimitedText` parses it: standard C++, quotes as in RFC 4180, bounded rows, columns and cells, fuzzed.
 2. **Columns that hold passwords are dropped before anything else sees them**: a column whose heading names a password, a
    passphrase, a secret or a key is emptied in memory, shown as *not imported*, and cannot be mapped. The same for an address
-   with a password in it (`user:secret@host`): the row is refused, and its text is not shown.
+   with a password in it (`user:secret@host`): the row is refused, and its text is not shown. Rows with an unknown protocol,
+   an invalid port, or neither a name nor a host (`user@`) are left out and counted in the preview's notes.
 3. The mapping step: which column is the name, folder (`A/B/C` makes nested folders), protocol, host, port, user name,
    notes. Known headings are recognised. The first rows are shown.
 4. The usual preview.

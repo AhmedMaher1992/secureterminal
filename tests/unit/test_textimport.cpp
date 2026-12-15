@@ -246,6 +246,17 @@ private slots:
 #endif
     }
 
+    // Found by the coverage-guided fuzzer: an address without a host gave a session without a name.
+    void anAddressWithoutAHostIsNotImported() {
+        for (const char* address : {"@", "user@", "ssh://", "ssh://user@", ":22", "[]", "/"}) {
+            const auto p = parse(std::string("Host,Description\n") + address + ",x\nweb.example.com,y\n", ',');
+            QVERIFY(p.table.has_value());
+            const auto b = st::sessions::bundleFromTable(*p.table, guessed(*p.table), {});
+            QVERIFY2(b.sessions.size() == 1 && b.sessions.front().session.name == "web.example.com", address);
+            QVERIFY2(std::any_of(b.notes.begin(), b.notes.end(), [](const std::string& n) { return n.find("1 row(s) have an address without a host") == 0; }), address);
+        }
+    }
+
     // --------------------------------------------------------------------------------------------- SecureCRT
 
     // Invented data in the structure of real exports (docs/sessions/session-manager.md).
