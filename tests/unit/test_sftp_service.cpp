@@ -10,6 +10,8 @@
 #include <aclapi.h>
 #include <sddl.h>
 
+#include <thread>
+
 using namespace sftptest;
 using namespace st::sftp;
 using sshtest::PyServer;
@@ -750,6 +752,46 @@ private slots:
         QCOMPARE(contents(target), QByteArray("new"));
         QCOMPARE(accessList(target), before);
         QVERIFY(!QFileInfo::exists(fresh));
+    }
+
+    // Phase 15: another program holds the finished file for a moment and does not allow moving it (a child process that
+    // inherited the handle did, and a virus scanner can). 1.0.0 tried once, and the whole download failed.
+    void aFileThatIsBrieflyInUseIsStillPutInPlace_data() {
+        QTest::addColumn<bool>("exists");
+        QTest::newRow("new file") << false;
+        QTest::newRow("replaces a file") << true;
+    }
+    void aFileThatIsBrieflyInUseIsStillPutInPlace() {
+        QFETCH(bool, exists);
+        const QString target = local(exists ? "busy_old.bin" : "busy_new.bin");
+        const QString fresh = target + ".part";
+        const auto hold = [&] { return CreateFileW(nativePath(fresh).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); };
+        if (exists) QVERIFY(writeFile(target, "old"));
+        QVERIFY(writeFile(fresh, "new"));
+        HANDLE holder = hold();
+        QVERIFY(holder != INVALID_HANDLE_VALUE);
+        QVERIFY(!MoveFileExW(nativePath(fresh).c_str(), nativePath(target).c_str(), MOVEFILE_REPLACE_EXISTING));  // the premise
+        std::thread release([holder] {
+            Sleep(400);
+            CloseHandle(holder);
+        });
+        const auto result = st::platform::win::replaceFileKeepingAccess(nativePath(target), nativePath(fresh));
+        release.join();
+        QVERIFY2(!result.error, result.error ? result.error->describe().c_str() : "");
+        QCOMPARE(contents(target), QByteArray("new"));
+        QVERIFY(!QFileInfo::exists(fresh));
+        // Held for good: it gives up after about two seconds, and both files are as they were.
+        QVERIFY(writeFile(fresh, "newer"));
+        holder = hold();
+        QElapsedTimer t;
+        t.start();
+        const auto refused = st::platform::win::replaceFileKeepingAccess(nativePath(target), nativePath(fresh));
+        const qint64 waited = t.elapsed();
+        CloseHandle(holder);
+        QVERIFY(refused.error.has_value());
+        QVERIFY2(waited >= 1900 && waited < 4000, qPrintable(QString::number(waited)));
+        QCOMPARE(contents(target), QByteArray("new"));
+        QCOMPARE(contents(fresh), QByteArray("newer"));
     }
 
     void directoriesUploadAndDownloadWithStructureIntact() {

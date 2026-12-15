@@ -18,6 +18,8 @@
 
 ### Fixed since 1.0.0
 
+* **SFTP downloads** could fail at the very end with "Could not move the downloaded file into place" when another program,
+  such as a virus scanner, had the new file open at that moment. SecureTerminal now waits for up to two seconds.
 * **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.
 
 ## 1.0.0 (Phase 14)

@@ -38,7 +38,8 @@ struct FileReplacement {
 /// Phase 14: moves `replacement` over `target` (same folder). The old content stays in place until this moment, and the
 /// file keeps the old one's access rights: ReplaceFileW (which also keeps its attributes and encryption), or where that
 /// is not supported an access list copied to `replacement` followed by a rename. A target that does not exist is a
-/// plain rename. If the rights cannot be copied, the file keeps those of `replacement` (create that one UserOnly).
+/// plain rename. When another program holds one of the files for a moment (a virus scanner, an indexer), it is tried
+/// again for up to two seconds, so this must not run on the GUI thread. If the rights cannot be copied, the file keeps those of `replacement` (create that one UserOnly).
 [[nodiscard]] FileReplacement replaceFileKeepingAccess(const std::wstring& target, const std::wstring& replacement);
 
 /// Phase 13: true for a junction, symbolic link or any other reparse point (the link itself is examined).

@@ -197,27 +197,44 @@ std::optional<WinError> restrictToUser(const std::wstring& path) {
 
 FileReplacement replaceFileKeepingAccess(const std::wstring& target, const std::wstring& replacement) {
     FileReplacement result;
-    const auto rename = [&] {
-        if (!MoveFileExW(replacement.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) result.error = makeWinErrorFromLastError("replacing the file");
+    // A file that was just written is often opened at once by a virus scanner or an indexer. Windows then refuses to move
+    // it, although nothing is wrong (Phase 15: a finished download failed that way). Such a refusal is tried again.
+    const ULONGLONG giveUp = GetTickCount64() + 2000;
+    const auto tryAgain = [&](DWORD error) {
+        const bool inUse = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED;
+        if (!inUse || GetTickCount64() >= giveUp) return false;
+        Sleep(20);
+        return true;
     };
     if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        rename();
+        while (!MoveFileExW(replacement.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            const DWORD error = GetLastError();
+            if (tryAgain(error)) continue;
+            result.error = makeWinError("replacing the file", error);
+            break;
+        }
         return result;
     }
     const bool lists = volumeHasAccessLists(target);
     AccessList old;
     const bool known = lists && old.read(target);
     // A link is replaced by a rename, as before: ReplaceFileW is for regular files.
-    if (!isReparsePoint(target) && ReplaceFileW(target.c_str(), replacement.c_str(), nullptr, 0, nullptr, nullptr)) {
-        AccessList now;
-        if (lists && !(known && now.read(target) && now.sameAs(old))) result.accessKept = known && old.applyTo(target) == ERROR_SUCCESS;
+    const bool link = isReparsePoint(target);
+    for (;;) {
+        if (!link && ReplaceFileW(target.c_str(), replacement.c_str(), nullptr, 0, nullptr, nullptr)) {
+            AccessList now;
+            result.accessKept = !lists || (known && now.read(target) && now.sameAs(old)) || (known && old.applyTo(target) == ERROR_SUCCESS);
+            return result;
+        }
+        // Not supported here (some network shares), the file is in use, or the target is a link. If ReplaceFileW already
+        // took the old file away (documented for its last steps), the complete new file still gets the name.
+        result.accessKept = !lists || (known && old.applyTo(replacement) == ERROR_SUCCESS);
+        if (MoveFileExW(replacement.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) return result;
+        const DWORD error = GetLastError();
+        if (tryAgain(error)) continue;
+        result.error = makeWinError("replacing the file", error);
         return result;
     }
-    // Not supported here (some network shares), the file is in use, or the target is a link. If ReplaceFileW already took
-    // the old file away (documented for its last steps), the complete new file still gets the name.
-    result.accessKept = !lists || (known && old.applyTo(replacement) == ERROR_SUCCESS);
-    rename();
-    return result;
 }
 
 bool isReparsePoint(const std::wstring& path) {
