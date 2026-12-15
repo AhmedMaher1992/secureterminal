@@ -504,6 +504,56 @@ private slots:
         QCOMPARE(ws().activePane(), p);
     }
 
+    // Phase 15, seen in the gallery at 200 %: the password field shares its row with the other bars.
+    void thePasswordFieldIsUsableInANarrowWindow() {
+        const PaneId p = c().openLoopback().value();
+        const QSize before = m_window->size();
+        for (const int width : {1280, 900, 700, 500}) {
+            m_window->resize(width, before.height());
+            QVERIFY(lock(LockScope::Window, p, false));
+            LockPanel* panel = m_window->lockPanel();
+            QVERIFY(panel != nullptr);
+            QTRY_VERIFY2(panel->password()->isVisible() && panel->unlockButton()->isVisible(), qPrintable(QString::number(width)));
+            QVERIFY2(panel->password()->visibleRegion().boundingRect() == panel->password()->rect(), qPrintable(QString::number(width)));
+            QVERIFY2(panel->unlockButton()->visibleRegion().boundingRect() == panel->unlockButton()->rect(), qPrintable(QString::number(width)));
+            const QFontMetrics fm(panel->password()->font());
+            QVERIFY2(panel->password()->width() > fm.horizontalAdvance(panel->password()->placeholderText()) + 8, qPrintable(QString::number(width)));
+            QCOMPARE(unlock(LockScope::Window, m_window->windowId(), kPassword), QString());
+        }
+        m_window->resize(before);
+    }
+
+    // A lock says nothing about the connection: no green "connected" over a session that failed.
+    void aLockDoesNotClaimAConnection() {
+        std::uint16_t closed = 0;
+        {
+            RecordingPeer gone;
+            closed = gone.port();
+        }
+        SavedSession s;
+        s.name = "nobody there";
+        s.protocol = Protocol::RawTcp;
+        s.raw.host = "127.0.0.1";
+        s.raw.port = closed;
+        m_window->openSavedSession(QString::fromStdString(m_manager->createSession(s).value().id));
+        const PaneId p = ws().activePane();
+        QTRY_COMPARE_WITH_TIMEOUT(c().terminal(p)->status(), PaneStatus::Failed, 15000);
+        QVERIFY(lock(LockScope::Pane, p, true));
+        LockPanel* panel = m_window->findChild<LockPanel*>(QStringLiteral("lockPanel"));
+        QVERIFY(panel != nullptr && panel->isVisible());
+        for (const QLabel* l : panel->findChildren<QLabel*>()) QVERIFY2(!l->text().contains(QStringLiteral("open")), qPrintable(l->text()));
+        const QImage image = panel->grab().toImage();
+        int green = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor at = image.pixelColor(x, y);
+                if (at.hsvSaturation() > 100 && at.hsvHue() > 80 && at.hsvHue() < 170) ++green;
+            }
+        }
+        QCOMPARE(green, 0);
+        QCOMPARE(unlock(LockScope::Pane, p, kPassword), QString());
+    }
+
     void locksOfDifferentScopesAddUp() {
         const PaneId a = c().openLoopback().value();
         const PaneId b = c().openLoopback().value();

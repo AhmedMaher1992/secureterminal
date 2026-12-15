@@ -348,8 +348,8 @@ void MainWindow::updateWindowLock() {
         m_lock.scope = scope;
         m_lock.hidden = hidden;
         m_lockPanel = new LockPanel(*m_controller, scope, m_window, !hidden, this);
-        m_lockPanel->setText(scope == LockScope::All ? (hidden ? tr("SecureTerminal is locked.\nThe connections stay open.") : tr("All windows are locked"))
-                                                     : (hidden ? tr("This window is locked.\nThe connections stay open.") : tr("This window is locked")));
+        m_lockPanel->setText(scope == LockScope::All ? (hidden ? tr("SecureTerminal is locked.\nLocking does not end connections.") : tr("All windows are locked"))
+                                                     : (hidden ? tr("This window is locked.\nLocking does not end connections.") : tr("This window is locked")));
         coverForLock();
         if (hidden) {
             m_lockPanel->setGeometry(rect());

@@ -6,9 +6,11 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <algorithm>
 
 #include "ui/TabMarks.h"
 #include "ui/ThemeColors.h"
@@ -19,6 +21,23 @@ namespace st::ui {
 using st::security::SecureString;
 
 namespace {
+// Only a padlock: the connection of what is locked can be open, lost or failed, and a lock does not say which.
+class Padlock : public QWidget {
+public:
+    Padlock(int side, QWidget* parent) : QWidget(parent) {
+        setFixedSize(side, side);
+        setObjectName(QStringLiteral("padlock"));
+        setAccessibleName(LockPanel::tr("Locked"));
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setPen(palette().color(QPalette::WindowText));
+        drawMark(painter, rect(), Mark::Locked);
+    }
+};
+
 // The field's text as a secret; the field is emptied.
 SecureString take(QLineEdit* field) {
     QByteArray bytes = field->text().toUtf8();
@@ -35,10 +54,7 @@ LockPanel::LockPanel(WorkspaceController& controller, LockScope scope, std::uint
     : QWidget(parent), m_controller(controller), m_scope(scope), m_id(id) {
     setObjectName(QStringLiteral("lockPanel"));
     setAutoFillBackground(true);
-    auto* padlock = new QLabel(this);
-    PaneMarks locked;
-    locked.locked = true;
-    padlock->setPixmap(marksIcon(st::workspace::PaneStatus::Running, locked).pixmap(strip ? QSize(32, 16) : QSize(64, 32)));
+    auto* padlock = new Padlock(strip ? 16 : 32, this);
     m_text = new QLabel(this);
     m_text->setTextFormat(Qt::PlainText);
     m_text->setWordWrap(!strip);
@@ -46,7 +62,9 @@ LockPanel::LockPanel(WorkspaceController& controller, LockScope scope, std::uint
     m_password->setEchoMode(QLineEdit::Password);
     m_password->setPlaceholderText(tr("Password"));
     m_password->setAccessibleName(tr("Password to unlock"));
-    m_password->setMaximumWidth(fontMetrics().averageCharWidth() * 40);
+    // Never too narrow for its own hint, also in a toolbar that shares its row.
+    m_password->setMinimumWidth(fontMetrics().horizontalAdvance(m_password->placeholderText()) + 2 * fontMetrics().height());
+    m_password->setMaximumWidth(std::max(m_password->minimumWidth(), fontMetrics().averageCharWidth() * 40));
     m_unlock = new QPushButton(tr("Unlock"), this);
     m_message = new QLabel(this);
     m_message->setTextFormat(Qt::PlainText);
@@ -66,10 +84,10 @@ LockPanel::LockPanel(WorkspaceController& controller, LockScope scope, std::uint
         layout->addWidget(m_message, 1);
     } else {
         auto* box = new QVBoxLayout;
-        padlock->setAlignment(Qt::AlignCenter);
         m_text->setAlignment(Qt::AlignCenter);
         m_message->setAlignment(Qt::AlignCenter);
-        for (QWidget* w : {static_cast<QWidget*>(padlock), static_cast<QWidget*>(m_text)}) box->addWidget(w);
+        box->addWidget(padlock, 0, Qt::AlignHCenter);
+        box->addWidget(m_text);
         box->addLayout(entry);
         box->addWidget(m_message);
         auto* across = new QHBoxLayout;

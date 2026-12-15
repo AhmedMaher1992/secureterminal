@@ -61,11 +61,12 @@ struct Mark {
 };
 
 /// Every small mark of the window that a person has to find to use it: the float and close buttons of docks, the menu
-/// arrow of tool buttons, and widgets that carry the property "stMark" (their own icon).
+/// arrow of tool buttons, and widgets that carry the property "stMark" (their own icon). Only what is on the screen: Qt
+/// counts a dock behind another one's tab as visible, but places it outside the window.
 inline std::vector<Mark> marksOf(QWidget* window) {
     std::vector<Mark> out;
     for (QWidget* w : window->findChildren<QWidget*>()) {
-        if (!w->isVisible() || w->window() != window || !w->isEnabled()) continue;
+        if (!w->isVisible() || w->window() != window || !w->isEnabled() || w->visibleRegion().isEmpty()) continue;
         const QString owner = w->parentWidget() != nullptr ? w->parentWidget()->objectName() : QString();
         if (w->objectName().startsWith(QStringLiteral("qt_dockwidget_"))) {
             out.push_back({owner + QLatin1Char('/') + w->objectName(), ofWidget(w)});

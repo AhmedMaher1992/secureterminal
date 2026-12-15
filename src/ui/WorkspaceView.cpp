@@ -430,7 +430,7 @@ void PaneFrame::setLock(WorkspaceController& controller, bool locked, bool panel
         else box->insertWidget(1, m_lockPanel);  // below the header
         m_lockPanel->show();
     }
-    if (m_lockPanel != nullptr) m_lockPanel->setText(hidden ? tr("%1 is locked.\nThe connection stays open.").arg(name) : tr("Locked"));
+    if (m_lockPanel != nullptr) m_lockPanel->setText(hidden ? tr("%1 is locked.\nLocking does not end the connection.").arg(name) : tr("Locked"));
     if (!m_lockHidden) {
         if (m_view) m_view->show();
         if (m_pad) m_pad->show();
