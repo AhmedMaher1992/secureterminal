@@ -26,6 +26,10 @@ several panes; session logging with templates and timestamps; customisable short
 
 ### A. Windows, tabs and the session manager -> 1.1
 
+**Built: A1 to A14 are in 1.1.0-rc1** ([report](phase15-report.md)). They are ticked here when 1.1 is published. A14: the
+format of SecureCRT's XML export was read off published exports; what they do not show is not assumed
+([session manager](sessions/session-manager.md)).
+
 | # | Feature | Notes |
 |---|---|---|
 | A1 | Several main windows; move a tab to a new or another window by menu and by dragging | panes keep their connection while moving |

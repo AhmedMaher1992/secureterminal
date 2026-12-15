@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.1.0 (in development)
+## 1.1.0-rc1 (Phase 15)
+
+A release candidate: for trying out, not for daily work yet. A database that 1.1 has opened cannot be opened by 1.0 any more:
+1.0 says so and changes nothing. 1.1 keeps a copy of the old one next to it (`sessions.db.bak-v11-...`). To go back to 1.0,
+close SecureTerminal and rename that copy to `sessions.db`. Sessions exported by 1.1 cannot be imported by 1.0.
 
 ### New
 
@@ -32,6 +36,8 @@
 
 * **SFTP downloads** could fail at the very end with "Could not move the downloaded file into place" when another program,
   such as a virus scanner, had the new file open at that moment. SecureTerminal now waits for up to two seconds.
+* **Saved passwords**: two copies of SecureTerminal with separate data folders, for example an installed and a portable one,
+  deleted each other's saved passwords when they started. Every copy now cleans up only its own.
 * Renaming a favourite session added the star to its name.
 * **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.
 

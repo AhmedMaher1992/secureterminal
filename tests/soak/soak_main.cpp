@@ -2,7 +2,10 @@
 // --minutes (default 60) with 12 panes that produce output every second: 4 local shells, 4 SSH and 4 Telnet panes to the
 // Linux test container in Docker. Meanwhile it reconnects one SSH and one Telnet pane every 2 minutes, splits a pane and
 // closes the new pane every 3 minutes, opens and closes a local tab every minute, uploads and downloads 8 MiB over SFTP
-// every 30 s and runs a macro every 20 s. Every minute it samples the process: private bytes, kernel handles, GDI and
+// every 30 s and runs a macro every 20 s. Phase 15: there is a second window, and the tab with the SSH panes moves between
+// the two every 30 s; every minute an SSH pane is cloned into a new tab (closed after 20 s); every 45 s two panes are locked
+// for 10 s, and every third time everything for a moment; every 2 minutes a snapshot is opened in a window of its own and
+// closed after 20 s. Every minute it samples the process: private bytes, kernel handles, GDI and
 // USER objects. Targets S1-S5 were written before the first run (build/p12/notes.md, docs/phase12-report.md).
 //
 //   st_soak --out <dir> [--minutes N] [--warmup N] [--lines-per-second N] [--scrollback N]
@@ -31,6 +34,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <set>
 
 #include "Judge.h"
 #include "app/Settings.h"
@@ -43,7 +47,10 @@
 #include "ui/MainWindow.h"
 #include "ui/SftpBrowser.h"
 #include "ui/SftpController.h"
+#include "ui/LockService.h"
+#include "ui/WindowManager.h"
 #include "ui/WorkspaceController.h"
+#include "workspace/WorkspaceState.h"
 
 using namespace st::sessions;
 using st::workspace::PaneId;
@@ -516,6 +523,7 @@ int main(int argc, char** argv) {
     }
 
     int uploads = 0, downloads = 0, macros = 0, reconnects = 0, splits = 0, tabs = 0, problems = 0;
+    int moves = 0, clones = 0, locks = 0, snapshots = 0;  // Phase 15
     bool uploadNext = true;
     std::optional<PaneId> splitPane;
     std::optional<st::workspace::TabId> extraTab;
@@ -586,6 +594,8 @@ int main(int argc, char** argv) {
             if (doSsh) which.push_back(s);
             if (doTelnet) which.push_back(t);
             for (PaneId p : which) {
+                // A locked pane refuses it; everything is locked only for a moment.
+                (void)QTest::qWaitFor([&] { return !c.isLocked(p); }, 5000);
                 if (c.canReconnect(p) && c.reconnect(p)) ++reconnects;
                 else note(QStringLiteral("pane %1 could not be reconnected").arg(p));
             }
@@ -612,6 +622,78 @@ int main(int argc, char** argv) {
             });
         }
     });
+    // ---- Phase 15: a second window, moving, cloning, locking, snapshots
+    QTimer moveTimer, cloneTimer, lockTimer, snapshotTimer;
+    const auto home1 = window.windowId();
+    const auto home2 = window.app().newWindow()->windowId();
+    (void)c.openLoopback();  // the second window is never empty, so it stays when the tab leaves again
+    c.setActiveWindow(home1);
+    QObject::connect(&moveTimer, &QTimer::timeout, [&] {
+        const auto* pane = c.workspace().pane(sshPanes[0]);
+        if (pane == nullptr || c.isLocked(sshPanes[0])) return;
+        const auto to = c.workspace().windowOfPane(sshPanes[0]) == home1 ? home2 : home1;
+        if (c.moveTabToWindow(pane->tab, to)) ++moves;
+        else note(QStringLiteral("the tab could not be moved"));
+        c.setActiveWindow(home1);
+    });
+    QObject::connect(&cloneTimer, &QTimer::timeout, [&] {
+        c.setActiveWindow(home1);
+        const auto copy = c.clone(sshPanes[1], st::ui::WorkspaceController::CloneTo::NewTab);
+        if (!copy) {
+            note(QStringLiteral("the pane could not be cloned"));
+            return;
+        }
+        ++clones;
+        QTimer::singleShot(closeDelay, [&c, p = *copy] { c.closePane(p); });
+    });
+    int lockRound = 0;
+    QObject::connect(&lockTimer, &QTimer::timeout, [&] {
+        const auto password = [] { return st::security::SecureString("soak-lock"); };
+        if (++lockRound % 3 == 0) {
+            c.locks().lockAll(password(), true, [&](const QString& problem) {
+                if (!problem.isEmpty()) return;
+                c.locks().unlock(st::ui::LockScope::All, 0, password(), [&](const QString& why2) {
+                    if (why2.isEmpty()) ++locks;
+                    else note(QStringLiteral("unlocking everything failed: %1").arg(why2));
+                });
+            });
+            return;
+        }
+        c.locks().lockPanes({local[1], local[2]}, password(), true, {});
+        QTimer::singleShot(10000, [&] {
+            c.locks().unlock(st::ui::LockScope::Pane, local[1], password(), [&](const QString&) {
+                c.locks().unlock(st::ui::LockScope::Pane, local[2], password(), [&](const QString& why2) {
+                    if (why2.isEmpty()) ++locks;
+                    else note(QStringLiteral("unlocking a pane failed: %1").arg(why2));
+                });
+            });
+        });
+    });
+    QObject::connect(&snapshotTimer, &QTimer::timeout, [&] {
+        if (c.hasLocks()) return;
+        // A window with a local shell split in two.
+        auto snapshot = st::workspace::workspaceFromJson(
+            R"({"version":2,"activeWindow":0,"windows":[{"activeTab":0,"tabs":[{"activeLeaf":0,"layout":{"type":"split","direction":"vertical","ratio":0.5,)"
+            R"("first":{"type":"local","shell":"cmd","title":"a"},"second":{"type":"local","shell":"cmd","title":"b"}}}]}]})");
+        if (!snapshot) {
+            ++problems;
+            note(QStringLiteral("the soak's own snapshot is not valid"));
+            return;
+        }
+        std::set<st::workspace::WindowId> before;
+        for (const auto& w : c.workspace().windows()) before.insert(w.id);
+        c.setActiveWindow(home1);
+        if (c.openSnapshot(std::move(*snapshot)).windows == 1) ++snapshots;
+        std::vector<st::workspace::WindowId> opened2;
+        for (const auto& w : c.workspace().windows()) {
+            if (before.count(w.id) == 0) opened2.push_back(w.id);
+        }
+        c.setActiveWindow(home1);
+        QTimer::singleShot(closeDelay, [&c, opened2, home1] {
+            for (const auto w : opened2) c.closeWindow(w);
+            c.setActiveWindow(home1);
+        });
+    });
     QObject::connect(&sampleTimer, &QTimer::timeout, [&] {
         Sample s = sampleNow(static_cast<int>(samples.size()));  // samples[0] is minute 0
         for (const auto& group : {local, sshPanes, telnetPanes}) {
@@ -621,7 +703,8 @@ int main(int argc, char** argv) {
         }
         countPanes(s);
         s.activity = QStringLiteral("up %1, down %2, macros %3, reconnects %4, splits %5, tabs %6").arg(uploads).arg(downloads).arg(macros)
-                         .arg(reconnects).arg(splits).arg(tabs);
+                         .arg(reconnects).arg(splits).arg(tabs) +
+                     QStringLiteral(", moves %1, clones %2, locks %3, snapshots %4").arg(moves).arg(clones).arg(locks).arg(snapshots);
         samples.push_back(s);
         if (args.contains(QStringLiteral("--handle-types"))) note(QStringLiteral("minute %1 handles: %2").arg(s.minute).arg(handleTypes()));
         if (args.contains(QStringLiteral("--heap-owners"))) heapOwners(out, s.minute);
@@ -646,7 +729,7 @@ int main(int argc, char** argv) {
                     s.panes, s.gap, qPrintable(s.activity));
         std::fflush(stdout);
     });
-    // --focus <sftp|macro|reconnect|split|tab|none>: only that activity, every --focus-interval ms (leak hunting; the
+    // --focus <sftp|macro|reconnect|split|tab|move|clone|lock|snapshot|none>: only that activity, every --focus-interval ms (leak hunting; the
     // panes still print every second). Default: everything at the soak's own intervals.
     const QString focus = value(QStringLiteral("--focus"), QString());
     const int focusInterval = value(QStringLiteral("--focus-interval"), QStringLiteral("10000")).toInt();
@@ -660,11 +743,15 @@ int main(int argc, char** argv) {
     if (focus == QLatin1String("reconnect-ssh") || focus == QLatin1String("reconnect-telnet")) reconnectTimer.start(focusInterval);
     startIf(splitTimer, "split", 180000);
     startIf(tabTimer, "tab", 60000);
+    startIf(moveTimer, "move", 30000);
+    startIf(cloneTimer, "clone", 60000);
+    startIf(lockTimer, "lock", 45000);
+    startIf(snapshotTimer, "snapshot", 120000);
     sampleTimer.start(value(QStringLiteral("--sample-interval"), QStringLiteral("60000")).toInt());
     samples.push_back(sampleNow(0));
     QTimer::singleShot(minutes * 60000 + 2000, &app, &QApplication::quit);
     QApplication::exec();
-    for (QTimer* t : {&sftpTimer, &macroTimer, &reconnectTimer, &splitTimer, &tabTimer, &sampleTimer}) t->stop();
+    for (QTimer* t : {&sftpTimer, &macroTimer, &reconnectTimer, &splitTimer, &tabTimer, &moveTimer, &cloneTimer, &lockTimer, &snapshotTimer, &sampleTimer}) t->stop();
 
     // ---- verdicts
     QFile csv(QDir(out).filePath(QStringLiteral("soak.csv")));
@@ -720,7 +807,8 @@ int main(int argc, char** argv) {
     verdict("S4 USER objects", u, 10.0, 10.0, "objects");
     const Sample& end = samples.back();
     // A pane in the gap this program made itself is not down (Phase 15); one that did not come back in time is.
-    const bool s5 = end.running + end.gap == end.panes && uploads > 0 && downloads > 0 && macros > 0 && reconnects > 0 && splits > 0 && tabs > 0;
+    const bool s5 = end.running + end.gap == end.panes && uploads > 0 && downloads > 0 && macros > 0 && reconnects > 0 && splits > 0 && tabs > 0 &&
+                    moves > 0 && clones > 0 && locks > 0 && snapshots > 0;
     allMet = allMet && s5;
     ms << "\nS5 panes running at the end " << end.running << "/" << end.panes << " (" << end.gap << " more in a planned reconnect); " << end.activity << "; loop problems " << problems << ": "
        << (s5 ? "met" : "**missed**") << "\n";

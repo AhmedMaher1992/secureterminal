@@ -4,8 +4,8 @@ A native terminal and SSH client for Windows 10/11 (x64), written in C++20 with 
 SFTP and port forwarding, Telnet, raw TCP and serial connections, tabs and split panes, saved sessions, macros and
 X/Y/ZMODEM transfers. Passwords are kept in Windows Credential Manager, never in files or logs.
 
-**Status: 1.0.0 is the current release** ([what is not verified](#known-limitations)); `main` is 1.1 in development
-([roadmap](docs/roadmap.md)). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
+**Status: 1.0.0 is the current release** ([what is not verified](#known-limitations)); `main` is 1.1.0-rc1, a release
+candidate ([changes](CHANGELOG.md), [roadmap](docs/roadmap.md)). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
 [CI](.github/workflows/ci.yml) on GitHub's Windows runners (Server 2022 and 2025) builds Debug and Release and runs every suite that needs no
 Linux container; the suites against a real Linux OpenSSH server, telnetd and lrzsz run in Docker and only locally,
 because GitHub's Windows runners cannot run Linux containers ([Tests](#tests)). Linux and macOS are future targets.
@@ -34,8 +34,12 @@ Software or its SecureCRT product; names of other products are used only to desc
 * **Port forwarding**: local, remote and SOCKS5 dynamic forwarding per saved session.
 * **Telnet, raw TCP, serial** sessions, with a permanent "not encrypted" warning for Telnet and raw TCP.
 * **X/Y/ZMODEM** over any terminal connection; every received file needs your confirmation.
-* **Productivity**: saved sessions in folders with favourites, OpenSSH config import (it never runs `ProxyCommand`),
-  session export/import without secrets, command palette, customisable shortcuts, broadcast input, macros and a
+* **Windows and tabs** (1.1): several windows, moving tabs and panes between them without losing the connection, clones,
+  marks for new output and idle time, snapshots of a layout, sessions that open at start, a connect bar.
+* **Locking** (1.1): a password blocks typing and closing while connections stay up, and can hide the output; a scratchpad.
+* **Productivity**: saved sessions in folders with favourites, credential sets, changing several sessions at once, imports
+  from OpenSSH config (it never runs `ProxyCommand`), CSV, PuTTY and SecureCRT without passwords, session export/import
+  without secrets, command palette, customisable shortcuts, broadcast input, macros and a
   button bar, logon actions, terminal logging.
 * **Accessibility**: names and roles for every control and the terminal's visible text through UI Automation, checked
   automatically ([docs/windows/accessibility.md](docs/windows/accessibility.md)); not tried with a screen reader yet.

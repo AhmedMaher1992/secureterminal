@@ -11,4 +11,15 @@ step and keeps its own cache of libssh and mbedTLS, because the compilers may di
 
 | | windows-2022 | windows-2025 |
 |---|---|---|
-| (filled in from the first run) | | |
+| Image (run 49474608080, 2026-12-15) | `windows-2022` 20261207.389 | `windows-2025-vs2026` 20261207.335 |
+| Visual Studio | 2022 | 2026 (18) |
+| MSVC toolset | 14.44.35207 | 14.52.37025 |
+| Windows SDK | 10.0.26100.0 | 10.0.26100.0 |
+| Debug suite | 89 tests, 562 s | 89 tests, 532 s |
+| Release suite | 89 tests, 458 s | 89 tests, 400 s |
+
+So the second runner is also a second compiler. The releases are built locally with 14.44.
+
+What the 2025 runner found when it was added: three wrong assumptions in `test_conpty`, none in the product. Windows gives
+process ids out again, so a child must be younger than its parent; the console host sends the window title in the middle of
+a word; and it can answer a question before it has worked through a burst of resizes.

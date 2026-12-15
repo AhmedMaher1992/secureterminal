@@ -172,6 +172,24 @@ and the list of `MainWindow`s; the first window creates it. The workspace model 
 moves keeps its ids and its `ActiveTerminal`: only the view around it is rebuilt. `ui/WorkspaceDrag` (dragging),
 `ui/WorkspaceTabBar`, `ui/TabMarks` (marks with their own shapes). Design: [workspace/windows.md](workspace/windows.md).
 
+## Session manager, start-up, locking, scratchpad (Phase 15)
+
+* **Snapshots, auto sessions, recent targets**: `sessions/StartupRepository` (schema 13), `ui/SnapshotDialogs`,
+  `ui/AutoStartDialog`, `ui/ConnectBar`, `ui/TrayController`. The connect queue counts a connection for three seconds only
+  (`LaunchPolicy::slowConnectMs`). Design: [workspace/startup.md](workspace/startup.md).
+* **Credential sets, default session, several sessions at once**: `sessions/CredentialSets`, `sessions/BulkEdit` (schema 14),
+  `ui/ActiveSessionsPanel`, `ui/BulkEditDialog`, `ui/CredentialSetsDialog`. Design:
+  [sessions/session-manager.md](sessions/session-manager.md).
+* **Imports**: `textimport/DelimitedText` (standard C++, fuzzed), `sessions/OtherImports`, `sessions/SecureCrtImport`,
+  `platform/windows/PuttyRegistry` (read only). They only build an `ImportBundle`; preview, validation and conflict choices are
+  those of the session import.
+* **Locking**: `security/PasswordLock` and the attempt limiter (no Qt), `platform/windows/SlowHash` (BCrypt),
+  `ui/LockService` (hashes on a thread of its own; the only class that can unlock), `ui/LockWidgets`. The refusals are in
+  `WorkspaceController`, so a new command cannot bypass a lock by forgetting to ask. Security note:
+  [security/locking.md](security/locking.md).
+* **Scratchpad**: `ui/Scratchpad`, a pane of its own kind without a terminal. Design:
+  [workspace/scratchpad.md](workspace/scratchpad.md).
+
 ## Release engineering and review fixes (Phase 11)
 
 * **Matching terminal output** (`ui/OutputMatcher`, shared by `MacroRunner` and `LogonRunner`): plain UTF-8 window,

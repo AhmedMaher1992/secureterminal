@@ -1,6 +1,6 @@
 # SecureTerminal user guide
 
-SecureTerminal 1.0 is a terminal and SSH client for Windows 10 and 11: local shells, SSH with SFTP and port forwarding,
+SecureTerminal 1.1 is a terminal and SSH client for Windows 10 and 11: local shells, SSH with SFTP and port forwarding,
 Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros and a button bar.
 
 | Page | What it covers |
