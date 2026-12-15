@@ -130,6 +130,9 @@ public:
     void backupTo(const std::filesystem::path& destination);
     // Writes the WAL back into the main database file (no-op outside WAL).
     void checkpoint(bool truncate);
+    /// Begins the write-ahead log with a write that changes nothing. The first write to a new log waits for the disk whatever
+    /// its durability is; after this, at the start of the program, no relaxed commit does.
+    void startLog();
 
     [[nodiscard]] sqlite3* handle() noexcept { return m_db; }
     void assertOwnerThread() const;
@@ -148,23 +151,35 @@ private:
     std::unique_ptr<std::function<void(const std::string&)>> m_trace;
     int m_txDepth = 0;
     int m_savepointCounter = 0;
+    bool m_synchronousFull = true;
 };
 
 /// RAII transaction. The outermost one is BEGIN IMMEDIATE (takes the write lock up front so busy
 /// handling cannot deadlock a read-to-write upgrade); nested ones are SAVEPOINTs. Destruction without
 /// commit() rolls back.
+enum class Durability {
+    Durable,  ///< commit() returns when the data is physically stored: what a person saves
+    /// commit() does not wait for the disk, which can take a second on a slow one: what the program notes on its own. After
+    /// a power failure the last of these can be missing; the database stays consistent, and the end of the program, a crash
+    /// of it or the next durable commit loses nothing. Inside another transaction the outer one decides. Without WAL a
+    /// commit always waits.
+    Relaxed
+};
+
 class Transaction {
 public:
-    explicit Transaction(Database& db);
+    explicit Transaction(Database& db, Durability durability = Durability::Durable);
     ~Transaction();
     Transaction(const Transaction&) = delete;
     Transaction& operator=(const Transaction&) = delete;
     void commit();
 
 private:
+    void restoreDurability() noexcept;
     Database& m_db;
     int m_savepoint = 0;  // 0: outermost
     bool m_done = false;
+    bool m_relaxed = false;
 };
 
 }  // namespace st::storage

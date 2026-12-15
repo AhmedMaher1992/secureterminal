@@ -231,7 +231,7 @@ Status SessionManager::recordRecentTarget(RecentTarget target) {
     }
     target.lastUsedAt = m_clock();
     auto result = guarded([&]() -> Status {
-        Transaction tx(*m_db);
+        Transaction tx(*m_db, storage::Durability::Relaxed);  // written while a session connects
         m_startup->touchRecentTarget(target);
         tx.commit();
         return Status();

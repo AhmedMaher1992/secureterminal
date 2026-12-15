@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "slow_disk.h"
 #include "storage/Database.h"
 
 using namespace st::storage;
@@ -67,6 +68,7 @@ int crashWriter(const std::string& path, const std::string& mode) {
 class TestStorage : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() { QVERIFY(slowdisk::install()); }
     void sqliteVersionIsTheVendoredOne() {
         QCOMPARE(QString::fromStdString(Database::sqliteVersion()), QString("3.54.1"));
     }
@@ -415,6 +417,56 @@ private slots:
         QVERIFY(std::filesystem::exists(wal) && std::filesystem::file_size(wal) > 0);
         db->checkpoint(true);
         QCOMPARE(std::filesystem::file_size(wal), std::uintmax_t(0));
+    }
+
+    // Phase 15: what the program notes on its own must not wait for the disk; what a person saves does.
+    void onlyDurableCommitsWaitForTheDisk() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "a.db");
+        auto db = Database::open(path);
+        QCOMPARE(db->journalMode(), std::string("wal"));
+        makeTable(*db);
+        const auto waits = [&](auto durability, const char* value) {
+            const int before = slowdisk::g_waits;
+            Transaction tx(*db, durability);
+            db->exec(std::string("INSERT INTO t(v) VALUES ('") + value + "')");
+            tx.commit();
+            return slowdisk::g_waits - before;
+        };
+        QVERIFY(waits(Durability::Durable, "a") > 0);
+        QCOMPARE(waits(Durability::Relaxed, "b"), 0);
+        QVERIFY(waits(Durability::Durable, "c") > 0);  // back to normal
+        {
+            Transaction tx(*db, Durability::Relaxed);
+            db->exec("INSERT INTO t(v) VALUES ('rolled back')");
+        }
+        QCOMPARE(db->queryInt("PRAGMA synchronous").value_or(-1), std::int64_t(2));
+        {
+            // Inside a durable one it belongs to that one.
+            const int before = slowdisk::g_waits;
+            Transaction outer(*db);
+            {
+                Transaction inner(*db, Durability::Relaxed);
+                db->exec("INSERT INTO t(v) VALUES ('d')");
+                inner.commit();
+            }
+            outer.commit();
+            QVERIFY(slowdisk::g_waits > before);
+        }
+        // Many of them: no wait either (SQLite would fold its journal back into the database now and then).
+        const int before = slowdisk::g_waits;
+        for (int i = 0; i < 600; ++i) {
+            Transaction tx(*db, Durability::Relaxed);
+            db->exec("INSERT INTO t(v) VALUES ('" + std::to_string(i) + std::string(6000, 'x') + "')");
+            tx.commit();
+        }
+        QCOMPARE(slowdisk::g_waits - before, 0);
+        db.reset();
+        QVERIFY(!std::filesystem::exists(pathIn(dir, "a.db-wal")));
+        db = Database::open(path);
+        QCOMPARE(db->queryInt("SELECT count(*) FROM t").value_or(0), std::int64_t(604));
+        db->startLog();  // what a program does at its start
+        QCOMPARE(waits(Durability::Relaxed, "after a start"), 0);
     }
 
     // ------------------------------------------------------------ crash recovery

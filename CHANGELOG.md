@@ -38,6 +38,8 @@ close SecureTerminal and rename that copy to `sessions.db`. Sessions exported by
   such as a virus scanner, had the new file open at that moment. SecureTerminal now waits for up to two seconds.
 * **Saved passwords**: two copies of SecureTerminal with separate data folders, for example an installed and a portable one,
   deleted each other's saved passwords when they started. Every copy now cleans up only its own.
+* **Short pauses on a slow disk**: when a session connected and when tabs changed, the window waited until the disk had
+  stored a note about it. It no longer does. What you save yourself is still stored for certain.
 * Renaming a favourite session added the star to its name.
 * **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.
 

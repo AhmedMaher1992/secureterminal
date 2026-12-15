@@ -266,7 +266,8 @@ void Database::configure(const OpenOptions& options) {
         } else {
             m_journalMode = queryText("PRAGMA journal_mode").value_or("");
         }
-        exec(options.synchronousFull ? "PRAGMA synchronous = FULL" : "PRAGMA synchronous = NORMAL");
+        m_synchronousFull = options.synchronousFull;
+        exec(m_synchronousFull ? "PRAGMA synchronous = FULL" : "PRAGMA synchronous = NORMAL");
     } else {
         m_journalMode = queryText("PRAGMA journal_mode").value_or("");
     }
@@ -361,17 +362,49 @@ void Database::checkpoint(bool truncate) {
     }
 }
 
+void Database::startLog() {
+    if (m_journalMode != "wal") return;
+    Transaction tx(*this);
+    exec("PRAGMA user_version = " + std::to_string(queryInt("PRAGMA user_version").value_or(0)));
+    tx.commit();
+}
+
 // -------------------------------------------------------------- Transaction
 
-Transaction::Transaction(Database& db) : m_db(db) {
+namespace {
+// Pages in the write-ahead log before a commit folds them back into the database, which waits for the disk twice. SQLite's
+// own value for durable commits; a relaxed one leaves the work to them or to closing, up to 32 MB.
+constexpr int kCheckpointPages = 1000;
+constexpr int kRelaxedCheckpointPages = 8000;
+}  // namespace
+
+Transaction::Transaction(Database& db, Durability durability) : m_db(db) {
     m_db.assertOwnerThread();
     if (m_db.m_txDepth == 0) {
-        m_db.exec("BEGIN IMMEDIATE");
+        // SQLite takes this setting only outside a transaction.
+        if (durability == Durability::Relaxed && m_db.m_synchronousFull && m_db.m_journalMode == "wal") {
+            m_db.exec("PRAGMA synchronous = NORMAL");
+            sqlite3_wal_autocheckpoint(m_db.m_db, kRelaxedCheckpointPages);
+            m_relaxed = true;
+        }
+        try {
+            m_db.exec("BEGIN IMMEDIATE");
+        } catch (...) {
+            restoreDurability();
+            throw;
+        }
     } else {
         m_savepoint = ++m_db.m_savepointCounter;
         m_db.exec("SAVEPOINT sp" + std::to_string(m_savepoint));
     }
     ++m_db.m_txDepth;
+}
+
+void Transaction::restoreDurability() noexcept {
+    if (!m_relaxed) return;
+    m_relaxed = false;
+    sqlite3_wal_autocheckpoint(m_db.m_db, kCheckpointPages);
+    (void)sqlite3_exec(m_db.m_db, "PRAGMA synchronous = FULL", nullptr, nullptr, nullptr);
 }
 
 void Transaction::commit() {
@@ -385,6 +418,7 @@ void Transaction::commit() {
     }
     m_done = true;
     --m_db.m_txDepth;
+    restoreDurability();
 }
 
 Transaction::~Transaction() {
@@ -402,6 +436,7 @@ Transaction::~Transaction() {
         // Nothing sensible can be done in a destructor; SQLite rolls back an open transaction on close.
     }
     --m_db.m_txDepth;
+    restoreDurability();
 }
 
 }  // namespace st::storage

@@ -25,10 +25,12 @@
 #include "common/Logger.h"
 #include "conn_fixture.h"
 #include "security/InMemoryCredentialStore.h"
+#include "slow_disk.h"
 #include "sessions/SessionManager.h"
 #include "ssh/SshUri.h"
 #include "terminal/TerminalSession.h"
 #include "terminal/TerminalTransport.h"
+#include "thread_cpu.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/AutoStartDialog.h"
 #include "ui/ConnectBar.h"
@@ -144,6 +146,7 @@ class StartupUiTest : public QObject {
     }
 
 private slots:
+    void initTestCase() { QVERIFY(slowdisk::install()); }
     void init() {
         const QString n = QString::number(++m_counter);
         m_settings = std::make_unique<st::app::Settings>(m_dir.filePath(n + QStringLiteral(".ini")));
@@ -342,6 +345,50 @@ private slots:
 #endif
     }
 
+    // On a disk that needs 300 ms to store something (GitHub's runner took up to 634 ms): what the program writes on its own
+    // while sessions open, when a session was last used and which tabs are open, does not stop the window.
+    void aSlowDiskDoesNotStopTheWindow() {
+        conntest::ParallelPeer peer([](int, conntest::net::SocketHandle s, conntest::ParallelPeer& p) {
+            conntest::MultiPeer::sendAll(s, "welcome\r\n");
+            p.echo(s);
+        });
+        std::vector<AutoStartItem> items;
+        for (int i = 0; i < 4; ++i) items.push_back({AutoStartItem::Kind::Session, create(raw("slow disk " + std::to_string(i), peer.port())).toStdString()});
+        QVERIFY(m_manager->setAutoStart(items).ok());
+        slowdisk::Delay delay(300);
+        const int before = slowdisk::g_waits;
+        qint64 longestGap = 0;
+        QElapsedTimer gap;
+        QTimer beat;
+        beat.setInterval(10);
+        connect(&beat, &QTimer::timeout, this, [&] { longestGap = std::max(longestGap, gap.restart()); });
+        gap.start();
+        beat.start();
+        QCOMPARE(m_window->openAutoSessions().sessions, 4);
+        const auto running = [&] {
+            int n = 0;
+            for (const auto& tab : ws().tabs()) n += ws().tabStatus(tab->id) == PaneStatus::Running ? 1 : 0;
+            return n;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(running(), 4, 12000);
+        // A typed address is noted in the recent connections, and the tabs that are open are stored after a moment.
+        st::conn::RawTcpConfig config;
+        config.endpoint.host = "127.0.0.1";
+        config.endpoint.port = static_cast<std::uint16_t>(peer.port());
+        QVERIFY(c().openRawTcp(config));
+        QTRY_VERIFY(!m_manager->recentTargets().value().empty());
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto stored = m_manager->loadWorkspaceState();
+            return stored.ok() && stored.value() && stored.value()->find("slow disk 3") != std::string::npos;
+        }(), 10000);
+        beat.stop();
+        qInfo("slow disk: %d waits, longest gap %lld ms", slowdisk::g_waits - before, longestGap);
+        QCOMPARE(slowdisk::g_waits - before, 0);
+        // What a person saves is stored for certain before the program says so.
+        QVERIFY(!create(raw("by hand", 9)).isEmpty());
+        QVERIFY(slowdisk::g_waits > before);
+    }
+
     // ------------------------------------------------------------------------------------ auto sessions
 
     // P1: four hosts that accept the connection and then say nothing, opened before four that work. The working ones are
@@ -358,16 +405,25 @@ private slots:
         items.push_back({AutoStartItem::Kind::Session, create(ssh("refused", conntest::closedPort())).toStdString()});
         QVERIFY(m_manager->setAutoStart(items).ok());
 
-        qint64 longestGap = 0;
+        qint64 longestGap = 0, computed = 0, at = 0, cpu = testcpu::threadMs();
         QElapsedTimer gap;
+        QElapsedTimer t;
         QTimer beat;
         beat.setInterval(10);
-        connect(&beat, &QTimer::timeout, this, [&] { longestGap = std::max(longestGap, gap.restart()); });
+        connect(&beat, &QTimer::timeout, this, [&] {
+            const qint64 wall = gap.restart(), now = testcpu::threadMs();
+            if (wall > longestGap) {
+                longestGap = wall;
+                computed = now - cpu;
+                at = t.elapsed();
+            }
+            cpu = now;
+        });
         gap.start();
         beat.start();
-        QElapsedTimer t;
         t.start();
         const auto report = m_window->openAutoSessions();
+        const qint64 opened = t.elapsed();
         QCOMPARE(report.sessions, 9);
         QCOMPARE(m_window->tabCount(), 9);  // every tab is there at once
         const auto running = [&] {
@@ -379,6 +435,7 @@ private slots:
         const qint64 connected = t.elapsed();
         beat.stop();
         qInfo("4 working sessions connected after %lld ms next to 4 silent hosts; longest gap of the event loop %lld ms", connected, longestGap);
+        qInfo("that gap ended after %lld ms and has %lld ms of computing in it; opening the tabs took %lld ms", at, computed, opened);
         QVERIFY2(connected <= 6000, qPrintable(QString::number(connected)));
 #ifdef NDEBUG
         QVERIFY2(longestGap <= 250, qPrintable(QString::number(longestGap)));

@@ -4,6 +4,7 @@
 
 #include "terminal/LoopbackTransport.h"
 #include "terminal/TerminalSession.h"
+#include "thread_cpu.h"
 
 using namespace st::terminal;
 using namespace st::term;
@@ -84,12 +85,19 @@ private slots:
         s.enqueue(flood);
         QElapsedTimer timer;
         timer.start();
-        qint64 worstSlice = 0;
+        qint64 worstSlice = 0, worstAt = 0, computed = 0;
+        int slow = 0;
         while (s.pendingBytes() > 0 && timer.elapsed() < 120000) {
+            const qint64 cpu = testcpu::threadMs();
             QElapsedTimer slice;
             slice.start();
             QCoreApplication::processEvents(QEventLoop::AllEvents);
-            worstSlice = std::max(worstSlice, slice.elapsed());
+            if (slice.elapsed() > 20) ++slow;
+            if (slice.elapsed() > worstSlice) {
+                worstSlice = slice.elapsed();
+                worstAt = timer.elapsed();
+                computed = testcpu::threadMs() - cpu;
+            }
         }
         QCOMPARE(s.pendingBytes(), qint64{0});
         QVERIFY(s.parseRate() > 0.0);
@@ -97,7 +105,8 @@ private slots:
         QCOMPARE(s.highWater(), expectedHigh);
         QVERIFY(s.parseStep() >= 256 && s.parseStep() <= 64 * 1024);
         qInfo() << "parse rate" << s.parseRate() / 1024 << "KB/s, step" << s.parseStep() << "B, high water"
-                << s.highWater() / 1024 << "KB, worst slice" << worstSlice << "ms";
+                << s.highWater() / 1024 << "KB, worst slice" << worstSlice << "ms (computing" << computed << "ms, ended after" << worstAt << "ms;" << slow
+                << "slices over 20 ms)";
         // One slice is the 8 ms budget plus at most one step of about 2 ms; allow scheduling noise.
         QVERIFY2(worstSlice < 60, qPrintable(QString::number(worstSlice)));
     }

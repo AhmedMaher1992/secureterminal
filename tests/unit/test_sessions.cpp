@@ -14,6 +14,7 @@
 #include "sessions/Schema.h"
 #include "sessions/SshImport.h"
 #include "sessions/SessionManager.h"
+#include "slow_disk.h"
 #include "storage/Database.h"
 
 using namespace st::sessions;
@@ -1125,6 +1126,29 @@ private slots:
         auto offline = r.m().reconcileCredentials();
         OK(offline);
         QVERIFY(!offline.value().storeAvailable);
+    }
+
+    // What the program writes on its own while somebody works does not wait for the disk, from the first write after a start;
+    // it is all there after the next start. What a person saves does wait.
+    void theProgramsOwnNotesDoNotWaitForTheDisk() {
+        QVERIFY(slowdisk::install());
+        Rig r;
+        const Id id = r.add(sshSession("a"));
+        r.reopen();
+        int before = slowdisk::g_waits;
+        OK(r.m().recordLastUsed(id));
+        OK(r.m().saveWorkspaceState(R"({"tabs":1})"));
+        OK(r.m().recordRecentTarget({Protocol::Ssh, "h.example.com", 22, "bob", 0}));
+        QCOMPARE(slowdisk::g_waits - before, 0);
+        const auto used = r.m().getSession(id).value().lastUsedAt;
+        QVERIFY(used.has_value());
+        before = slowdisk::g_waits;
+        (void)r.add(sshSession("b"));
+        QVERIFY(slowdisk::g_waits > before);
+        r.reopen();
+        QCOMPARE(r.m().getSession(id).value().lastUsedAt, used);
+        QCOMPARE(r.m().loadWorkspaceState().value().value_or(""), std::string(R"({"tabs":1})"));
+        QCOMPARE(r.m().recentTargets().value().size(), size_t(1));
     }
 
     // Phase 15: an installed and a portable copy share the Windows account's credential store. Until 1.0 each one removed

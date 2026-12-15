@@ -70,6 +70,7 @@ Result<std::unique_ptr<SessionManager>> SessionManager::open(const std::filesyst
         if (m->m_db->queryInt("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='database_identity'").value_or(0) == 1) {
             m->m_identity = m->m_db->queryText("SELECT uuid FROM database_identity WHERE id = 1").value_or("");
         }
+        m->m_db->startLog();
     } catch (const StorageError& e) {
         ST_ERROR(kLog, "cannot open the session database ({}): {}", storage::toString(e.kind()), e.what());
         Error err = fromStorage(e);
@@ -412,7 +413,7 @@ Result<SavedSession> SessionManager::duplicateSession(const Id& id) {
 
 Status SessionManager::recordLastUsed(const Id& id) {
     auto status = guarded([&]() -> Status {
-        Transaction tx(*m_db);
+        Transaction tx(*m_db, storage::Durability::Relaxed);  // written while sessions connect
         if (!m_sessions->get(id)) {
             return makeError(ErrorCode::NotFound, "The session no longer exists.");
         }
@@ -866,7 +867,7 @@ Result<std::optional<std::string>> SessionManager::loadWorkspaceState() {
 
 Status SessionManager::saveWorkspaceState(const std::string& json) {
     return guarded([&]() -> Status {
-        Transaction tx(*m_db);
+        Transaction tx(*m_db, storage::Durability::Relaxed);  // written while somebody types
         m_workspaceState->save(json, m_clock());
         tx.commit();
         return Status();

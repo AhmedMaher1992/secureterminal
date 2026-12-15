@@ -95,7 +95,8 @@ the renderer to Windows and bypass Qt's widget compositing for no proven gain.
 
 SQLite via a `UI -> SessionManager -> Repositories -> Database` stack (Phase 4), prepared statements only,
 transactional schema migrations tracked in a `schema_version` table, WAL when safe, and a thread-confined
-connection (the GUI thread; operations are short and measured, so no storage thread). Secrets never enter SQLite;
+connection (the GUI thread; operations are short and measured, so no storage thread; what the program notes on its own does
+not wait for the disk either, see *Durability* in [storage](storage/architecture.md)). Secrets never enter SQLite;
 they live in the Windows Credential Manager behind `CredentialStore`. Details: [storage](storage/architecture.md),
 [migrations](storage/migrations.md), [credentials](security/credentials.md), [sessions](sessions/sessions.md).
 `settings.ini` (`app::Settings`) still holds window/UI/log settings.
