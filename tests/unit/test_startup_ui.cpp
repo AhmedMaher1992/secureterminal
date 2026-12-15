@@ -627,19 +627,34 @@ private slots:
         for (int i = 0; i < 2000; ++i) QVERIFY(!create(ssh("server " + std::to_string(i))).isEmpty());
         ConnectBar* bar = m_window->connectBar();
         m_window->activateWindow();
+        QElapsedTimer opened;
+        opened.start();
         bar->focusField();
+        const double focus = static_cast<double>(opened.nsecsElapsed()) / 1e6;
         QTRY_VERIFY(bar->field()->hasFocus());
         double worst = 0;
+        QStringList each;
         for (const QChar ch : QStringLiteral("server 1999")) {
             QElapsedTimer t;
             t.start();
             QTest::keyClick(bar->field(), ch.toLatin1());
-            worst = std::max(worst, static_cast<double>(t.nsecsElapsed()) / 1e6);
+            const double ms = static_cast<double>(t.nsecsElapsed()) / 1e6;
+            each << QString::number(ms, 'f', 1);
+            worst = std::max(worst, ms);
         }
         QCOMPARE(bar->completer()->completionCount(), 1);
-        qInfo("slowest letter with 2,000 sessions: %.1f ms", worst);
+        // A session changes while the field is in use: the next letter also reads the list again.
+        QVERIFY(!create(ssh("server x")).isEmpty());
+        QElapsedTimer changed;
+        changed.start();
+        QTest::keyClick(bar->field(), Qt::Key_Backspace);
+        const double afterChange = static_cast<double>(changed.nsecsElapsed()) / 1e6;
+        qInfo("first letter after a change: %.1f ms, going to the field: %.1f ms", afterChange, focus);
+        qInfo("slowest letter with 2,000 sessions: %.1f ms; each: %s", worst, qPrintable(each.join(QLatin1Char(' '))));
 #ifdef NDEBUG
         QVERIFY2(worst <= 50.0, qPrintable(QString::number(worst)));
+        QVERIFY2(afterChange <= 50.0, qPrintable(QString::number(afterChange)));
+        QVERIFY2(focus <= 50.0, qPrintable(QString::number(focus)));
 #endif
     }
 

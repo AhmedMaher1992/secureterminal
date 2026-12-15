@@ -5,6 +5,7 @@
 #include <QFocusEvent>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListView>
 #include <QPushButton>
 #include <QStandardItemModel>
 #include <algorithm>
@@ -52,6 +53,8 @@ ConnectBar::ConnectBar(st::sessions::SessionManager* manager, QWidget* parent) :
     m_completer->setCaseSensitivity(Qt::CaseInsensitive);
     m_completer->setFilterMode(Qt::MatchContains);
     m_completer->setMaxVisibleItems(12);
+    // Every row has the same height: without this the list measures each of its rows when it opens.
+    if (auto* list = qobject_cast<QListView*>(m_completer->popup())) list->setUniformItemSizes(true);
     m_completer->popup()->setMinimumWidth(address * 3 / 2);  // name, folder and address of a suggestion
     m_field->setCompleter(m_completer);
     // Choosing an entry connects; typing and Enter is submit().
@@ -84,7 +87,8 @@ void ConnectBar::focusField() {
 void ConnectBar::rebuild() {
     if (!m_stale || m_manager == nullptr) return;
     m_stale = false;
-    m_model->clear();
+    // All rows in one step: the completer filters again after every change of its model.
+    QList<QStandardItem*> rows;
     const auto folders = m_manager->listFolders();
     if (const auto sessions = m_manager->listSessions(); sessions.ok()) {
         for (const auto& s : sessions.value()) {
@@ -94,7 +98,7 @@ void ConnectBar::rebuild() {
             if (const QString at = q(st::sessions::endpointOf(s)); !at.isEmpty()) text += QStringLiteral("  ") + at;
             auto* item = new QStandardItem(text);
             item->setData(q(s.id), kSessionRole);
-            m_model->appendRow(item);
+            rows.append(item);
         }
     }
     if (const auto recent = m_recentAllowed ? m_manager->recentTargets() : decltype(m_manager->recentTargets())(std::vector<st::sessions::RecentTarget>{}); recent.ok()) {
@@ -102,9 +106,11 @@ void ConnectBar::rebuild() {
             if (t.protocol != Protocol::Ssh) continue;  // this field opens SSH connections only
             auto* item = new QStandardItem(targetText(t));
             item->setData(targetText(t), kTargetRole);
-            m_model->appendRow(item);
+            rows.append(item);
         }
     }
+    m_model->clear();
+    m_model->invisibleRootItem()->appendRows(rows);
 }
 
 bool ConnectBar::eventFilter(QObject* watched, QEvent* event) {
