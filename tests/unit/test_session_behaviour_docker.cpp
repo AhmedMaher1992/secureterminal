@@ -114,7 +114,8 @@ private slots:
         const PaneId p = *w.c.openSaved(QString::fromStdString(saved.id));
         QTRY_VERIFY_WITH_TIMEOUT(screenContains(w.term(p), "STARTUP_5"), 30000);
         QTRY_COMPARE_WITH_TIMEOUT(w.c.terminal(p)->status(), PaneStatus::Disconnected, 20000);
-        QVERIFY(screenContains(w.term(p), "exit status 3"));
+        // The message is queued for the terminal before the status changes, and parsed afterwards.
+        QTRY_VERIFY2_WITH_TIMEOUT(screenContains(w.term(p), "exit status 3"), screenText(w.term(p)).c_str(), 10000);
     }
 
     void logonActionsRunInOrderWithTheSavedSecretAndAreNotBroadcast() {

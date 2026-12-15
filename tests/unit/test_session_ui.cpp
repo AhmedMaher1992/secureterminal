@@ -131,9 +131,13 @@ private slots:
         }
         QElapsedTimer t;
         t.start();
+        const auto folders = m_manager->listFolders().value();
+        const auto sessions = m_manager->listSessions().value();
+        const qint64 readMs = t.elapsed();
         SessionTreeModel model;
-        model.load(m_manager->listFolders().value(), m_manager->listSessions().value());
+        model.load(folders, sessions);
         const qint64 ms = t.elapsed();
+        qInfo("1,000 sessions: %lld ms, of that %lld ms reading", static_cast<long long>(ms), static_cast<long long>(readMs));
         QCOMPARE(model.rowCount(model.indexOf(folder.id)), 1000);
         QVERIFY2(ms < 1000, qPrintable(QString::number(ms)));
     }
