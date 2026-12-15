@@ -37,6 +37,10 @@ public:
     void setZmodemAutoDetect(bool on);
     void setConfirmMultilinePaste(bool on);
     void setWarnBeforeBroadcast(bool on);
+    void setConnectBarVisible(bool visible);
+    /// When the recent list was cleared (ms since the epoch): older uses of saved sessions are not listed.
+    [[nodiscard]] qint64 recentClearedAt() const;
+    void setRecentClearedAt(qint64 when);
     void setTerminalLogFolder(const QString& folder);
     /// The newest crash record the user was told about (file name, Phase 12); a newer one is reported at start.
     [[nodiscard]] QString lastCrashRecordSeen() const;

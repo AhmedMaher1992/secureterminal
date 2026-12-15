@@ -415,6 +415,38 @@ void applyV12(storage::Database& db) {
             "CHECK (tab_color IN ('', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'))");
 }
 
+// Version 13: named snapshots, what opens at start, recently used Quick Connect targets (Phase 15). Entries of auto_start
+// are foreign keys: deleting a session, folder or snapshot removes its entry.
+void applyV13(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE workspace_snapshots (
+    id          TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    json        TEXT NOT NULL CHECK (length(json) BETWEEN 1 AND 1048576),
+    created_at  INTEGER NOT NULL,
+    modified_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX uq_snapshots_name ON workspace_snapshots(name COLLATE NOCASE);
+
+CREATE TABLE auto_start (
+    position    INTEGER PRIMARY KEY CHECK (position >= 0),
+    session_id  TEXT UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+    folder_id   TEXT UNIQUE REFERENCES folders(id) ON DELETE CASCADE,
+    snapshot_id TEXT UNIQUE REFERENCES workspace_snapshots(id) ON DELETE CASCADE,
+    CHECK ((session_id IS NOT NULL) + (folder_id IS NOT NULL) + (snapshot_id IS NOT NULL) = 1)
+);
+
+CREATE TABLE recent_targets (
+    protocol     TEXT NOT NULL CHECK (protocol IN ('ssh', 'telnet', 'raw')),
+    host         TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 255),
+    port         INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    username     TEXT NOT NULL DEFAULT '' CHECK (length(username) <= 255),
+    last_used_at INTEGER NOT NULL,
+    PRIMARY KEY (protocol, host, port, username)
+) WITHOUT ROWID;
+)sql");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -431,6 +463,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {10, "Telnet, serial and raw TCP sessions", applyV10, true},
         {11, "macros and the button bar", applyV11},
         {12, "tab colour per session", applyV12},
+        {13, "named snapshots, auto sessions and recent targets", applyV13},
     };
     return migrations;
 }

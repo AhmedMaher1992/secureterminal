@@ -251,8 +251,7 @@ SessionBrowser::SessionBrowser(SessionManager& manager, std::vector<st::shell::S
 
     // Changes made anywhere (editor, other windows of the application) refresh the tree once per event-loop turn.
     m_observer = m_manager.addObserver([this](const Change& c) {
-        if (c.kind == Change::Kind::Settings || c.kind == Change::Kind::Profiles || c.kind == Change::Kind::Macros ||
-            c.kind == Change::Kind::Buttons || m_reloadPending) return;
+        if ((c.kind != Change::Kind::Sessions && c.kind != Change::Kind::Folders) || m_reloadPending) return;
         m_reloadPending = true;
         QTimer::singleShot(0, this, [this] {
             m_reloadPending = false;
@@ -360,6 +359,31 @@ void SessionBrowser::toggleFavoriteSelected() {
     edited.favorite = !edited.favorite;
     if (auto status = m_manager.updateSession(std::move(edited)); !status.ok()) report(tr("Favorite"), status.error().message);
     reload();
+}
+
+bool SessionBrowser::selectedOpensAtStart() const {
+    const QModelIndex i = m_view->currentIndex();
+    const auto id = m_model->idAt(i);
+    const auto items = m_manager.autoStart();
+    if (!id || !items.ok()) return false;
+    const auto kind = m_model->kindAt(i) == SessionTreeModel::Kind::Folder ? st::sessions::AutoStartItem::Kind::Folder : st::sessions::AutoStartItem::Kind::Session;
+    return std::find(items.value().begin(), items.value().end(), st::sessions::AutoStartItem{kind, *id}) != items.value().end();
+}
+
+void SessionBrowser::setSelectedOpensAtStart(bool on) {
+    const QModelIndex i = m_view->currentIndex();
+    const auto id = m_model->idAt(i);
+    auto items = m_manager.autoStart();
+    if (!id || !items.ok()) return;
+    const auto kind = m_model->kindAt(i) == SessionTreeModel::Kind::Folder ? st::sessions::AutoStartItem::Kind::Folder : st::sessions::AutoStartItem::Kind::Session;
+    auto list = items.value();
+    std::erase(list, st::sessions::AutoStartItem{kind, *id});
+    if (on) list.push_back({kind, *id});
+    if (const auto status = m_manager.setAutoStart(list); !status.ok()) {
+        report(tr("Connect at Start"), status.error().message);
+        return;
+    }
+    emit statusMessage(on ? tr("\"%1\" opens when SecureTerminal starts.").arg(i.data().toString()) : tr("\"%1\" no longer opens at start.").arg(i.data().toString()));
 }
 
 std::optional<Id> SessionBrowser::currentFolderForNewItems() const {
@@ -590,6 +614,10 @@ void SessionBrowser::showContextMenu(const QPoint& pos) {
                        this, &SessionBrowser::toggleFavoriteSelected);
     }
     if (kind) {
+        QAction* atStart = menu.addAction(tr("Connect at Start"));
+        atStart->setCheckable(true);
+        atStart->setChecked(selectedOpensAtStart());
+        connect(atStart, &QAction::triggered, this, &SessionBrowser::setSelectedOpensAtStart);
         menu.addAction(tr("Rename\tF2"), this, &SessionBrowser::renameSelected);
         menu.addAction(tr("Move to..."), this, &SessionBrowser::moveSelected);
         menu.addAction(tr("Delete\tDel"), this, &SessionBrowser::deleteSelected);

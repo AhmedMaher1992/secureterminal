@@ -31,6 +31,7 @@
 #include "ssh_fixture.h"
 #include "ui/AboutDialog.h"
 #include "ui/ButtonBar.h"
+#include "ui/ConnectBar.h"
 #include "ui/ForwardingController.h"
 #include "ui/ForwardingView.h"
 #include "ui/MacroDialogs.h"
@@ -54,6 +55,7 @@
 #include "ui/WorkspaceController.h"
 #include "ui/WorkspaceView.h"
 #include "ui/terminal/TerminalView.h"
+#include "workspace/WorkspaceState.h"
 
 namespace gallery {
 
@@ -814,6 +816,34 @@ std::vector<Entry> entries() {
             st::ui::ForwardRuleDialog d(r, &env.window());
             d.exec();
         });
+    });
+    // Phase 15 part 3.
+    add(QStringLiteral("connect-bar"), QStringLiteral("Connect bar with suggestions: saved sessions and a recent host"), false, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        auto* bar = env.window().findChild<st::ui::ConnectBar*>();
+        if (bar == nullptr) return nullptr;
+        if (!bar->isVisible()) env.window().action(st::ui::ActionId::ToggleConnectBar)->trigger();
+        bar->field()->setText(QStringLiteral("deploy@app-server.example:2222"));
+        settle(200);
+        return bar;
+    });
+    out.back().close = [](Env& env) {
+        env.window().findChild<st::ui::ConnectBar*>()->field()->clear();
+        settle(100);
+    };
+    add(QStringLiteral("save-snapshot"), QStringLiteral("File > Save Snapshot..."), true, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        return modal([&env] { env.window().action(st::ui::ActionId::SaveSnapshot)->trigger(); });
+    });
+    add(QStringLiteral("manage-snapshots"), QStringLiteral("File > Manage Snapshots..."), true, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        for (const char* name : {"Morning checks", "Release night"}) (void)env.manager().saveSnapshot(name, st::workspace::toJson(env.window().controller().snapshotWorkspace()));
+        return modal([&env] { env.window().action(st::ui::ActionId::ManageSnapshots)->trigger(); });
+    });
+    add(QStringLiteral("auto-sessions"), QStringLiteral("Sessions > Startup > Auto Sessions..."), true, [](Env& env) -> QWidget* {
+        (void)env.manager().saveSnapshot("Morning checks", st::workspace::toJson(env.window().controller().snapshotWorkspace()));
+        QAction* a = env.menuAction(QStringLiteral("Sessions > Startup > Auto Sessions..."));
+        return a != nullptr ? modal([a] { a->trigger(); }) : nullptr;
     });
     add(QStringLiteral("profiles"), QStringLiteral("Sessions > Terminal Profiles..."), true, [](Env& env) -> QWidget* {
         QAction* a = env.menuAction(QStringLiteral("Sessions > Terminal Profiles..."));

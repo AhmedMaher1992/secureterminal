@@ -50,6 +50,8 @@ class SessionBrowser;
 class SftpBrowser;
 class SftpController;
 class ButtonBar;
+class ConnectBar;
+struct SnapshotContent;
 class MacroEditorDialog;
 class ForwardingController;
 class ForwardingView;
@@ -102,6 +104,7 @@ public:
     /// The main tool bar (Phase 12): New Tab, Quick Connect, SFTP, splits, Find.
     [[nodiscard]] QToolBar* mainToolBar() const noexcept { return m_mainToolBar; }
     [[nodiscard]] SessionBrowser* sessionBrowser() const noexcept { return m_browser; }
+    [[nodiscard]] ConnectBar* connectBar() const noexcept { return m_connectBar; }
     // Macros (Phase 10): recording of the active pane's typed input, then a review before anything is saved.
     void startMacroRecording();
     void stopMacroRecording();
@@ -135,6 +138,17 @@ public:
     void setSessionManager(st::sessions::SessionManager* manager);
     // Brings back the saved workspace (honours the startup setting); asks what to do about deleted saved sessions.
     RestoreReport restoreWorkspace();
+    /// Opens what is set to open at start (Sessions > Startup > Auto Sessions...).
+    AutoStartReport openAutoSessions();
+    /// Opens the windows and tabs of a saved snapshot next to what is open.
+    RestoreReport openSnapshot(const QString& snapshotId);
+    void saveSnapshot();
+    void manageSnapshots();
+    void openAutoStartDialog();
+    /// File > Recent Connections, as it opens now (also called by tests).
+    void fillRecentMenu();
+    [[nodiscard]] QMenu* recentMenu() const noexcept { return m_recentMenu; }
+    [[nodiscard]] QMenu* snapshotMenu() const noexcept { return m_snapshotMenu; }
 
     void runDemo(const QString& name);
     /// Shows the Demo menu and File > New Demo Terminal (hidden unless started with --diagnostics, Phase 11).
@@ -233,6 +247,7 @@ private:
         bool maximized = false;
         bool mainToolBar = true;
         bool buttonBar = true;
+        bool connectBar = true;
     };
     std::optional<BeforeFullScreen> m_beforeFullScreen;
     QMenu* m_sessionsMenu = nullptr;
@@ -263,6 +278,13 @@ private:
 #endif
     QAction* m_xferAutoDetect = nullptr;
     ButtonBar* m_buttonBar = nullptr;
+    ConnectBar* m_connectBar = nullptr;
+    QMenu* m_recentMenu = nullptr;
+    QMenu* m_snapshotMenu = nullptr;
+    void fillSnapshotMenu();
+    [[nodiscard]] SnapshotContent snapshotContent(bool thisWindowOnly) const;
+    [[nodiscard]] WorkspaceController::MissingHandler missingSessionHandler();
+    void openRecent(const st::sessions::RecentTarget& target);
     void editButton(const st::sessions::MacroButton& button);
     [[nodiscard]] std::optional<std::pair<std::string, QString>> activeSavedSession() const;
     std::unordered_map<int, QAction*> m_actions;

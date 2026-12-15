@@ -72,6 +72,10 @@ const char* stableKey(ActionId id) {
         case ActionId::CloneWindow: return "session.clone-window";
         case ActionId::FullScreen: return "window.full-screen";
         case ActionId::AlwaysOnTop: return "window.always-on-top";
+        case ActionId::FocusConnectBar: return "session.connect-bar";
+        case ActionId::ToggleConnectBar: return "view.connect-bar";
+        case ActionId::SaveSnapshot: return "workspace.save-snapshot";
+        case ActionId::ManageSnapshots: return "workspace.manage-snapshots";
     }
     return "";
 }
@@ -133,6 +137,10 @@ std::vector<ActionDef> build() {
         {ActionId::CloneWindow, Ses, "Clone to New Window", {}},
         {ActionId::FullScreen, App, "Full Screen", {K(Qt::SHIFT | Qt::Key_F11)}},
         {ActionId::AlwaysOnTop, App, "Always on Top", {}},
+        {ActionId::FocusConnectBar, Ses, "Connect to...", {K(Qt::CTRL | Qt::SHIFT | Qt::Key_L)}},
+        {ActionId::ToggleConnectBar, App, "Connect Bar", {}},
+        {ActionId::SaveSnapshot, App, "Save Snapshot...", {}},
+        {ActionId::ManageSnapshots, App, "Manage Snapshots...", {}},
     };
     static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
                                                   "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};

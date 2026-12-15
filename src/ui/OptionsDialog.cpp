@@ -138,6 +138,16 @@ OptionsDialog::OptionsDialog(const app::UiOptions& current, sessions::SessionMan
     auto* viewForm = new QFormLayout(viewGroup);
     m_buttonBar = new QCheckBox(tr("Show the button bar"), viewGroup);
     viewForm->addRow(m_buttonBar);
+    m_connectBar = new QCheckBox(tr("Show the connect bar"), viewGroup);
+    viewForm->addRow(m_connectBar);
+    m_recent = new QCheckBox(tr("Remember recent connections (File > Recent Connections)"), viewGroup);
+    m_recent->setToolTip(tr("Host, port and user name of Quick Connect targets, never a password. Switching this off deletes the list."));
+    viewForm->addRow(m_recent);
+    m_trayMinimize = new QCheckBox(tr("Minimise to the notification area"), viewGroup);
+    viewForm->addRow(m_trayMinimize);
+    m_trayClose = new QCheckBox(tr("Closing the last window keeps SecureTerminal in the notification area"), viewGroup);
+    m_trayClose->setToolTip(tr("Connections go on. File > Exit ends the application."));
+    viewForm->addRow(m_trayClose);
     m_padding = new QSpinBox(viewGroup);
     m_padding->setRange(0, 32);
     m_padding->setSuffix(tr(" px"));
@@ -235,6 +245,10 @@ void OptionsDialog::setValues(const Values& v) {
     m_padding->setValue(v.ui.terminalPadding);
     m_theme->setCurrentIndex(std::max(0, m_theme->findData(v.ui.theme)));
     m_idle->setValue(v.ui.idleMinutes);
+    m_connectBar->setChecked(v.ui.connectBarVisible);
+    m_recent->setChecked(v.ui.rememberRecent);
+    m_trayMinimize->setChecked(v.ui.minimizeToTray);
+    m_trayClose->setChecked(v.ui.closeToTray);
     if (v.app && m_manager != nullptr) {
         m_startup->setCurrentIndex(startupIndex(*v.app));
         const int shell = m_shell->findData(static_cast<int>(v.app->defaultLocalShell));
@@ -258,6 +272,10 @@ OptionsDialog::Values OptionsDialog::values() const {
     v.ui.terminalPadding = m_padding->value();
     v.ui.theme = m_theme->currentData().toString();
     v.ui.idleMinutes = m_idle->value();
+    v.ui.connectBarVisible = m_connectBar->isChecked();
+    v.ui.rememberRecent = m_recent->isChecked();
+    v.ui.minimizeToTray = m_trayMinimize->isChecked();
+    v.ui.closeToTray = m_trayClose->isChecked();
     if (m_manager != nullptr && m_startup->isEnabled()) {
         sessions::ApplicationSettings a = m_loadedApp;
         const int startup = m_startup->currentData().toInt();

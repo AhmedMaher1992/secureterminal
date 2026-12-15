@@ -236,6 +236,21 @@ private slots:
         QVERIFY(read(QStringLiteral("SECURITY.md")).contains(QStringLiteral("## Supported versions")));
     }
 
+    // Phase 15: the option names the page gives are the ones the Options dialog shows.
+    void phase15OptionsAreDocumentedWithTheirNames() {
+        QFile f(QStringLiteral(ST_DOCS_DIR "/docs/user/quick-access.md"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString page = QString::fromUtf8(f.readAll()).simplified();
+        st::ui::OptionsDialog dialog(st::app::UiOptions{}, nullptr);
+        QStringList shown;
+        for (const auto* box : dialog.findChildren<QCheckBox*>()) shown << clean(box->text());
+        for (const QString& t : {QStringLiteral("Remember recent connections"), QStringLiteral("Minimise to the notification area"),
+                                 QStringLiteral("Closing the last window keeps SecureTerminal in the notification area")}) {
+            QVERIFY2(page.contains(t), qPrintable(t));
+            QVERIFY2(std::any_of(shown.begin(), shown.end(), [&](const QString& s) { return s.startsWith(t); }), qPrintable(shown.join(QLatin1Char('\n'))));
+        }
+    }
+
     void phase13ChangesAreDocumented() {
         const auto read = [](const QString& rel) {
             QFile f(QStringLiteral(ST_DOCS_DIR "/") + rel);

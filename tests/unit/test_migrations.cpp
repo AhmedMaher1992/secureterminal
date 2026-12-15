@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <filesystem>
+#include <map>
 
 #include "sessions/Model.h"
 #include "sessions/Schema.h"
@@ -416,6 +417,66 @@ private slots:
         }
         db->exec("DELETE FROM sessions WHERE id='" + telnet + "'");
         QCOMPARE(db->queryInt("SELECT count(*) FROM telnet_settings").value_or(-1), std::int64_t(0));
+    }
+
+    // Phase 15: a database of 1.0.0 (schema 11) opens with every row as it was; the new tables are empty and the new
+    // column has its default.
+    void aDatabaseOf10KeepsEveryRow() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v11.db");
+        const auto all = st::sessions::sessionMigrations();
+        const std::vector<st::storage::Migration> old(all.begin(), all.begin() + 11);
+        const std::string folder = st::sessions::newId(), ssh = st::sessions::newId(), raw = st::sessions::newId();
+        // Every row of every table of 1.0.0, read with the columns 1.0.0 had.
+        std::map<std::string, std::string> columns;
+        const auto rows = [&](Database& db, bool learn) {
+            QStringList out;
+            for (int t = 0;; ++t) {
+                const auto table = db.queryText("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN "
+                                                "('schema_version', 'workspace_snapshots', 'auto_start', 'recent_targets', 'credential_sets', "
+                                                "'session_defaults') ORDER BY name LIMIT 1 OFFSET " + std::to_string(t));
+                if (!table) break;
+                if (learn) {
+                    columns[*table] = db.queryText("SELECT group_concat('quote(' || name || ')', '||''|''||') FROM pragma_table_info('" + *table + "')").value_or("");
+                }
+                out << QString::fromStdString(*table + ": " + db.queryText("SELECT coalesce(group_concat(r, char(10)), '') FROM (SELECT " + columns[*table] +
+                                                                           " AS r FROM " + *table + " ORDER BY 1)").value_or("?"));
+            }
+            return out;
+        };
+        QStringList before;
+        {
+            auto db = Database::open(path);
+            QCOMPARE(migrate(*db, old).toVersion, 11);
+            db->exec("INSERT INTO folders(id, name, sort_order, created_at, modified_at) VALUES ('" + folder + "', 'Production', 0, 1, 2)");
+            db->exec("INSERT INTO sessions(id, name, protocol, folder_id, favorite, created_at, modified_at, last_used_at) VALUES ('" + ssh +
+                     "', 'web', 'ssh', '" + folder + "', 1, 3, 4, 42)");
+            db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, "
+                     "keepalive_enabled, keepalive_interval_s, keepalive_count_max, startup_command) VALUES ('" + ssh +
+                     "', 'web.example', 2222, 'deploy', 'automatic', 'ask', 'xterm', 15, 1, 30, 3, 'top')");
+            db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('" + raw + "', 'printer', 'raw', 5, 6)");
+            before = rows(*db, true);
+            QVERIFY(before.size() > 10);
+            QVERIFY(before.join(QLatin1Char('\n')).contains(QStringLiteral("web.example")));
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, all);
+        QCOMPARE(r.fromVersion, 11);
+        QCOMPARE(r.toVersion, latestVersion());
+        QCOMPARE(rows(*db, false), before);
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sessions WHERE tab_color = ''").value_or(-1), std::int64_t(2));
+        for (const char* table : {"workspace_snapshots", "auto_start", "recent_targets"}) {
+            QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM ") + table).value_or(-1), std::int64_t(0));
+        }
+        QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+        // An auto-start entry names exactly one thing, and goes with it.
+        QCOMPARE(kindOf([&] { db->exec("INSERT INTO auto_start(position) VALUES (0)"); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("INSERT INTO auto_start(position, session_id, folder_id) VALUES (0, '" + ssh + "', '" + folder + "')"); }),
+                 ErrorKind::Constraint);
+        db->exec("INSERT INTO auto_start(position, session_id) VALUES (0, '" + ssh + "')");
+        db->exec("INSERT INTO auto_start(position, session_id) VALUES (1, '" + raw + "')");
+        db->exec("DELETE FROM sessions WHERE id='" + ssh + "'");
+        QCOMPARE(db->queryInt("SELECT count(*) FROM auto_start").value_or(-1), std::int64_t(1));
     }
 
     void realSchemaBuildsAndHasItsIndexesAndDefaults() {

@@ -96,6 +96,25 @@ private:
     storage::Database& m_db;
 };
 
+/// Named snapshots, the auto-start list and recent Quick Connect targets (Phase 15, schema v13).
+class StartupRepository {
+public:
+    explicit StartupRepository(storage::Database& db) : m_db(db) {}
+    [[nodiscard]] std::vector<StoredSnapshot> snapshots();  // by name
+    [[nodiscard]] std::optional<StoredSnapshot> snapshot(const Id& id);
+    void insertSnapshot(const StoredSnapshot& s);
+    void updateSnapshot(const StoredSnapshot& s);
+    bool removeSnapshot(const Id& id);
+    [[nodiscard]] std::vector<AutoStartItem> autoStart();
+    void setAutoStart(const std::vector<AutoStartItem>& items);
+    [[nodiscard]] std::vector<RecentTarget> recentTargets();  // newest first
+    void touchRecentTarget(const RecentTarget& target);       // inserts or refreshes, then drops the oldest beyond the limit
+    void clearRecentTargets();
+
+private:
+    storage::Database& m_db;
+};
+
 /// Macros and their steps (Phase 10, schema v11). Two statements per load regardless of the number of macros.
 class MacroRepository {
 public:

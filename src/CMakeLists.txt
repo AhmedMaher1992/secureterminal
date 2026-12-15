@@ -310,6 +310,8 @@ add_library(st_sessions STATIC
     sessions/SessionManager.cpp
     sessions/SessionManager.h
     sessions/SessionRepository.cpp
+    sessions/StartupRepository.cpp
+    sessions/ManagerInternal.h
     sessions/Validation.cpp
     sessions/Validation.h)
 target_include_directories(st_sessions PUBLIC ${ST_SRC_DIR})
@@ -361,6 +363,14 @@ add_library(st_ui STATIC
     ui/WorkspaceDrag.h
     ui/WorkspaceTabBar.cpp
     ui/WorkspaceTabBar.h
+    ui/ConnectBar.cpp
+    ui/ConnectBar.h
+    ui/SnapshotDialogs.cpp
+    ui/SnapshotDialogs.h
+    ui/AutoStartDialog.cpp
+    ui/AutoStartDialog.h
+    ui/TrayController.cpp
+    ui/TrayController.h
     ui/WindowManager.cpp
     ui/WindowManager.h
     ui/DialogParent.h

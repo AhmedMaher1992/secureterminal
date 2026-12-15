@@ -10,6 +10,11 @@
 * **Full screen** and **always on top** for each window.
 * **Marks on tabs**: connection state as a shape, new output, idle time, and an optional colour per saved session.
 * **Theme**: light, dark or follow Windows.
+* **Connect bar**: type a session name, `user@host:port` or an `ssh://` address. Never a command or a password.
+* **Recent connections** in the File menu. The list can be cleared and switched off.
+* **Snapshots**: save windows, tabs and splits under a name and open them again.
+* **Auto sessions**: sessions, folders and one snapshot that open at start. One that cannot connect holds nothing up.
+* **Notification area**: minimise or close to it. Both are off by default.
 
 ### Changed
 

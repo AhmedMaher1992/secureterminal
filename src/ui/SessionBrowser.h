@@ -76,6 +76,9 @@ public slots:
     void deleteSelected();
     void toggleFavoriteSelected();
     void filterChanged(const QString& text);
+    /// The selected session or folder is in the auto-start list (docs/workspace/startup.md).
+    [[nodiscard]] bool selectedOpensAtStart() const;
+    void setSelectedOpensAtStart(bool on);
 
 signals:
     void connectRequested(const QString& sessionId);

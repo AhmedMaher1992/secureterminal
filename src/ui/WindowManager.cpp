@@ -1,6 +1,7 @@
 #include "ui/WindowManager.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QScreen>
 #include <QStyleHints>
 #include <QTimer>
@@ -8,10 +9,12 @@
 
 #include "app/Settings.h"
 #include "common/Logger.h"
+#include "sessions/SessionManager.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/MainWindow.h"
 #include "ui/Preferences.h"
 #include "ui/TerminalTransfer.h"
+#include "ui/TrayController.h"
 #include "ui/WorkspaceController.h"
 #ifdef ST_HAVE_SSH
 #include "sftp/SftpTransferModel.h"
@@ -42,6 +45,10 @@ WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_set
     });
     m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
     m_controller->setIdleMinutes(options.idleMinutes);
+    m_controller->setRememberRecent(options.rememberRecent);
+    m_tray = new TrayController(*this);
+    m_tray->setParent(this);
+    m_tray->configure(options.minimizeToTray, options.closeToTray);
     m_controller->setWindowStateSource([this](WindowId id, WindowSnapshot& state) {
         if (const MainWindow* w = window(id)) {
             state.geometry = w->saveGeometry().toBase64().toStdString();
@@ -199,6 +206,12 @@ void WindowManager::onWindowClosed(WindowId id) {
     emit windowsChanged();
 }
 
+void WindowManager::clearRecent() {
+    m_settings.setRecentClearedAt(QDateTime::currentMSecsSinceEpoch());
+    m_settings.sync();
+    if (m_manager != nullptr) (void)m_manager->clearRecentTargets();
+}
+
 void WindowManager::applyTheme(const QString& theme) {
     QGuiApplication::styleHints()->setColorScheme(theme == QLatin1String("dark")    ? Qt::ColorScheme::Dark
                                                   : theme == QLatin1String("light") ? Qt::ColorScheme::Light
@@ -213,6 +226,9 @@ void WindowManager::applyOptions(const OptionsDialog::Values& values) {
     if (values.ui.theme != oldTheme) applyTheme(values.ui.theme);
     m_controller->setTransferAutoDetect(values.ui.zmodemAutoDetect);
     m_controller->setIdleMinutes(values.ui.idleMinutes);
+    m_controller->setRememberRecent(values.ui.rememberRecent);
+    if (!values.ui.rememberRecent) clearRecent();  // switched off: what was recorded goes, too
+    m_tray->configure(values.ui.minimizeToTray, values.ui.closeToTray);
     Preferences::instance().setDownloadFolder(values.ui.downloadFolder);
     Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
     Preferences::instance().setTerminalPadding(values.ui.terminalPadding);
@@ -233,6 +249,7 @@ bool WindowManager::quit() {
     // Phase 13: edited remote files with changes that were not uploaded are never dropped silently. Ask first (the box
     // is not modal for the application); quit() runs again when the answer allows it.
     if (!m_editsDecided && m_sftp->hasUnsavedEdits()) {
+        if (MainWindow* w = activeWindow(); w != nullptr && !w->isVisible()) m_tray->showWindow(*w);  // the question needs its window
         (void)m_sftp->requestCloseAll([guard = QPointer<WindowManager>(this)] {
             if (!guard) return;
             guard->m_editsDecided = true;
@@ -254,6 +271,10 @@ bool WindowManager::quit() {
     m_controller->shutdown();
     m_controller->destroyAllTerminals();
     for (MainWindow* w : windows()) w->close();
+    if (m_tray->active()) {
+        m_tray->configure(false, false);
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);  // no window may have been visible to end it
+    }
     return true;
 }
 

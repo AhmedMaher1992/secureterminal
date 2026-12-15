@@ -41,7 +41,7 @@ struct ReconcileReport {
 };
 
 struct Change {
-    enum class Kind { Sessions, Folders, Profiles, Settings, Macros, Buttons };
+    enum class Kind { Sessions, Folders, Profiles, Settings, Macros, Buttons, Snapshots, AutoStart, Recent };
     Kind kind = Kind::Sessions;
 };
 
@@ -119,6 +119,20 @@ public:
     [[nodiscard]] Status saveWorkspaceState(const std::string& json);
     [[nodiscard]] Status clearWorkspaceState();
 
+    // --- named snapshots, auto sessions, recent targets (Phase 15)
+    [[nodiscard]] Result<std::vector<StoredSnapshot>> listSnapshots();
+    [[nodiscard]] Result<StoredSnapshot> getSnapshot(const Id& id);
+    /// A new snapshot, or with `replace` new content for the one of that name. The name is trimmed and unique.
+    [[nodiscard]] Result<StoredSnapshot> saveSnapshot(const std::string& name, const std::string& json, bool replace = false);
+    [[nodiscard]] Status renameSnapshot(const Id& id, const std::string& name);
+    [[nodiscard]] Status deleteSnapshot(const Id& id);
+    [[nodiscard]] Result<std::vector<AutoStartItem>> autoStart();
+    /// At most one snapshot; duplicates and things that do not exist are refused.
+    [[nodiscard]] Status setAutoStart(const std::vector<AutoStartItem>& items);
+    [[nodiscard]] Result<std::vector<RecentTarget>> recentTargets();
+    [[nodiscard]] Status recordRecentTarget(RecentTarget target);
+    [[nodiscard]] Status clearRecentTargets();
+
     // --- credentials. The secret is passed in, handed to the credential store and never kept.
     [[nodiscard]] Status setSecret(const Id& sessionId, const st::security::SecureString& secret);
     [[nodiscard]] Status clearSecret(const Id& sessionId);
@@ -150,6 +164,7 @@ private:
     std::unique_ptr<ButtonRepository> m_buttons;
     std::unique_ptr<SettingsRepository> m_settings;
     std::unique_ptr<WorkspaceStateRepository> m_workspaceState;
+    std::unique_ptr<StartupRepository> m_startup;
     std::unique_ptr<CredentialRepository> m_credentialRecords;
     std::function<Timestamp()> m_clock;
     ValidationContext m_validation;

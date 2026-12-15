@@ -3,8 +3,10 @@
 // measures the same marks with the real Windows style.
 #include <QApplication>
 #include <QDockWidget>
+#include <QLineEdit>
 #include <QPalette>
 #include <QStyle>
+#include <QToolButton>
 #include <QtTest>
 #include <set>
 
@@ -88,6 +90,27 @@ private slots:
         QVERIFY(contrast::ofMark(image(0xff1e1e1e, 0xff3a3a3a), QRect(0, 0, 20, 20)) < 1.6);
         QCOMPARE(contrast::ofMark(image(0xff1e1e1e, 0xff1e1e1e), QRect(0, 0, 20, 20)), 1.0);
         QVERIFY(contrast::ofMark(image(0xff1e1e1e, 0xffffffff), QRect(0, 0, 20, 20)) > 15);
+    }
+
+    // The button that clears a text field has a name for a screen reader, in every field that has one.
+    void clearButtonsHaveAName() {
+        MainWindow w(*m_settings);
+        w.setSessionManager(m_manager.get());
+        w.resize(1200, 800);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        int found = 0;
+        for (QLineEdit* field : w.findChildren<QLineEdit*>()) {
+            if (!field->isClearButtonEnabled()) continue;
+            field->setText(QStringLiteral("x"));
+            QTest::qWait(20);
+            for (const QToolButton* b : field->findChildren<QToolButton*>()) {
+                ++found;
+                QVERIFY2(!b->accessibleName().isEmpty(), qPrintable(field->accessibleName()));
+            }
+            field->clear();
+        }
+        QVERIFY2(found >= 2, qPrintable(QString::number(found)));  // the connect bar and the session filter
     }
 
     void theStyleIsInstalledOnce() {

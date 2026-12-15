@@ -63,6 +63,10 @@ public:
     [[nodiscard]] QCheckBox* broadcastCheck() const noexcept { return m_broadcast; }
     [[nodiscard]] QComboBox* themeBox() const noexcept { return m_theme; }
     [[nodiscard]] QSpinBox* idleSpin() const noexcept { return m_idle; }
+    [[nodiscard]] QCheckBox* connectBarCheck() const noexcept { return m_connectBar; }
+    [[nodiscard]] QCheckBox* recentCheck() const noexcept { return m_recent; }
+    [[nodiscard]] QCheckBox* trayMinimizeCheck() const noexcept { return m_trayMinimize; }
+    [[nodiscard]] QCheckBox* trayCloseCheck() const noexcept { return m_trayClose; }
     [[nodiscard]] QDialogButtonBox* buttons() const noexcept { return m_buttons; }
     [[nodiscard]] QLabel* problemLabel() const noexcept { return m_problems; }
 
@@ -84,6 +88,10 @@ private:
     QSpinBox* m_padding = nullptr;
     QComboBox* m_theme = nullptr;
     QSpinBox* m_idle = nullptr;
+    QCheckBox* m_connectBar = nullptr;
+    QCheckBox* m_recent = nullptr;
+    QCheckBox* m_trayMinimize = nullptr;
+    QCheckBox* m_trayClose = nullptr;
     QLineEdit* m_logFolder = nullptr;
     QLineEdit* m_editor = nullptr;
     QComboBox* m_logLevel = nullptr;

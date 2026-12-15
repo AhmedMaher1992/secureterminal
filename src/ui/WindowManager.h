@@ -27,6 +27,7 @@ namespace st::ui {
 class ForwardingController;
 class MainWindow;
 class SftpController;
+class TrayController;
 class WorkspaceController;
 
 /// What exists once for the application, however many windows are open (docs/workspace/windows.md): the workspace
@@ -39,6 +40,10 @@ public:
     ~WindowManager() override;
 
     [[nodiscard]] app::Settings& settings() noexcept { return m_settings; }
+    /// The icon in the notification area (inactive unless an option asks for it).
+    [[nodiscard]] TrayController& tray() noexcept { return *m_tray; }
+    /// Recently used connections: deletes the stored targets and forgets earlier uses of saved sessions for the list.
+    void clearRecent();
     [[nodiscard]] WorkspaceController& controller() noexcept { return *m_controller; }
     [[nodiscard]] st::sessions::SessionManager* sessionManager() const noexcept { return m_manager; }
     void setSessionManager(st::sessions::SessionManager* manager);
@@ -85,6 +90,7 @@ private:
     app::Settings& m_settings;
     st::sessions::SessionManager* m_manager = nullptr;
     WorkspaceController* m_controller = nullptr;
+    TrayController* m_tray = nullptr;
 #ifdef ST_HAVE_SSH
     SftpController* m_sftp = nullptr;
     ForwardingController* m_forwarding = nullptr;

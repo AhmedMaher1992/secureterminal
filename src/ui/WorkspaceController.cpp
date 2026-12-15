@@ -71,6 +71,12 @@ WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent) {
     m_marksTimer.setInterval(kMarksIntervalMs);
     connect(&m_marksTimer, &QTimer::timeout, this, [this] { updateMarks(monotonicMs()); });
     m_marksTimer.start();
+    // A slow connection gives its place in the connect queue back after a while (LaunchPolicy::slowConnectMs).
+    m_slotTimer.setSingleShot(true);
+    connect(&m_slotTimer, &QTimer::timeout, this, [this] {
+        pumpQueue();
+        if (!m_queue.empty() && m_policy.slowConnectMs > 0) m_slotTimer.start(std::max(50, m_policy.slowConnectMs / 4));
+    });
     m_restoreTimer.setSingleShot(true);
     connect(&m_restoreTimer, &QTimer::timeout, this, [this] {
         // One launch per tick keeps the GUI responsive while a large layout is brought back.
@@ -147,8 +153,12 @@ QString WorkspaceController::tabTitle(TabId tab) const { return QString::fromStd
 
 int WorkspaceController::connectingCount() const {
     int n = 0;
+    const std::int64_t now = monotonicMs();
     for (const auto& [id, t] : m_terminals) {
-        n += isConnecting(t->status()) ? 1 : 0;
+        if (!isConnecting(t->status())) continue;
+        const auto since = m_connectingSince.find(id);
+        if (m_policy.slowConnectMs > 0 && since != m_connectingSince.end() && now - since->second >= m_policy.slowConnectMs) continue;
+        ++n;
     }
     return n;
 }
@@ -253,6 +263,7 @@ void WorkspaceController::destroyTerminal(PaneId pane) {
     }
     m_activity.erase(pane);
     m_colors.erase(pane);
+    m_connectingSince.erase(pane);
     m_broadcastPanes.erase(pane);
     if (m_broadcastPanes.empty() && m_broadcastMode == BroadcastMode::SelectedPanes) setBroadcastMode(BroadcastMode::Disabled);
     const auto it = m_terminals.find(pane);
@@ -272,6 +283,9 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
     }
     p->status = status;
     ST_INFO("workspace", "pane {} status {}", pane, toString(status));
+    if (isConnecting(status)) m_connectingSince.try_emplace(pane, monotonicMs());
+    else m_connectingSince.erase(pane);
+    if (status == PaneStatus::Running && p->kind == PaneKind::Unsaved) recordRecent(pane);
     if (status == PaneStatus::Disconnected || status == PaneStatus::Failed) {
         ST_INFO("workspace", "session {} on pane {} ended", p->savedSessionId.empty() ? std::string("(unsaved)") : p->savedSessionId, pane);
     }
@@ -650,6 +664,7 @@ void WorkspaceController::launch(PaneId pane) {
     if (ssh && connectingCount() >= std::max(1, m_policy.maxConcurrentConnects)) {
         t->markQueued();
         m_queue.push_back(pane);
+        if (m_policy.slowConnectMs > 0 && !m_slotTimer.isActive()) m_slotTimer.start(std::max(50, m_policy.slowConnectMs / 4));
         return;
     }
     launchNow(pane);
@@ -1848,6 +1863,104 @@ RestoreReport WorkspaceController::openSnapshot(WorkspaceSnapshot snapshot, cons
     return report;
 }
 
+void WorkspaceController::recordRecent(PaneId pane) {
+    const auto it = m_origins.find(pane);
+    if (!m_rememberRecent || m_manager == nullptr || it == m_origins.end()) return;
+    st::sessions::RecentTarget target;  // where, not how: no key path, no options, and there is no secret to leave out
+    if (const auto& o = it->second; o.ssh) {
+        target = {st::sessions::Protocol::Ssh, o.ssh->host, o.ssh->port, o.ssh->username, 0};
+    } else if (o.telnet) {
+        target = {st::sessions::Protocol::Telnet, o.telnet->endpoint.host, o.telnet->endpoint.port, {}, 0};
+    } else if (o.raw) {
+        target = {st::sessions::Protocol::RawTcp, o.raw->endpoint.host, o.raw->endpoint.port, {}, 0};
+    } else {
+        return;
+    }
+    if (const auto saved = m_manager->recordRecentTarget(target); !saved.ok()) ST_WARN("workspace", "recent target not stored: {}", saved.error().message);
+}
+
+// ------------------------------------------------------------ auto sessions
+
+std::optional<PaneId> WorkspaceController::openSavedLater(const st::sessions::SavedSession& session) {
+    Pane seed;
+    seed.kind = PaneKind::Saved;
+    seed.savedSessionId = session.id;
+    seed.title = session.name;
+    const auto id = place(std::move(seed), Placement::NewTab, {});
+    if (id) {
+        m_restoreQueue.push_back(*id);
+        if (!m_restoreTimer.isActive()) m_restoreTimer.start(0);
+    }
+    return id;
+}
+
+AutoStartReport WorkspaceController::openAutoSessions(const MissingHandler& handler) {
+    using Kind = st::sessions::AutoStartItem::Kind;
+    AutoStartReport report;
+    if (m_manager == nullptr || m_shuttingDown) return report;
+    const auto items = m_manager->autoStart();
+    const auto sessions = m_manager->listSessions();
+    const auto folders = m_manager->listFolders();
+    if (!items.ok() || !sessions.ok() || !folders.ok() || items.value().empty()) return report;
+
+    std::unordered_set<std::string> open;
+    for (const auto& tab : m_ws.tabs()) {
+        for (PaneId p : m_ws.paneOrder(tab->id)) {
+            if (const Pane* pane = m_ws.pane(p); pane != nullptr && pane->kind == PaneKind::Saved) open.insert(pane->savedSessionId);
+        }
+    }
+    const TabId front = m_ws.activeTabId();
+    const WindowId window = m_ws.activeWindowId();
+    TabId first = kNoId;
+    const auto start = [&](const st::sessions::SavedSession& s) {
+        if (!s.enabled) return;
+        if (!open.insert(s.id).second) {
+            ++report.alreadyOpen;
+            return;
+        }
+        const auto pane = openSavedLater(s);
+        if (!pane) return;
+        ++report.sessions;
+        if (first == kNoId) first = m_ws.pane(*pane)->tab;
+    };
+    // A folder stands for everything below it when the application starts.
+    const std::function<void(const std::string&, int)> startFolder = [&](const std::string& folder, int depth) {
+        for (const auto& s : sessions.value()) {
+            if (s.folderId && *s.folderId == folder) start(s);
+        }
+        for (const auto& f : folders.value()) {
+            if (f.parentId && *f.parentId == folder && depth < 64) startFolder(f.id, depth + 1);
+        }
+    };
+    std::optional<std::string> snapshotId;
+    for (const auto& item : items.value()) {
+        if (item.kind == Kind::Folder) {
+            startFolder(item.id, 0);
+        } else if (item.kind == Kind::Session) {
+            for (const auto& s : sessions.value()) {
+                if (s.id == item.id) start(s);
+            }
+        } else {
+            snapshotId = item.id;
+        }
+    }
+    // The tab that was in front stays in front; otherwise the first auto session.
+    if (const TabId back = front != kNoId ? front : first; back != kNoId) activateTab(back);
+    if (snapshotId) {
+        if (auto stored = m_manager->getSnapshot(*snapshotId); stored.ok()) {
+            std::string why;
+            if (auto snapshot = workspaceFromJson(stored.value().json, &why)) {
+                report.snapshot = !openSnapshot(std::move(*snapshot), handler).skipped;
+            } else {
+                emit errorOccurred(tr("The snapshot \"%1\" cannot be opened: %2").arg(QString::fromStdString(stored.value().name), QString::fromStdString(why)));
+            }
+        }
+        if (front != kNoId || first != kNoId) setActiveWindow(window);
+    }
+    ST_INFO("workspace", "auto sessions: {} opened, {} already open, snapshot {}", report.sessions, report.alreadyOpen, report.snapshot ? "opened" : "none");
+    return report;
+}
+
 // ---------------------------------------------------------------- shutdown
 
 void WorkspaceController::shutdown() {
@@ -1859,6 +1972,7 @@ void WorkspaceController::shutdown() {
     m_saveTimer.stop();
     m_restoreTimer.stop();
     m_marksTimer.stop();
+    m_slotTimer.stop();
     m_queue.clear();
     m_restoreQueue.clear();
     m_reconnect.clear();

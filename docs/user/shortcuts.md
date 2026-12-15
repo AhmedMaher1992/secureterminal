@@ -31,12 +31,13 @@ taken by a shortcut: they always reach the terminal.
 | Close Window | <kbd>Alt+F4</kbd> |
 | Clone to New Tab | <kbd>Ctrl+Shift+K</kbd> |
 | Full Screen | <kbd>Shift+F11</kbd> |
+| Connect to... | <kbd>Ctrl+Shift+L</kbd> |
 
 <kbd>Ctrl+W</kbd> closes the tab only after its session ended; while it runs, Ctrl+W goes to the program (shells use it
 to delete a word). Commands without a default (logging, transfers, macros, broadcast, serial line) can be given one in
 **Edit > Keyboard Shortcuts...** and are always in the command palette. A shortcut acts on the window it is pressed in.
 
-If you gave one of the keys that are new in 1.1 (New Window, Clone to New Tab, Full Screen) to another command in an earlier
+If you gave one of the keys that are new in 1.1 (New Window, Clone to New Tab, Full Screen, Connect to...) to another command in an earlier
 version, your choice stays and the new command starts without a key.
 
 Mouse: select to copy (with *Copy on Select*, **Edit > Copy on Select**), right-click for the context menu, Ctrl+click

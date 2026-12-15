@@ -77,6 +77,9 @@ struct PaneMarks {
 struct LaunchPolicy {
     int maxConcurrentConnects = 4;
     int restoreIntervalMs = 0;  // delay between launches while restoring (0 = one per event-loop turn)
+    /// A connection that takes longer (a host that does not answer, a prompt nobody has answered yet) no longer counts
+    /// against the limit, so it cannot hold up the others. 0 = it counts until it ends.
+    int slowConnectMs = 3000;
 };
 
 struct RestoreReport {
@@ -88,6 +91,12 @@ struct RestoreReport {
     int panes = 0;
     int missingSessions = 0;       // panes whose saved session no longer exists
     int removedPanes = 0;
+};
+
+struct AutoStartReport {
+    int sessions = 0;        // tabs opened for auto sessions (single ones and those of folders)
+    int alreadyOpen = 0;     // brought back by the restored workspace before
+    bool snapshot = false;   // a snapshot was opened, too
 };
 
 struct MissingSession {
@@ -264,6 +273,11 @@ public:
     RestoreReport restoreWorkspace(const MissingHandler& handler = {});
     /// Opens every window and tab of a snapshot next to what is open (an empty active window is used for the first one).
     RestoreReport openSnapshot(st::workspace::WorkspaceSnapshot snapshot, const MissingHandler& handler = {});
+    /// Opens what is set to open at start (docs/workspace/startup.md). Every tab appears at once; the connections start one
+    /// per event-loop turn, so nothing waits for anything else.
+    AutoStartReport openAutoSessions(const MissingHandler& handler = {});
+    /// Remember the targets of Quick Connect panes that connected (File > Recent Connections).
+    void setRememberRecent(bool on) noexcept { m_rememberRecent = on; }
     /// Stops accepting launches and asks every terminal to stop (non-blocking). Idempotent.
     void shutdown();
     /// Destroys every terminal (after shutdown()). The workspace becomes empty and no signals are emitted.
@@ -374,6 +388,11 @@ private:
     std::unordered_map<st::workspace::PaneId, st::sessions::TabColor> m_colors;
     std::unordered_set<st::workspace::WindowId> m_hiddenWindows;
     int m_idleMinutes = 10;
+    bool m_rememberRecent = true;
+    std::unordered_map<st::workspace::PaneId, std::int64_t> m_connectingSince;
+    QTimer m_slotTimer;
+    void recordRecent(st::workspace::PaneId pane);
+    std::optional<st::workspace::PaneId> openSavedLater(const st::sessions::SavedSession& session);
     std::optional<QPoint> m_nextWindowPosition;
     QTimer m_marksTimer;
     WindowStateSource m_windowState;

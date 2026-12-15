@@ -95,7 +95,8 @@ use" and invalid serial settings are not.
 
 ## Phase 15: tab colour
 
-Schema v12 adds `sessions.tab_color`, one of eight names or empty ([workspace/windows.md](../workspace/windows.md)). Export
+Schema v13 adds `workspace_snapshots`, `auto_start` and `recent_targets` ([workspace/startup.md](../workspace/startup.md)); none
+of them is exported. Schema v12 adds `sessions.tab_color`, one of eight names or empty ([workspace/windows.md](../workspace/windows.md)). Export
 format 4 carries it.
 
 ## Phase 10: macros and buttons

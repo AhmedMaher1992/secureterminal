@@ -1,5 +1,6 @@
 #include "ui/AppStyle.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QIconEngine>
 #include <QPainter>
@@ -74,6 +75,18 @@ private:
 class AppStyle final : public QProxyStyle {
 public:
     using QProxyStyle::QProxyStyle;
+
+    using QProxyStyle::polish;
+    void polish(QWidget* widget) override {
+        QProxyStyle::polish(widget);
+        // Qt gives the button that clears a text field no name; a screen reader would only say "button" (Phase 15, found by
+        // the UI Automation walk of a field with text in it).
+        if (widget->inherits("QLineEditIconButton") && widget->accessibleName().isEmpty()) {
+            const auto* button = qobject_cast<const QToolButton*>(widget);
+            const QAction* action = button != nullptr ? button->defaultAction() : nullptr;
+            if (action != nullptr && action->objectName() == QLatin1String("_q_qlineeditclearaction")) widget->setAccessibleName(tr("Clear"));
+        }
+    }
 
     QIcon standardIcon(StandardPixmap which, const QStyleOption* option, const QWidget* widget) const override {
         // QDockWidget asks for the buttons of a title bar: "close", and "normal" as its float icon.

@@ -47,7 +47,13 @@
 #include "conn/SerialTransport.h"
 #include "ui/AppStyle.h"
 #include "ui/ButtonBar.h"
+#include "ui/AutoStartDialog.h"
 #include "ui/CommandPalette.h"
+#include "ui/ConnectBar.h"
+#include "ui/SnapshotDialogs.h"
+#include "ui/TrayController.h"
+#include "ssh/SshUri.h"
+#include "workspace/WorkspaceState.h"
 #include "ui/DialogRules.h"
 #include "ui/MacroDialogs.h"
 #include "ui/MacroRunner.h"
@@ -405,6 +411,16 @@ void MainWindow::buildActions() {
     addAction(ActionId::CloneWindow, [this, c] { c->clone(activePane(), CloneTo::NewWindow); });
     addAction(ActionId::FullScreen, [this] { setFullScreen(!isFullScreen()); });
     addAction(ActionId::AlwaysOnTop, [this] { setAlwaysOnTop(!m_alwaysOnTop); });
+    addAction(ActionId::FocusConnectBar, [this] { if (m_connectBar != nullptr) m_connectBar->focusField(); });
+    addAction(ActionId::ToggleConnectBar, [this] {
+        if (m_connectBar == nullptr) return;
+        m_connectBar->setVisible(!m_connectBar->isVisible());
+        m_settings.setConnectBarVisible(m_connectBar->isVisible());
+        updateActions();
+    });
+    addAction(ActionId::SaveSnapshot, [this] { saveSnapshot(); });
+    addAction(ActionId::ManageSnapshots, [this] { manageSnapshots(); });
+    action(ActionId::ToggleConnectBar)->setCheckable(true);
     action(ActionId::FullScreen)->setCheckable(true);
     action(ActionId::AlwaysOnTop)->setCheckable(true);
     addAction(ActionId::FocusNextPane, [c] { c->focusNextPane(true); });
@@ -601,8 +617,16 @@ void MainWindow::buildMenus() {
         a->setToolTip(path);
     }
     fileMenu->addAction(action(ActionId::QuickConnect));
+    fileMenu->addAction(action(ActionId::FocusConnectBar));
+    m_recentMenu = fileMenu->addMenu(tr("&Recent Connections"));
+    connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
     m_demoTerminalAction = fileMenu->addAction(tr("New &Demo Terminal (loopback, no shell)"), this, [this] { openLoopbackDemo(); });
     m_demoTerminalAction->setVisible(false);  // diagnostics only (--diagnostics)
+    fileMenu->addSeparator();
+    fileMenu->addAction(action(ActionId::SaveSnapshot));
+    m_snapshotMenu = fileMenu->addMenu(tr("&Open Snapshot"));
+    connect(m_snapshotMenu, &QMenu::aboutToShow, this, &MainWindow::fillSnapshotMenu);
+    fileMenu->addAction(action(ActionId::ManageSnapshots));
     fileMenu->addSeparator();
     fileMenu->addAction(action(ActionId::CloseTab));
     fileMenu->addAction(action(ActionId::ClosePane));
@@ -636,6 +660,8 @@ void MainWindow::buildMenus() {
     auto* viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu->addAction(action(ActionId::FullScreen));
     viewMenu->addAction(action(ActionId::AlwaysOnTop));
+    viewMenu->addSeparator();
+    viewMenu->addAction(action(ActionId::ToggleConnectBar));
 
     auto* tabMenu = menuBar()->addMenu(tr("&Tab"));
     tabMenu->addAction(action(ActionId::NextTab));
@@ -859,6 +885,11 @@ void MainWindow::optionsChanged(const OptionsDialog::Values& values) {
     }
     if (m_buttonBar != nullptr && !m_beforeFullScreen) m_buttonBar->setVisible(values.ui.buttonBarVisible);
     if (m_beforeFullScreen) m_beforeFullScreen->buttonBar = values.ui.buttonBarVisible;
+    if (m_connectBar != nullptr) {
+        m_connectBar->setRecentAllowed(values.ui.rememberRecent);
+        if (m_beforeFullScreen) m_beforeFullScreen->connectBar = values.ui.connectBarVisible;
+        else m_connectBar->setVisible(values.ui.connectBarVisible);
+    }
     if (values.app && m_startupActions[0] != nullptr) {
         // Startup behaviour and the default shell apply to the next start and the next new terminal; the default
         // profile to the next new terminal (open ones keep theirs). The Sessions > Startup menu shows the same value.
@@ -925,6 +956,9 @@ void MainWindow::updateActions() {
     action(ActionId::MovePaneToNewWindow)->setEnabled(multiPane || multiTab);
     for (ActionId id : {ActionId::CloneTab, ActionId::CloneSplit, ActionId::CloneWindow}) action(id)->setEnabled(m_controller->canClone(active));
     action(ActionId::FullScreen)->setChecked(isFullScreen());
+    action(ActionId::ToggleConnectBar)->setChecked(m_connectBar != nullptr && m_connectBar->isVisible());
+    for (ActionId id : {ActionId::FocusConnectBar, ActionId::ToggleConnectBar, ActionId::ManageSnapshots}) action(id)->setEnabled(m_manager != nullptr);
+    action(ActionId::SaveSnapshot)->setEnabled(m_manager != nullptr && !ws.tabs().empty());
     action(ActionId::AlwaysOnTop)->setChecked(m_alwaysOnTop);
     action(ActionId::CloseTab)->setEnabled(any);
     action(ActionId::ClosePane)->setEnabled(any);
@@ -1349,6 +1383,8 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     }
     delete m_buttonBar;  // it observes the previous manager
     m_buttonBar = nullptr;
+    delete m_connectBar;
+    m_connectBar = nullptr;
     delete m_sessionsMenu;
     m_sessionsMenu = nullptr;
     m_startupActions = {};
@@ -1375,6 +1411,22 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
 #endif
     connect(m_browser, &SessionBrowser::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
     m_browser->reload();
+    m_connectBar = new ConnectBar(manager, this);
+    m_connectBar->setRecentAllowed(m_settings.uiOptions().rememberRecent);
+    addToolBar(Qt::TopToolBarArea, m_connectBar);
+    m_connectBar->setVisible(m_settings.uiOptions().connectBarVisible);
+    connect(m_connectBar, &ConnectBar::openSession, this, [this](const QString& id) { openSavedSession(id); });
+    connect(m_connectBar, &ConnectBar::openTarget, this, [this](const st::ssh::SshUri& target) {
+        st::sessions::RecentTarget t;
+        t.host = target.host;
+        t.port = target.port;
+        t.username = target.username.value_or(std::string());
+        openRecent(t);
+    });
+    connect(m_connectBar, &ConnectBar::refused, this, [this](const QString& why) { statusBar()->showMessage(why, 10000); });
+    connect(m_connectBar, &ConnectBar::left, this, [this] {
+        if (auto* v = currentView()) v->setFocus();
+    });
     m_buttonBar = new ButtonBar(manager, *m_controller, this);
     m_buttonBar->setWindow(m_window);
     addToolBar(Qt::TopToolBarArea, m_buttonBar);
@@ -1478,11 +1530,12 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
             }
         });
     }
+    startup->addSeparator();
+    startup->addAction(tr("&Auto Sessions..."), this, &MainWindow::openAutoStartDialog);
 }
 
-RestoreReport MainWindow::restoreWorkspace() {
-    claim();
-    const auto handler = [this](const MissingSession& missing) {
+WorkspaceController::MissingHandler MainWindow::missingSessionHandler() {
+    return [this](const MissingSession& missing) {
         MissingDecision decision;
         QMessageBox box(QMessageBox::Warning, tr("Restore workspace"),
                         tr("The saved session \"%1\" no longer exists. What should happen to its pane?").arg(missing.title), {}, this);
@@ -1504,7 +1557,177 @@ RestoreReport MainWindow::restoreWorkspace() {
         }
         return decision;
     };
-    return m_controller->restoreWorkspace(handler);
+}
+
+RestoreReport MainWindow::restoreWorkspace() {
+    claim();
+    return m_controller->restoreWorkspace(missingSessionHandler());
+}
+
+// -------------------------------------------- snapshots, auto sessions, recent
+
+AutoStartReport MainWindow::openAutoSessions() {
+    claim();
+    const AutoStartReport report = m_controller->openAutoSessions(missingSessionHandler());
+    if (report.sessions > 0) statusBar()->showMessage(tr("%n auto session(s) opened.", nullptr, report.sessions), 8000);
+    return report;
+}
+
+SnapshotContent MainWindow::snapshotContent(bool thisWindowOnly) const {
+    WorkspaceSnapshot all = m_controller->snapshotWorkspace();
+    SnapshotContent out;
+    const Workspace& ws = m_controller->workspace();
+    for (const auto& tab : ws.tabs()) {
+        if (thisWindowOnly && tab->window != m_window) continue;
+        for (PaneId p : ws.paneOrder(tab->id)) {
+            const Pane* pane = ws.pane(p);
+            if (pane != nullptr && pane->kind == PaneKind::Unsaved) ++out.leftOut;
+            else ++out.panes;
+        }
+    }
+    if (thisWindowOnly) {
+        // snapshotWorkspace() leaves out windows without a tab that can be kept: find ours among the rest.
+        std::size_t index = 0;
+        bool found = false;
+        for (const Window& w : ws.windows()) {
+            bool kept = false;
+            for (TabId t : ws.windowTabs(w.id)) kept = kept || ws.snapshotTab(t, true).has_value();
+            if (w.id == m_window) {
+                found = kept;
+                break;
+            }
+            if (kept) ++index;
+        }
+        WorkspaceSnapshot one;
+        if (found) one.windows.push_back(std::move(all.windows[index]));
+        all = std::move(one);
+    }
+    out.windows = static_cast<int>(all.windows.size());
+    out.tabs = all.tabCount();
+    out.json = st::workspace::toJson(all);
+    return out;
+}
+
+void MainWindow::saveSnapshot() {
+    if (m_manager == nullptr) return;
+    SaveSnapshotDialog dialog(*m_manager, [this](bool one) { return snapshotContent(one); }, m_app->windows().size() > 1, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        statusBar()->showMessage(tr("Saved snapshot \"%1\".").arg(QString::fromStdString(dialog.saved().name)), 8000);
+    }
+}
+
+void MainWindow::manageSnapshots() {
+    if (m_manager == nullptr) return;
+    SnapshotManagerDialog dialog(*m_manager, [this](bool one) { return snapshotContent(one); }, this);
+    if (dialog.exec() == QDialog::Accepted && !dialog.chosen().isEmpty()) openSnapshot(dialog.chosen());
+}
+
+RestoreReport MainWindow::openSnapshot(const QString& snapshotId) {
+    RestoreReport report;
+    if (m_manager == nullptr) return report;
+    claim();
+    const auto stored = m_manager->getSnapshot(snapshotId.toStdString());
+    std::string why;
+    auto snapshot = stored.ok() ? st::workspace::workspaceFromJson(stored.value().json, &why) : std::nullopt;
+    if (!snapshot) {
+        report.skipped = true;
+        report.reason = QString::fromStdString(stored.ok() ? why : stored.error().message);
+        statusBar()->showMessage(tr("The snapshot cannot be opened: %1").arg(report.reason), 12000);
+        return report;
+    }
+    report = m_controller->openSnapshot(std::move(*snapshot), missingSessionHandler());
+    const QString name = QString::fromStdString(stored.value().name);
+    if (report.skipped) statusBar()->showMessage(tr("The snapshot \"%1\" cannot be opened: %2").arg(name, report.reason), 12000);
+    else statusBar()->showMessage(tr("Opened snapshot \"%1\".").arg(name), 8000);
+    return report;
+}
+
+void MainWindow::fillSnapshotMenu() {
+    m_snapshotMenu->clear();
+    if (m_manager != nullptr) {
+        if (const auto all = m_manager->listSnapshots(); all.ok()) {
+            for (const auto& s : all.value()) {
+                m_snapshotMenu->addAction(QString::fromStdString(s.name).replace(QLatin1Char('&'), QStringLiteral("&&")), this,
+                                          [this, id = QString::fromStdString(s.id)] { openSnapshot(id); });
+            }
+        }
+    }
+    if (m_snapshotMenu->isEmpty()) m_snapshotMenu->addAction(tr("(no snapshots)"))->setEnabled(false);
+}
+
+void MainWindow::openAutoStartDialog() {
+    if (m_manager == nullptr) return;
+    AutoStartDialog dialog(*m_manager, this);
+    if (dialog.exec() == QDialog::Accepted) statusBar()->showMessage(tr("Auto sessions saved. They open at the next start."), 8000);
+}
+
+void MainWindow::openRecent(const st::sessions::RecentTarget& target) {
+    claim();
+    using st::sessions::Protocol;
+    if (target.protocol == Protocol::Telnet) {
+        st::conn::TelnetConfig config;
+        config.endpoint.host = target.host;
+        config.endpoint.port = static_cast<std::uint16_t>(target.port);
+        m_controller->openTelnet(config);
+    } else if (target.protocol == Protocol::RawTcp) {
+        st::conn::RawTcpConfig config;
+        config.endpoint.host = target.host;
+        config.endpoint.port = static_cast<std::uint16_t>(target.port);
+        m_controller->openRawTcp(config);
+    } else if (target.username.empty()) {
+        const bool v6 = target.host.find(':') != std::string::npos;
+        quickConnect(QStringLiteral("ssh://%1:%2").arg(QString::fromStdString(v6 ? "[" + target.host + "]" : target.host)).arg(target.port));
+    } else {
+        st::ssh::SshSessionConfig config;
+        config.host = target.host;
+        config.port = static_cast<std::uint16_t>(target.port);
+        config.username = target.username;
+        m_controller->openSsh(config);
+    }
+}
+
+void MainWindow::fillRecentMenu() {
+    constexpr std::size_t kShown = 10;
+    m_recentMenu->clear();
+    const bool on = m_settings.uiOptions().rememberRecent;
+    struct Entry {
+        qint64 when;
+        QString text;
+        std::function<void()> open;
+    };
+    std::vector<Entry> entries;
+    if (on && m_manager != nullptr) {
+        const qint64 cleared = m_settings.recentClearedAt();
+        if (const auto sessions = m_manager->listSessions(); sessions.ok()) {
+            for (const auto& s : sessions.value()) {
+                if (!s.enabled || s.lastUsedAt.value_or(0) <= cleared) continue;
+                entries.push_back({*s.lastUsedAt, QString::fromStdString(s.name), [this, id = QString::fromStdString(s.id)] { openSavedSession(id); }});
+            }
+        }
+        if (const auto targets = m_manager->recentTargets(); targets.ok()) {
+            for (const auto& t : targets.value()) {
+                const QString host = QString::fromStdString(t.host);
+                const QString where = t.protocol == st::sessions::Protocol::Ssh ? QStringLiteral("%1@%2").arg(QString::fromStdString(t.username), host)
+                                                                                : QString::fromLatin1(st::sessions::displayName(t.protocol)) + QLatin1Char(' ') + host;
+                const bool usual = (t.protocol == st::sessions::Protocol::Ssh && t.port == 22) || (t.protocol == st::sessions::Protocol::Telnet && t.port == 23);
+                entries.push_back({t.lastUsedAt, usual ? where : QStringLiteral("%1:%2").arg(where).arg(t.port), [this, t] { openRecent(t); }});
+            }
+        }
+        std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.when > b.when; });
+        if (entries.size() > kShown) entries.resize(kShown);
+    }
+    int n = 0;
+    for (auto& e : entries) {
+        ++n;
+        m_recentMenu->addAction(QStringLiteral("%1%2  %3").arg(n < 10 ? QStringLiteral("&") : QString()).arg(n).arg(e.text.replace(QLatin1Char('&'), QStringLiteral("&&"))),
+                                this, [open = std::move(e.open)] { open(); });
+    }
+    if (entries.empty()) m_recentMenu->addAction(on ? tr("(none yet)") : tr("(switched off in Tools > Options)"))->setEnabled(false);
+    m_recentMenu->addSeparator();
+    m_recentMenu->addAction(tr("&Clear Recent List"), this, [this] {
+        m_app->clearRecent();
+        statusBar()->showMessage(tr("The list of recent connections is empty."), 5000);
+    })->setEnabled(!entries.empty());
 }
 
 // ------------------------------------------------------------------- demos
@@ -1707,10 +1930,12 @@ void MainWindow::setAlwaysOnTop(bool on) {
 void MainWindow::setFullScreen(bool on) {
     if (on == isFullScreen()) return;
     if (on) {
-        m_beforeFullScreen = BeforeFullScreen{isMaximized(), m_mainToolBar->isVisible(), m_buttonBar != nullptr && m_buttonBar->isVisible()};
+        m_beforeFullScreen = BeforeFullScreen{isMaximized(), m_mainToolBar->isVisible(), m_buttonBar != nullptr && m_buttonBar->isVisible(),
+                                              m_connectBar != nullptr && m_connectBar->isVisible()};
         menuBar()->hide();
         m_mainToolBar->hide();
         if (m_buttonBar != nullptr) m_buttonBar->hide();
+        if (m_connectBar != nullptr) m_connectBar->hide();
         showFullScreen();
         const QString key = action(ActionId::FullScreen)->shortcut().toString(QKeySequence::NativeText);
         statusBar()->showMessage(key.isEmpty() ? tr("Full screen. The context menu of a tab or terminal leaves it.")
@@ -1724,6 +1949,7 @@ void MainWindow::setFullScreen(bool on) {
         menuBar()->show();
         m_mainToolBar->setVisible(before.mainToolBar);
         if (m_buttonBar != nullptr) m_buttonBar->setVisible(before.buttonBar);
+        if (m_connectBar != nullptr) m_connectBar->setVisible(before.connectBar);
     }
     updateActions();
 }
@@ -1747,11 +1973,17 @@ void MainWindow::changeEvent(QEvent* event) {
     if (m_controller == nullptr) return;
     if (event->type() == QEvent::WindowStateChange) {
         reportVisibility();
+        if (isMinimized() && !m_released && m_app->tray().takesMinimized()) {
+            QTimer::singleShot(0, this, [this] {
+                if (isMinimized()) m_app->tray().hideWindow(*this);
+            });
+        }
         // Windows itself can end full screen (Win+Down): the bars come back then, too.
         if (!isFullScreen() && m_beforeFullScreen && !isMinimized()) {
             menuBar()->show();
             m_mainToolBar->setVisible(m_beforeFullScreen->mainToolBar);
             if (m_buttonBar != nullptr) m_buttonBar->setVisible(m_beforeFullScreen->buttonBar);
+            if (m_connectBar != nullptr) m_connectBar->setVisible(m_beforeFullScreen->connectBar);
             m_beforeFullScreen.reset();
         }
     } else if (event->type() == QEvent::ActivationChange && isActiveWindow()) {
@@ -1812,6 +2044,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         return;
     }
     claim();
+    if (m_app->tray().takesClosed() && !m_app->sessionEnding()) {
+        event->ignore();  // the last window hides in the notification area; Exit ends the application
+        m_app->tray().hideWindow(*this);
+        return;
+    }
     event->setAccepted(m_app->quit());
 }
 

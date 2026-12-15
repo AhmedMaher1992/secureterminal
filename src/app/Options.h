@@ -21,6 +21,10 @@ struct UiOptions {
     int terminalPadding = 4;          // px between terminal text and the pane edges (Phase 12), 0-32
     QString theme = QStringLiteral("system");  // "system" (follow Windows), "light" or "dark" (Phase 15)
     int idleMinutes = 10;             // a connected tab without output for this long shows the idle mark; 0 = never
+    bool connectBarVisible = true;    // the tool bar with one field to connect (Phase 15)
+    bool rememberRecent = true;       // File > Recent Connections; off: nothing is recorded and the list is empty
+    bool minimizeToTray = false;      // minimised windows go to the notification area
+    bool closeToTray = false;         // closing the last window hides it there; Exit ends the application
     QString remoteEditor;             // program for "Edit" in the SFTP browser (Phase 12); empty: the default text editor
 
     friend bool operator==(const UiOptions&, const UiOptions&) = default;

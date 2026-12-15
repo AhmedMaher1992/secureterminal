@@ -122,4 +122,27 @@ std::variant<SshUri, SshUriError> parseSshUri(const std::string& text) {
     return uri;
 }
 
+std::variant<SshUri, SshUriError> parseConnectTarget(const std::string& text) {
+    const auto first = text.find_first_not_of(" \t");
+    if (first == std::string::npos) {
+        return fail("Enter a session name, a host or user@host:port");
+    }
+    const std::string t = text.substr(first, text.find_last_not_of(" \t") - first + 1);
+    if (t.size() > 1024) {
+        return fail("The address is too long");
+    }
+    if (t.find_first_of(" \t") != std::string::npos) {
+        return fail("Not a host: an address contains no blanks, and commands are not accepted here");
+    }
+    const auto scheme = t.find("://");
+    if (scheme == std::string::npos) {
+        return parseSshUri("ssh://" + t);
+    }
+    auto parsed = parseSshUri(t);
+    if (const auto* e = std::get_if<SshUriError>(&parsed); e != nullptr && e->message == "Not an ssh:// URI") {
+        return fail("Only ssh:// addresses can be opened here");
+    }
+    return parsed;
+}
+
 }  // namespace st::ssh

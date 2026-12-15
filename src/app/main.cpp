@@ -292,6 +292,13 @@ int main(int argc, char* argv[]) {
         const auto report = window->restoreWorkspace();  // an explicit --session / ssh:// launch wins over restoring
         opened = !report.skipped;                         // nothing restorable: fall through to the normal start
     }
+    // Phase 15: auto sessions, unless the command line said what to open. They come next to a restored workspace; the
+    // local terminal below opens only when nothing else did.
+    const bool explicitLaunch = parser.isSet(sessionOption) || !positional.isEmpty() || parser.isSet(shellOption) || wantLoopback;
+    if (sessionManager != nullptr && !explicitLaunch) {
+        const auto report = window->openAutoSessions();
+        opened = opened || report.sessions > 0 || report.snapshot;
+    }
     if (!opened && !startLocal) {
         opened = true;  // startup behaviour "no tab": the user opens one from the session browser
     }

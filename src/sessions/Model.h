@@ -351,6 +351,35 @@ inline constexpr std::size_t kMaxButtons = 200;
 [[nodiscard]] const char* toDb(ButtonAction v) noexcept;
 [[nodiscard]] std::optional<ButtonAction> buttonActionFromDb(const std::string& s) noexcept;
 
+/// A named arrangement of windows, tabs and splits (Phase 15, schema v13). `json` belongs to the workspace layer
+/// (workspace/WorkspaceState.h) and by construction holds no secret and no terminal content.
+struct StoredSnapshot {
+    Id id;
+    std::string name;
+    std::string json;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
+inline constexpr std::size_t kMaxSnapshotBytes = 1 << 20;
+
+/// Something that is opened when the application starts (Phase 15).
+struct AutoStartItem {
+    enum class Kind { Session, Folder, Snapshot };
+    Kind kind = Kind::Session;
+    Id id;
+    friend bool operator==(const AutoStartItem&, const AutoStartItem&) = default;
+};
+
+/// A Quick Connect target used lately: where, never how (no password, no key path, no options).
+struct RecentTarget {
+    Protocol protocol = Protocol::Ssh;  // Ssh, Telnet or RawTcp
+    std::string host;
+    int port = 22;
+    std::string username;  // Ssh only
+    Timestamp lastUsedAt = 0;
+};
+inline constexpr int kMaxRecentTargets = 50;
+
 /// Application-wide settings (kept apart from per-session settings).
 struct ApplicationSettings {
     Id defaultProfileId = kDefaultProfileId;

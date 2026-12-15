@@ -1,3 +1,4 @@
+#include "sessions/ManagerInternal.h"
 #include "sessions/SessionManager.h"
 
 #include <algorithm>
@@ -20,19 +21,6 @@ constexpr const char* kLog = "sessions";
 
 Error makeError(ErrorCode code, std::string message) { return Error{code, std::move(message), {}}; }
 
-Error fromStorage(const StorageError& e) {
-    switch (e.kind()) {
-        case ErrorKind::IncompatibleSchema:
-        case ErrorKind::Migration:
-        case ErrorKind::NotADatabase:
-        case ErrorKind::Corrupt: return makeError(ErrorCode::Incompatible, e.what());
-        case ErrorKind::Locked: return makeError(ErrorCode::Storage, std::string("the session database is locked by another process: ") + e.what());
-        case ErrorKind::ReadOnly: return makeError(ErrorCode::Storage, std::string("the session database is read-only: ") + e.what());
-        case ErrorKind::Constraint: return makeError(ErrorCode::Storage, std::string("the change violates a database constraint: ") + e.what());
-        default: return makeError(ErrorCode::Storage, e.what());
-    }
-}
-
 Error validationError(std::vector<Issue> issues) {
     Error e;
     e.code = ErrorCode::Validation;
@@ -50,16 +38,6 @@ Timestamp systemNow() {
 }
 
 }  // namespace
-
-template <class F>
-auto SessionManager::guarded(F&& f) -> decltype(f()) {
-    try {
-        return f();
-    } catch (const StorageError& e) {
-        ST_ERROR(kLog, "storage error ({}): {}", storage::toString(e.kind()), e.what());
-        return fromStorage(e);
-    }
-}
 
 // ------------------------------------------------------------------- open
 
@@ -103,6 +81,7 @@ Result<std::unique_ptr<SessionManager>> SessionManager::open(const std::filesyst
     m->m_buttons = std::make_unique<ButtonRepository>(*m->m_db);
     m->m_settings = std::make_unique<SettingsRepository>(*m->m_db);
     m->m_workspaceState = std::make_unique<WorkspaceStateRepository>(*m->m_db);
+    m->m_startup = std::make_unique<StartupRepository>(*m->m_db);
     m->m_credentialRecords = std::make_unique<CredentialRepository>(*m->m_db);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     ST_INFO(kLog, "session database ready: schema v{} (migrated from v{}), journal {}, SQLite {}, {} ms", m->m_schemaVersion,

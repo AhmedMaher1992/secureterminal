@@ -16,6 +16,11 @@ constexpr auto kBroadcast = "confirmations/broadcastWarning";
 constexpr auto kPadding = "terminal/padding";
 constexpr auto kRemoteEditor = "sftp/editor";
 constexpr auto kTheme = "window/theme";
+constexpr auto kConnectBar = "connectBar/visible";
+constexpr auto kRecent = "recent/enabled";
+constexpr auto kRecentCleared = "recent/clearedAt";
+constexpr auto kTrayMinimize = "window/minimizeToTray";
+constexpr auto kTrayClose = "window/closeToTray";
 constexpr auto kIdleMinutes = "tabs/idleMinutes";
 }  // namespace
 
@@ -55,6 +60,10 @@ UiOptions Settings::uiOptions() const {
     if (ok && padding >= 0 && padding <= 32) o.terminalPadding = padding;  // a hand-edited value out of range keeps the default
     o.remoteEditor = m_settings.value(kRemoteEditor).toString();
     if (const QString theme = m_settings.value(kTheme).toString(); theme == QLatin1String("light") || theme == QLatin1String("dark")) o.theme = theme;
+    o.connectBarVisible = m_settings.value(kConnectBar, o.connectBarVisible).toBool();
+    o.rememberRecent = m_settings.value(kRecent, o.rememberRecent).toBool();
+    o.minimizeToTray = m_settings.value(kTrayMinimize, o.minimizeToTray).toBool();
+    o.closeToTray = m_settings.value(kTrayClose, o.closeToTray).toBool();
     const int idle = m_settings.value(kIdleMinutes, o.idleMinutes).toInt(&ok);
     if (ok && idle >= 0 && idle <= 24 * 60) o.idleMinutes = idle;
     return o;
@@ -71,10 +80,17 @@ void Settings::setUiOptions(const UiOptions& o) {
     m_settings.setValue(kPadding, o.terminalPadding);
     m_settings.setValue(kRemoteEditor, o.remoteEditor);
     m_settings.setValue(kTheme, o.theme);
+    m_settings.setValue(kConnectBar, o.connectBarVisible);
+    m_settings.setValue(kRecent, o.rememberRecent);
+    m_settings.setValue(kTrayMinimize, o.minimizeToTray);
+    m_settings.setValue(kTrayClose, o.closeToTray);
     m_settings.setValue(kIdleMinutes, o.idleMinutes);
 }
 
 void Settings::setButtonBarVisible(bool visible) { m_settings.setValue(kButtonBar, visible); }
+void Settings::setConnectBarVisible(bool visible) { m_settings.setValue(kConnectBar, visible); }
+qint64 Settings::recentClearedAt() const { return m_settings.value(kRecentCleared, 0).toLongLong(); }
+void Settings::setRecentClearedAt(qint64 when) { m_settings.setValue(kRecentCleared, when); }
 void Settings::setZmodemAutoDetect(bool on) { m_settings.setValue(kZmodem, on); }
 void Settings::setConfirmMultilinePaste(bool on) { m_settings.setValue(kPaste, on); }
 void Settings::setWarnBeforeBroadcast(bool on) { m_settings.setValue(kBroadcast, on); }
