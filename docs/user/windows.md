@@ -51,6 +51,7 @@ one window.
 | ! | new output since you last looked at the tab |
 | Clock | connected, but no output for 10 minutes (set the time in **Tools > Options...**, *Mark a tab as idle after*) |
 | Padlock | the session is locked |
+| Sheet of paper | a [scratchpad](locking.md#scratchpad); it has no connection |
 
 The tooltip says the same in words. A saved session can also give its tabs a colour: choose *Tab colour* in the session
 editor.

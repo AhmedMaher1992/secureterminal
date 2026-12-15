@@ -210,7 +210,7 @@ private slots:
         QCOMPARE(panel().selected().size(), size_t(2));
         QMenu menu;
         panel().fillMenu(&menu);
-        QCOMPARE(texts(&menu), (QStringList{QStringLiteral("&Show"), QStringLiteral("&Disconnect"), QStringLiteral("&Reconnect"), QStringLiteral("&Close")}));
+        QCOMPARE(texts(&menu), (QStringList{QStringLiteral("&Show"), QStringLiteral("&Disconnect"), QStringLiteral("&Reconnect"), QStringLiteral("&Close"), QStringLiteral("&Lock...")}));
         QVERIFY(!menu.actions().front()->isEnabled());  // several rows cannot be shown at once
         panel().disconnectSelected();
         QTRY_VERIFY(!c().canDisconnect(panes[0]) && !c().canDisconnect(panes[2]));

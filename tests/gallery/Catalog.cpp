@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QCheckBox>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -32,6 +33,8 @@
 #include "ssh_fixture.h"
 #include "ui/AboutDialog.h"
 #include "ui/ActiveSessionsPanel.h"
+#include "ui/LockService.h"
+#include "ui/Scratchpad.h"
 #include "ui/BulkEditDialog.h"
 #include "ui/CredentialSetsDialog.h"
 #include "ui/DelimitedImportDialog.h"
@@ -896,6 +899,64 @@ std::vector<Entry> entries() {
             st::ui::DelimitedImportDialog(QStringLiteral("hosts.csv"), csv, SavedSession{}, &env.window()).exec();
         });
     });
+    // Phase 15 part 5.
+    add(QStringLiteral("lock-dialog"), QStringLiteral("File > Lock Session..."), true, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        return modal([&env] { env.window().openLockDialog(st::ui::LockScope::Pane); });
+    });
+    const auto lockAndWait = [](Env& env, st::ui::LockScope scope, bool hide) {
+        auto& c = env.window().controller();
+        bool done = false;
+        const auto ready = [&done](const QString&) { done = true; };
+        if (scope == st::ui::LockScope::Pane) c.locks().lockPanes({c.workspace().activePane()}, st::security::SecureString("gallery"), hide, ready);
+        else c.locks().lockWindow(env.window().windowId(), st::security::SecureString("gallery"), hide, ready);
+        waitFor([&done] { return done; }, 10000);
+        settle(300);
+    };
+    const auto unlockAgain = [](Env& env, st::ui::LockScope scope) {
+        auto& c = env.window().controller();
+        bool done = false;
+        c.locks().unlock(scope, scope == st::ui::LockScope::Pane ? c.workspace().activePane() : env.window().windowId(), st::security::SecureString("gallery"),
+                         [&done](const QString&) { done = true; });
+        waitFor([&done] { return done; }, 10000);
+        settle(300);
+    };
+    add(QStringLiteral("locked-pane"), QStringLiteral("A locked pane next to an open one"), false, [lockAndWait](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        lockAndWait(env, st::ui::LockScope::Pane, true);
+        return &env.window();
+    });
+    out.back().close = [unlockAgain](Env& env) { unlockAgain(env, st::ui::LockScope::Pane); };
+    add(QStringLiteral("locked-window"), QStringLiteral("A locked window, output hidden"), false, [lockAndWait](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        lockAndWait(env, st::ui::LockScope::Window, true);
+        return &env.window();
+    });
+    out.back().close = [unlockAgain](Env& env) { unlockAgain(env, st::ui::LockScope::Window); };
+    add(QStringLiteral("locked-window-readable"), QStringLiteral("A locked window whose output can be read"), false, [lockAndWait](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        lockAndWait(env, st::ui::LockScope::Window, false);
+        return &env.window();
+    });
+    out.back().close = [unlockAgain](Env& env) { unlockAgain(env, st::ui::LockScope::Window); };
+    add(QStringLiteral("scratchpad"), QStringLiteral("Scratchpad with its find bar"), false, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        const auto pane = env.window().controller().openScratchpad();
+        if (!pane) return nullptr;
+        st::ui::Scratchpad* pad = env.window().controller().scratchpad(*pane);
+        pad->editor()->setPlainText(QStringLiteral("# Release night\n\nsystemctl status app\njournalctl -u app --since today\n\nRoll back: deploy --version 1.4.1\n"));
+        pad->openFind();
+        pad->findEdit()->setText(QStringLiteral("app"));
+        (void)pad->findNext();
+        settle(200);
+        return &env.window();
+    });
+    out.back().close = [](Env& env) {
+        auto& c = env.window().controller();
+        if (st::ui::Scratchpad* pad = c.scratchpad(c.workspace().activePane())) pad->askUnsaved = [] { return st::ui::Scratchpad::Answer::Discard; };
+        c.closePane(c.workspace().activePane());
+        settle(200);
+    };
     add(QStringLiteral("profiles"), QStringLiteral("Sessions > Terminal Profiles..."), true, [](Env& env) -> QWidget* {
         QAction* a = env.menuAction(QStringLiteral("Sessions > Terminal Profiles..."));
         return a != nullptr ? modal([a] { a->trigger(); }) : nullptr;

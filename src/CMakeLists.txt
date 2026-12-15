@@ -8,7 +8,7 @@ st_apply_compiler_settings(st_common)
 
 add_library(st_security STATIC security/HostKeyStore.cpp security/HostKeyStore.h security/SecureString.h security/Sha1.cpp security/Sha1.h
     security/CredentialStore.h security/CredentialStore.cpp security/InMemoryCredentialStore.cpp
-    security/InMemoryCredentialStore.h)
+    security/InMemoryCredentialStore.h security/PasswordLock.cpp security/PasswordLock.h)
 target_include_directories(st_security PUBLIC ${ST_SRC_DIR})
 st_apply_compiler_settings(st_security)
 
@@ -75,6 +75,8 @@ add_library(st_platform_windows STATIC
     platform/windows/PrivateFile.h
     platform/windows/PuttyRegistry.cpp
     platform/windows/PuttyRegistry.h
+    platform/windows/SlowHash.cpp
+    platform/windows/SlowHash.h
     platform/windows/WindowsCredentialStore.cpp
     platform/windows/WindowsCredentialStore.h
     platform/windows/WinError.h
@@ -82,7 +84,7 @@ add_library(st_platform_windows STATIC
     platform/windows/VirtualFileDrag.cpp
     platform/windows/VirtualFileDrag.h)
 target_include_directories(st_platform_windows PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32 ole32 shell32 shlwapi uuid)
+target_link_libraries(st_platform_windows PUBLIC st_common st_security advapi32 bcrypt ole32 shell32 shlwapi uuid)
 st_apply_compiler_settings(st_platform_windows)
 
 # Local shells: portable command-line/environment/discovery logic plus the Qt transport.
@@ -381,6 +383,12 @@ add_library(st_ui STATIC
     ui/WorkspaceTabBar.h
     ui/ConnectBar.cpp
     ui/ConnectBar.h
+    ui/Scratchpad.cpp
+    ui/Scratchpad.h
+    ui/LockService.cpp
+    ui/LockService.h
+    ui/LockWidgets.cpp
+    ui/LockWidgets.h
     ui/ActiveSessionsPanel.cpp
     ui/ActiveSessionsPanel.h
     ui/BulkEditDialog.cpp

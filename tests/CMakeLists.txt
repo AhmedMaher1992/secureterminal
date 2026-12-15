@@ -440,6 +440,13 @@ st_add_test(test_session_sets st_sessions)
 st_add_test(test_manager_ui st_ui st_sessions st_app st_conn st_xfer)
 set_tests_properties(test_manager_ui PROPERTIES TIMEOUT 600)
 set_property(TEST test_manager_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+# Phase 15: locking (what is refused, what is hidden, the password).
+st_add_test(test_lock st_ui st_sessions st_app st_conn st_xfer st_platform_windows)
+set_tests_properties(test_lock PROPERTIES TIMEOUT 600)
+set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+st_add_test(test_scratchpad st_ui st_sessions st_app)
+set_tests_properties(test_scratchpad PROPERTIES TIMEOUT 600)
+set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 # Phase 15: marks and themes (readable dock buttons and arrows in both colour schemes).
 st_add_test(test_theme_ui st_ui st_sessions st_app st_conn st_xfer)
 target_include_directories(test_theme_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -453,6 +460,8 @@ if(ST_HAVE_SSH)
     set_property(TEST test_windows_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_startup_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_manager_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
 endif()
 
 # Phase 12 part 3.1: crash records of the real application (diagnostics-only crash switch).

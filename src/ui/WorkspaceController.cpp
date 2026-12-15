@@ -23,6 +23,7 @@
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveTerminal.h"
 #include "ui/LogonRunner.h"
+#include "ui/Scratchpad.h"
 #include "ui/MacroRecorder.h"
 #include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
@@ -64,7 +65,7 @@ bool isSensitivePrompt(const st::terminal::TerminalSession& session) {
 bool secretInputNow(ActiveTerminal& t) { return t.secretInput().check(isSensitivePrompt(*t.session())); }
 }  // namespace
 
-WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent) {
+WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent), m_locks(std::make_unique<LockService>(*this)) {
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(kSaveDelayMs);
     connect(&m_saveTimer, &QTimer::timeout, this, [this] { saveWorkspace(); });
@@ -149,7 +150,12 @@ std::optional<st::ssh::SshSessionConfig> WorkspaceController::unsavedSshConfig(P
     return it->second.ssh;
 }
 
-QString WorkspaceController::tabTitle(TabId tab) const { return QString::fromStdString(m_ws.displayTitle(tab)); }
+QString WorkspaceController::tabTitle(TabId tab) const {
+    const Tab* t = m_ws.tab(tab);
+    // A title that a program has set is output: while that is hidden, the tab shows what the user knows it by.
+    if (t != nullptr && !t->customTitle && isOutputHidden(t->activePane)) return paneName(t->activePane);
+    return QString::fromStdString(m_ws.displayTitle(tab));
+}
 
 int WorkspaceController::connectingCount() const {
     int n = 0;
@@ -171,7 +177,68 @@ void WorkspaceController::markDirty() {
 
 // ------------------------------------------------------------- terminals
 
+Scratchpad* WorkspaceController::scratchpad(PaneId pane) const {
+    const auto it = m_pads.find(pane);
+    return it != m_pads.end() ? it->second.data() : nullptr;
+}
+
+QWidget* WorkspaceController::paneWidget(PaneId pane) const {
+    if (Scratchpad* pad = scratchpad(pane)) return pad;
+    const ActiveTerminal* t = terminal(pane);
+    return t != nullptr ? t->view() : nullptr;
+}
+
+std::optional<PaneId> WorkspaceController::openScratchpad(const QString& file, Placement placement) {
+    Pane seed;
+    seed.kind = PaneKind::Scratchpad;
+    seed.localSpec = toStd(file);
+    seed.title = toStd(tr("Scratchpad"));
+    return place(std::move(seed), placement, {});
+}
+
+void WorkspaceController::createScratchpad(PaneId pane) {
+    auto* pad = new Scratchpad;
+    m_pads[pane] = pad;
+    m_activity[pane] = {};
+    m_activity[pane].marks.document = true;
+    m_paneInfo[pane] = {};
+    if (Pane* p = m_ws.pane(pane); p != nullptr && !p->localSpec.empty()) {
+        QString why;
+        if (!pad->openFile(QString::fromStdString(p->localSpec), &why)) {
+            emit errorOccurred(tr("%1: %2").arg(QString::fromStdString(p->localSpec), why));
+            p->localSpec.clear();
+        }
+    }
+    const auto show = [this, pane] {
+        const Scratchpad* s = scratchpad(pane);
+        Pane* p = m_ws.pane(pane);
+        if (s == nullptr || p == nullptr) return;
+        p->title = toStd(s->title());
+        p->localSpec = toStd(s->path());
+        emit tabAppearanceChanged(p->tab);
+        markDirty();
+    };
+    connect(pad, &Scratchpad::titleChanged, this, show);
+    connect(pad, &Scratchpad::focused, this, [this, pane] { focusPane(pane); });
+    show();
+    if (isLocked(pane)) updateLock(pane);
+}
+
+bool WorkspaceController::confirmCloseScratchpads() {
+    const auto pads = m_pads;  // a question can close one
+    for (const auto& [pane, pad] : pads) {
+        if (!pad || !pad->isModified()) continue;
+        focusPane(pane);  // the question is about what is in front
+        if (!pad->confirmClose()) return false;
+    }
+    return true;
+}
+
 void WorkspaceController::createTerminalFor(PaneId pane) {
+    if (const Pane* s = m_ws.pane(pane); s != nullptr && s->kind == PaneKind::Scratchpad) {
+        createScratchpad(pane);
+        return;
+    }
     const Pane* p = m_ws.pane(pane);
     TerminalProfile profile;
     bool resolved = false;
@@ -221,9 +288,12 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
         });
     });
     connect(term->view(), &TerminalView::contextMenuOpening, this, [this, pane](QMenu* menu) { emit paneMenuRequested(pane, menu); });
-    connect(term->view(), &TerminalView::startLoggingRequested, this, [this, pane] { emit loggingRequested(pane, LogCommand::Start); });
-    connect(term->view(), &TerminalView::toggleLoggingPauseRequested, this, [this, pane] { emit loggingRequested(pane, LogCommand::TogglePause); });
-    connect(term->view(), &TerminalView::stopLoggingRequested, this, [this, pane] { emit loggingRequested(pane, LogCommand::Stop); });
+    const auto logging = [this, pane](LogCommand command) {
+        if (!refuse(pane)) emit loggingRequested(pane, command);
+    };
+    connect(term->view(), &TerminalView::startLoggingRequested, this, [logging] { logging(LogCommand::Start); });
+    connect(term->view(), &TerminalView::toggleLoggingPauseRequested, this, [logging] { logging(LogCommand::TogglePause); });
+    connect(term->view(), &TerminalView::stopLoggingRequested, this, [logging] { logging(LogCommand::Stop); });
     if (m_transferDialogsFactory) term->transfer()->setDialogs(m_transferDialogsFactory(pane));
     m_terminals[pane] = std::move(term);
     m_activity[pane] = {};
@@ -236,6 +306,7 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
             m_paneInfo[pane].target = QString::fromStdString(st::sessions::endpointOf(s.value()));
         }
     }
+    if (isLocked(pane)) updateLock(pane);
 }
 
 void WorkspaceController::setTransferDialogs(TerminalTransferDialogs dialogs) {
@@ -272,6 +343,10 @@ void WorkspaceController::destroyTerminal(PaneId pane) {
     m_connectingSince.erase(pane);
     m_broadcastPanes.erase(pane);
     if (m_broadcastPanes.empty() && m_broadcastMode == BroadcastMode::SelectedPanes) setBroadcastMode(BroadcastMode::Disabled);
+    if (const auto pad = m_pads.find(pane); pad != m_pads.end()) {
+        delete pad->second.data();
+        m_pads.erase(pad);
+    }
     const auto it = m_terminals.find(pane);
     if (it == m_terminals.end()) {
         return;
@@ -342,8 +417,16 @@ std::optional<PaneId> WorkspaceController::place(Pane seed, Placement placement,
         emit errorOccurred(tr("The application is shutting down."));
         return std::nullopt;
     }
+    if (windowLockScope(m_ws.activeWindowId()) != LockScope::None) {
+        emit errorOccurred(tr("The window is locked."));
+        return std::nullopt;
+    }
     if (m_ws.tabs().empty() || m_ws.activePane() == kNoId) {
         placement = Placement::NewTab;
+    }
+    if (placement == Placement::CurrentPane) {
+        if (refuse(m_ws.activePane())) return std::nullopt;  // it would end that session
+        if (Scratchpad* pad = scratchpad(m_ws.activePane()); pad != nullptr && !pad->confirmClose()) return std::nullopt;
     }
     PaneId id = kNoId;
     TabId tab = kNoId;
@@ -575,7 +658,7 @@ bool WorkspaceController::offersShellChoice(PaneId pane) const {
 
 bool WorkspaceController::switchShell(PaneId pane, const QString& spec) {
     Pane* p = m_ws.pane(pane);
-    if (p == nullptr || p->kind != PaneKind::LocalShell || terminal(pane) == nullptr || m_shuttingDown) return false;
+    if (p == nullptr || p->kind != PaneKind::LocalShell || terminal(pane) == nullptr || m_shuttingDown || refuse(pane)) return false;
     const auto shell = resolveShell(spec);
     if (!shell) {
         emit errorOccurred(tr("Shell '%1' is not installed or could not be found.").arg(spec));
@@ -857,7 +940,7 @@ std::vector<std::pair<PaneId, QString>> WorkspaceController::livePanes() const {
             ++n;
             const Pane* p = m_ws.pane(id);
             const ActiveTerminal* t = terminal(id);
-            if (p == nullptr || t == nullptr || !isLive(p->status)) continue;
+            if (p == nullptr || t == nullptr || !isLive(p->status) || isLocked(id)) continue;
             QString title = tabTitle(tab->id);
             if (panes.size() > 1) title += tr(" (pane %1: %2)").arg(n).arg(t->title());
             if (m_ws.windows().size() > 1) title += tr(" - window %1").arg(windowNumber(tab->window));
@@ -872,12 +955,14 @@ QString WorkspaceController::paneName(PaneId pane) const {
     if (info != m_paneInfo.end() && !info->second.name.isEmpty()) return info->second.name;
     const Pane* p = m_ws.pane(pane);
     if (p == nullptr) return {};
+    if (isOutputHidden(pane)) return paneTarget(pane).isEmpty() ? tr("Session") : paneTarget(pane);  // the title comes from the program
     return p->title.empty() ? tabTitle(p->tab) : QString::fromStdString(p->title);
 }
 
 QString WorkspaceController::paneTarget(PaneId pane) const {
     const Pane* p = m_ws.pane(pane);
     if (p == nullptr) return {};
+    if (p->kind == PaneKind::Scratchpad) return QString::fromStdString(p->localSpec);
     if (p->kind == PaneKind::LocalShell) return p->localSpec.empty() ? tr("local shell") : QString::fromStdString(p->localSpec);
     if (const auto info = m_paneInfo.find(pane); info != m_paneInfo.end() && !info->second.target.isEmpty()) return info->second.target;
     const auto origin = m_origins.find(pane);
@@ -912,7 +997,7 @@ qint64 WorkspaceController::connectedSeconds(PaneId pane) const {
 
 bool WorkspaceController::canDisconnect(PaneId pane) const {
     const ActiveTerminal* t = terminal(pane);
-    if (t == nullptr || m_shuttingDown) return false;
+    if (t == nullptr || m_shuttingDown || isLocked(pane)) return false;
     if (isLive(t->status()) || isConnecting(t->status()) || t->status() == PaneStatus::Queued) return true;
     const ReconnectScheduler* s = reconnectScheduler(pane);
     return s != nullptr && (s->phase() == ReconnectScheduler::Phase::Waiting || s->phase() == ReconnectScheduler::Phase::Asking);
@@ -938,6 +1023,10 @@ int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::v
         auto refuse = [&](const QString& why) {
             if (refused != nullptr) refused->push_back(why);
         };
+        if (p != nullptr && isLocked(pane)) {
+            refuse(tr("%1: locked").arg(tabTitle(p->tab)));
+            continue;
+        }
         if (p == nullptr || t == nullptr || !isLive(p->status) || t->transport() == nullptr) {
             refuse(tr("%1: not connected").arg(p != nullptr ? tabTitle(p->tab) : tr("pane")));
             continue;
@@ -1003,6 +1092,10 @@ int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, c
     for (PaneId pane : targets) {
         const Pane* p = m_ws.pane(pane);
         ActiveTerminal* t = terminal(pane);
+        if (p != nullptr && isLocked(pane)) {
+            if (refused != nullptr) refused->push_back(tr("%1: locked").arg(tabTitle(p->tab)));
+            continue;
+        }
         if (p == nullptr || t == nullptr || !isLive(p->status)) {
             if (refused != nullptr) refused->push_back(tr("%1: not connected").arg(p != nullptr ? tabTitle(p->tab) : tr("pane")));
             continue;
@@ -1019,7 +1112,7 @@ int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, c
 
 bool WorkspaceController::startRecording(PaneId pane) {
     const Pane* p = m_ws.pane(pane);
-    if (m_recorder || p == nullptr || terminal(pane) == nullptr || !isLive(p->status)) return false;
+    if (m_recorder || p == nullptr || terminal(pane) == nullptr || !isLive(p->status) || refuse(pane)) return false;
     m_recorder = std::make_unique<MacroRecorder>();
     m_recordingPane = pane;
     ST_INFO("macro", "recording typed input of pane {}", pane);
@@ -1119,7 +1212,7 @@ void WorkspaceController::reconnectInPlace(PaneId pane) {
 
 bool WorkspaceController::canReconnect(PaneId pane) const {
     const Pane* p = m_ws.pane(pane);
-    if (p == nullptr || terminal(pane) == nullptr || m_shuttingDown) {
+    if (p == nullptr || terminal(pane) == nullptr || m_shuttingDown || isLocked(pane)) {
         return false;
     }
     if (p->kind != PaneKind::Unsaved) {
@@ -1168,12 +1261,12 @@ std::vector<PaneId> WorkspaceController::broadcastTargets(PaneId source) const {
             break;
     }
     std::unordered_set<PaneId> unique;
-    targets.erase(std::remove_if(targets.begin(), targets.end(), [&unique](PaneId id) { return !unique.insert(id).second; }), targets.end());
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [&](PaneId id) { return isLocked(id) || !unique.insert(id).second; }), targets.end());
     return targets;
 }
 
 void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& bytes) {
-    if (bytes.isEmpty()) return;
+    if (bytes.isEmpty() || refuse(source)) return;
     ActiveTerminal* sourceTerminal = terminal(source);
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
@@ -1207,7 +1300,7 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
 }
 
 void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
-    if (text.isEmpty()) return;
+    if (text.isEmpty() || refuse(source)) return;
     ActiveTerminal* sourceTerminal = terminal(source);
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
@@ -1263,6 +1356,10 @@ bool WorkspaceController::reconnect(PaneId pane) {
 
 std::optional<WindowId> WorkspaceController::openWindow() {
     if (m_shuttingDown) return std::nullopt;
+    if (m_allLock.lock) {
+        emit errorOccurred(tr("All windows are locked."));
+        return std::nullopt;
+    }
     syncViewed();
     const auto id = m_ws.addWindow();
     if (!id) return std::nullopt;
@@ -1275,9 +1372,18 @@ std::optional<WindowId> WorkspaceController::openWindow() {
 
 void WorkspaceController::closeWindow(WindowId window) {
     if (m_ws.window(window) == nullptr) return;
+    if (windowLockScope(window) != LockScope::None) {
+        emit errorOccurred(tr("The window is locked."));
+        return;
+    }
     closeAllTabs(window);
+    if (m_ws.activeTabId(window) != kNoId) {  // locked sessions stay, and the window with them
+        emit message(tr("The window stays open: a session in it is locked, or a scratchpad has changes."));
+        return;
+    }
     if (!m_ws.removeWindow(window)) return;  // the only window stays
     m_hiddenWindows.erase(window);
+    m_windowLocks.erase(window);
     ST_INFO("workspace", "window {} closed", window);
     emit windowClosed(window);
     emit activeWindowChanged(m_ws.activeWindowId());
@@ -1322,7 +1428,10 @@ std::optional<std::size_t> position(std::optional<int> index) {
 
 bool WorkspaceController::moveTabToWindow(TabId tab, WindowId window, std::optional<int> index) {
     const Tab* t = m_ws.tab(tab);
-    if (t == nullptr || m_shuttingDown) return false;
+    if (t == nullptr || m_shuttingDown || tabLocked(tab) || windowLockScope(window) != LockScope::None) {
+        if (t != nullptr && !m_shuttingDown) emit errorOccurred(tr("A locked session cannot be moved."));
+        return false;
+    }
     const WindowId from = t->window;
     syncViewed();
     if (!m_ws.moveTabToWindow(tab, window, position(index))) return false;
@@ -1336,13 +1445,17 @@ bool WorkspaceController::moveTabToWindow(TabId tab, WindowId window, std::optio
 bool WorkspaceController::moveTabToNewWindow(TabId tab) {
     const Tab* t = m_ws.tab(tab);
     if (t == nullptr || m_ws.windowTabs(t->window).size() < 2) return false;  // alone in its window: nothing would change
+    if (tabLocked(tab)) {
+        emit errorOccurred(tr("A locked session cannot be moved."));
+        return false;
+    }
     const auto window = openWindow();
     return window && moveTabToWindow(tab, *window);
 }
 
 bool WorkspaceController::movePaneToNewTab(PaneId pane, WindowId window, std::optional<int> index) {
     const WindowId from = m_ws.windowOfPane(pane);
-    if (from == kNoId || m_shuttingDown) return false;
+    if (from == kNoId || m_shuttingDown || refuse(pane) || windowLockScope(window != kNoId ? window : from) != LockScope::None) return false;
     syncViewed();
     const auto move = m_ws.movePaneToNewTab(pane, window != kNoId ? window : from, position(index));
     if (!move) return false;
@@ -1370,7 +1483,7 @@ bool WorkspaceController::movePaneToNewWindow(PaneId pane) {
 
 bool WorkspaceController::movePaneNextTo(PaneId pane, PaneId target, SplitDirection direction, bool before) {
     const WindowId from = m_ws.windowOfPane(pane);
-    if (from == kNoId || m_shuttingDown || pane == target) return false;
+    if (from == kNoId || m_shuttingDown || pane == target || refuse(pane) || windowLockScope(m_ws.windowOfPane(target)) != LockScope::None) return false;
     syncViewed();
     const auto move = m_ws.movePaneNextTo(pane, target, direction, before);
     if (!move) {
@@ -1394,7 +1507,7 @@ bool WorkspaceController::movePaneNextTo(PaneId pane, PaneId target, SplitDirect
 
 bool WorkspaceController::canClone(PaneId pane) const {
     const Pane* p = m_ws.pane(pane);
-    if (p == nullptr || m_shuttingDown) return false;
+    if (p == nullptr || m_shuttingDown || isLocked(pane) || p->kind == PaneKind::Scratchpad) return false;
     if (p->kind != PaneKind::Unsaved) return true;
     const auto it = m_origins.find(pane);
     return it != m_origins.end() && (it->second.ssh || it->second.telnet || it->second.raw || it->second.serial);
@@ -1446,6 +1559,110 @@ bool WorkspaceController::isViewed(PaneId pane) const {
     return t != nullptr && m_ws.activeTabId(t->window) == t->id && m_hiddenWindows.count(t->window) == 0;
 }
 
+// ---------------------------------------------------------------- locks
+
+LockScope WorkspaceController::windowLockScope(WindowId window) const {
+    if (m_allLock.lock) return LockScope::All;
+    return m_windowLocks.count(window) != 0 ? LockScope::Window : LockScope::None;
+}
+
+bool WorkspaceController::isWindowOutputHidden(WindowId window) const {
+    if (m_allLock.lock && m_allLock.hideOutput) return true;
+    const auto it = m_windowLocks.find(window);
+    return it != m_windowLocks.end() && it->second.hideOutput;
+}
+
+LockScope WorkspaceController::lockScope(PaneId pane) const {
+    if (!hasLocks()) return LockScope::None;
+    const LockScope outer = windowLockScope(m_ws.windowOfPane(pane));
+    if (outer != LockScope::None) return outer;
+    return m_paneLocks.count(pane) != 0 ? LockScope::Pane : LockScope::None;
+}
+
+bool WorkspaceController::isOutputHidden(PaneId pane) const {
+    if (!hasLocks()) return false;
+    const auto own = m_paneLocks.find(pane);
+    return isWindowOutputHidden(m_ws.windowOfPane(pane)) || (own != m_paneLocks.end() && own->second.hideOutput);
+}
+
+bool WorkspaceController::tabLocked(TabId tab) const {
+    if (!hasLocks()) return false;
+    const auto panes = m_ws.paneOrder(tab);
+    return std::any_of(panes.begin(), panes.end(), [this](PaneId p) { return isLocked(p); });
+}
+
+bool WorkspaceController::refuse(PaneId pane) {
+    if (!isLocked(pane)) return false;
+    emit message(tr("This session is locked."));
+    return true;
+}
+
+void WorkspaceController::applyPaneLock(PaneId pane, const LockPtr& lock, bool hideOutput) {
+    if (m_ws.pane(pane) == nullptr || m_paneLocks.count(pane) != 0) return;  // gone, or locked already: never replaced
+    m_paneLocks[pane] = {lock, hideOutput};
+    ST_INFO("lock", "pane {} locked", pane);
+    updateLocks();
+}
+
+void WorkspaceController::applyWindowLock(WindowId window, const LockPtr& lock, bool hideOutput) {
+    if (m_ws.window(window) == nullptr || m_windowLocks.count(window) != 0) return;
+    m_windowLocks[window] = {lock, hideOutput};
+    ST_INFO("lock", "window {} locked", window);
+    updateLocks();
+}
+
+void WorkspaceController::applyLockAll(const LockPtr& lock, bool hideOutput) {
+    if (m_allLock.lock) return;
+    m_allLock = {lock, hideOutput};
+    ST_INFO("lock", "all windows locked");
+    updateLocks();
+}
+
+WorkspaceController::LockPtr WorkspaceController::lockFor(LockScope scope, std::uint64_t id) const {
+    if (scope == LockScope::All) return m_allLock.lock;
+    const auto& from = scope == LockScope::Window ? m_windowLocks : m_paneLocks;
+    const auto it = from.find(id);
+    return scope != LockScope::None && it != from.end() ? it->second.lock : nullptr;
+}
+
+void WorkspaceController::releaseLock(LockScope scope, std::uint64_t id, const LockPtr& lock) {
+    if (lockFor(scope, id) != lock) return;
+    if (scope == LockScope::All) m_allLock = {};
+    else if (scope == LockScope::Window) m_windowLocks.erase(id);
+    else m_paneLocks.erase(id);
+    ST_INFO("lock", "unlocked ({})", scope == LockScope::All ? "all windows" : scope == LockScope::Window ? "a window" : "a pane");
+    updateLocks();
+}
+
+void WorkspaceController::updateLocks() {
+    for (const auto& [pane, term] : m_terminals) updateLock(pane);
+    for (const auto& [pane, pad] : m_pads) updateLock(pane);
+    emit locksChanged();
+}
+
+// Brings what belongs to the pane in line with its locks.
+void WorkspaceController::updateLock(PaneId pane) {
+    ActiveTerminal* t = terminal(pane);
+    const Pane* p = m_ws.pane(pane);
+    Scratchpad* pad = scratchpad(pane);
+    if ((t == nullptr && pad == nullptr) || p == nullptr) return;
+    const bool locked = isLocked(pane);
+    const bool hidden = isOutputHidden(pane);
+    if (pad != nullptr) pad->setLocked(locked, hidden);
+    else t->view()->setLock(hidden ? TerminalView::Lock::Hidden : locked ? TerminalView::Lock::ReadOnly : TerminalView::Lock::None);
+    if (t != nullptr) t->transfer()->setAutoDetect(m_transferAutoDetect && !locked);  // an offer would be a question over the locked pane
+    if (locked) {
+        cancelMacro(pane, tr("stopped: the session was locked."));
+        if (m_recordingPane == pane) (void)stopRecording();
+    }
+    auto& marks = m_activity[pane].marks;
+    if (marks.locked != locked) {
+        marks.locked = locked;
+        emit paneMarksChanged(pane);
+    }
+    emit tabAppearanceChanged(p->tab);  // the title can have changed, too
+}
+
 PaneMarks WorkspaceController::marks(PaneId pane) const {
     const auto it = m_activity.find(pane);
     return it != m_activity.end() ? it->second.marks : PaneMarks{};
@@ -1453,12 +1670,14 @@ PaneMarks WorkspaceController::marks(PaneId pane) const {
 
 PaneMarks WorkspaceController::tabMarks(TabId tab) const {
     PaneMarks out;
+    out.document = true;
     bool allIdle = true;
     int idle = 0;
     for (PaneId id : m_ws.paneOrder(tab)) {
         const PaneMarks m = marks(id);
         out.newOutput |= m.newOutput;
         out.locked |= m.locked;
+        out.document = out.document && m.document;
         const Pane* p = m_ws.pane(id);
         if (p == nullptr || p->status != PaneStatus::Running) continue;
         allIdle = allIdle && m.idleMinutes > 0;
@@ -1556,7 +1775,7 @@ void WorkspaceController::rememberClosedTab(TabId tab) {
 
 void WorkspaceController::closePane(PaneId pane) {
     const Pane* p = m_ws.pane(pane);
-    if (p == nullptr) {
+    if (p == nullptr || refuse(pane)) {
         return;
     }
     const TabId tab = p->tab;
@@ -1564,6 +1783,8 @@ void WorkspaceController::closePane(PaneId pane) {
         closeTab(tab);
         return;
     }
+    if (Scratchpad* pad = scratchpad(pane); pad != nullptr && !pad->confirmClose()) return;
+    if (m_ws.pane(pane) == nullptr) return;  // something else closed it during the question
     const PaneId previousActive = m_ws.tab(tab)->activePane;
     const auto result = m_ws.closePane(pane);
     if (!result) {
@@ -1587,6 +1808,14 @@ void WorkspaceController::closeTab(TabId tab) {
     if (m_ws.tab(tab) == nullptr) {
         return;
     }
+    if (tabLocked(tab)) {
+        emit errorOccurred(tr("The tab stays open: a session in it is locked."));
+        return;
+    }
+    for (PaneId pane : m_ws.paneOrder(tab)) {
+        if (Scratchpad* pad = scratchpad(pane); pad != nullptr && !pad->confirmClose()) return;
+    }
+    if (m_ws.tab(tab) == nullptr) return;  // something else closed it during the question
     rememberClosedTab(tab);
     const WindowId window = m_ws.tab(tab)->window;
     const auto removed = m_ws.closeTab(tab);
@@ -1753,6 +1982,10 @@ void WorkspaceController::focusNextPane(bool forward) {
 }
 
 void WorkspaceController::renameTab(TabId tab, const QString& title) {
+    if (tabLocked(tab)) {
+        emit message(tr("This session is locked."));
+        return;
+    }
     std::optional<std::string> t;
     if (!title.trimmed().isEmpty()) {
         t = toStd(title.trimmed().left(256));
@@ -1876,6 +2109,11 @@ RestoreReport WorkspaceController::restoreWorkspace(const MissingHandler& handle
 RestoreReport WorkspaceController::openSnapshot(WorkspaceSnapshot snapshot, const MissingHandler& handler) {
     RestoreReport report;
     report.attempted = true;
+    if (windowLockScope(m_ws.activeWindowId()) != LockScope::None) {
+        report.skipped = true;
+        report.reason = tr("The window is locked.");
+        return report;
+    }
     std::unordered_set<std::string> known;
     bool haveList = false;
     if (auto list = m_manager->listSessions(); list.ok()) {

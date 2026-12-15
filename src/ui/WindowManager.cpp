@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QMessageBox>
 #include <QScreen>
 #include <QStyleHints>
 #include <QTimer>
@@ -137,6 +138,7 @@ void WindowManager::setSessionManager(st::sessions::SessionManager* manager) {
 void WindowManager::cancelTransfer(std::uint64_t id) {
     const auto it = m_transferPanes.find(id);
     if (it == m_transferPanes.end()) return;
+    if (m_controller->isLocked(it->second)) return;
     ActiveTerminal* term = m_controller->terminal(it->second);
     if (term != nullptr && term->transfer()->progress().id == id) term->transfer()->cancel();
 }
@@ -245,6 +247,17 @@ void WindowManager::applyOptions(const OptionsDialog::Values& values) {
 
 bool WindowManager::quit() {
     if (m_quitting) return true;
+    // A locked session cannot be ended from here (docs/security/locking.md); signing out of Windows is never held up.
+    if (m_controller->hasLocks() && !m_sessionEnding) {
+        MainWindow* w = activeWindow();
+        if (w != nullptr && !w->isVisible()) m_tray->showWindow(*w);
+        auto* box = new QMessageBox(QMessageBox::Information, tr("SecureTerminal is locked"), tr("Unlock the locked sessions and windows first. Until then SecureTerminal cannot be closed."),
+                                    QMessageBox::Ok, w);
+        box->setObjectName(QStringLiteral("lockedQuit"));
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->open();
+        return false;
+    }
 #ifdef ST_HAVE_SSH
     // Phase 13: edited remote files with changes that were not uploaded are never dropped silently. Ask first (the box
     // is not modal for the application); quit() runs again when the answer allows it.
@@ -260,6 +273,11 @@ bool WindowManager::quit() {
         return false;
     }
 #endif
+    // Text in scratchpads that was not saved. When Windows ends the session nothing is held up, and it is lost.
+    if (!m_sessionEnding && !m_controller->confirmCloseScratchpads()) {
+        m_editsDecided = false;
+        return false;
+    }
     m_quitting = true;
     if (const MainWindow* w = activeWindow()) w->storeLayout();
     // 1. save the layout (every window) and stop accepting launches, 2. ask every terminal to stop (non-blocking),

@@ -124,6 +124,12 @@ void uiaWalk(QWidget* w, const QString& name, QTextStream& report) {
         }
         break;
     }
+    // Phase 15: what a lock hides must be out of reach from outside, too. ST_GALLERY_FORBID adds a text, to see the check fail.
+    QStringList hidden;
+    if (name == QStringLiteral("locked-pane")) hidden << QStringLiteral("nightly build");
+    if (name == QStringLiteral("locked-window")) hidden << QStringLiteral("nightly build") << QStringLiteral("User Access Verification") << QStringLiteral("app-server");
+    if (const QString more = qEnvironmentVariable("ST_GALLERY_FORBID"); !more.isEmpty()) hidden << more;
+    for (const QString& t : hidden) args << QStringLiteral("--forbid-text") << t;
     QProcess walker;
     walker.start(QStringLiteral(ST_UIA_WALK), args);
     walker.waitForStarted(10000);

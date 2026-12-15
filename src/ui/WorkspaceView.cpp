@@ -26,6 +26,8 @@
 #include "ui/TabMarks.h"
 #include "ui/TabTitle.h"
 #include "ui/WorkspaceController.h"
+#include "ui/LockWidgets.h"
+#include "ui/Scratchpad.h"
 #include "ui/WorkspaceDrag.h"
 #include "ui/WorkspaceTabBar.h"
 #include "ui/terminal/TerminalView.h"
@@ -301,6 +303,20 @@ void PaneFrame::releaseTerminalView() {
         m_view->setParent(nullptr);
     }
     m_view = nullptr;
+    if (m_pad && m_pad->parentWidget() == this) {
+        m_pad->hide();
+        m_pad->setParent(nullptr);
+    }
+    m_pad = nullptr;
+}
+
+void PaneFrame::setPadWidget(QWidget* pad) {
+    if (m_pad == pad) return;
+    m_pad = pad;
+    if (pad != nullptr) {
+        layout()->addWidget(pad);
+        pad->show();
+    }
 }
 
 void PaneFrame::setShellChoices(const std::vector<std::pair<QString, QString>>& choices, bool show) {
@@ -392,6 +408,37 @@ void PaneFrame::setActive(bool active, bool showBorder) {
     m_header->setActive(active);
 }
 
+void PaneFrame::setLock(WorkspaceController& controller, bool locked, bool panel, bool hidden, const QString& name) {
+    for (QWidget* bar : {static_cast<QWidget*>(m_reconnectBar), m_logonBar, m_macroBar, m_recordBar, m_shellBar}) bar->setEnabled(!locked);
+    if (m_lockPanel != nullptr && (!panel || hidden != m_lockHidden)) {
+        m_lockPanel->hide();
+        m_lockPanel->deleteLater();
+        m_lockPanel = nullptr;
+    }
+    m_lockHidden = panel && hidden;
+    // The terminal goes before the panel comes: sharing the space with it, even for a moment, would be a new terminal size,
+    // which the server is told.
+    const bool hadFocus = (m_view && m_view->hasFocus()) || (m_pad && m_pad->isAncestorOf(QApplication::focusWidget()));
+    if (m_lockHidden) {
+        if (m_view) m_view->hide();
+        if (m_pad) m_pad->hide();
+    }
+    if (panel && m_lockPanel == nullptr) {
+        m_lockPanel = new LockPanel(controller, LockScope::Pane, m_pane, !hidden, this);
+        auto* box = static_cast<QVBoxLayout*>(layout());
+        if (hidden) box->addWidget(m_lockPanel, 1);
+        else box->insertWidget(1, m_lockPanel);  // below the header
+        m_lockPanel->show();
+    }
+    if (m_lockPanel != nullptr) m_lockPanel->setText(hidden ? tr("%1 is locked.\nThe connection stays open.").arg(name) : tr("Locked"));
+    if (!m_lockHidden) {
+        if (m_view) m_view->show();
+        if (m_pad) m_pad->show();
+    } else if (hadFocus) {
+        m_lockPanel->setFocus();
+    }
+}
+
 void PaneFrame::paintEvent(QPaintEvent* event) {
     QFrame::paintEvent(event);
     if (m_active && m_border) {
@@ -473,6 +520,12 @@ WorkspaceView::WorkspaceView(WorkspaceController& controller, QWidget* parent, W
         updateHeader(pane);
     });
     connect(&m_controller, &WorkspaceController::paneMarksChanged, this, &WorkspaceView::updateHeader);
+    connect(&m_controller, &WorkspaceController::locksChanged, this, [this] {
+        for (const auto& [pane, frame] : m_frames) {
+            updateLock(pane);
+            updateHeader(pane);
+        }
+    });
     connect(&m_controller, &WorkspaceController::tabWindowChanged, this, [this](TabId tab, WindowId from, WindowId to) {
         if (from == m_window) removePage(tab);  // lets go of the terminals: they live on in the other window
         if (to == m_window) onTabAdded(tab);
@@ -631,6 +684,7 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         if (const ActiveTerminal* t = m_controller.terminal(node.pane)) {
             frame->setTerminalView(t->view());
         }
+        if (Scratchpad* pad = m_controller.scratchpad(node.pane)) frame->setPadWidget(pad);
         frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
         frame->setLogonRunner(m_controller.logonRunner(node.pane));
         frame->setMacroRunner(m_controller.macroRunner(node.pane));
@@ -658,6 +712,7 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
             frame->setAgentForwarding(t->agentForwardingActive(), t->agentRequests());
             frame->setCleartext(t->unencrypted(), t->securityNote());
         }
+        updateLock(node.pane);
         return frame;
     }
     auto* splitter = new QSplitter(node.direction == SplitDirection::Horizontal ? Qt::Vertical : Qt::Horizontal);
@@ -746,8 +801,18 @@ void WorkspaceView::updateHeader(PaneId pane) {
     PaneFrame* f = frameFor(pane);
     const Pane* p = m_controller.workspace().pane(pane);
     if (f == nullptr || p == nullptr) return;
-    const QString title = p->title.empty() ? tr("Terminal") : shortTabTitle(QString::fromStdString(p->title));
+    const QString title = m_controller.isOutputHidden(pane) ? m_controller.paneName(pane)  // the title comes from the program
+                          : p->title.empty()               ? tr("Terminal")
+                                                           : shortTabTitle(QString::fromStdString(p->title));
     f->header()->setContent(title, p->status, m_controller.marks(pane), tabColorValue(m_controller.paneColor(pane)));
+}
+
+void WorkspaceView::updateLock(PaneId pane) {
+    PaneFrame* f = frameFor(pane);
+    if (f == nullptr) return;
+    const LockScope scope = m_controller.lockScope(pane);
+    // Under a lock of the window, the window shows how to unlock it.
+    f->setLock(m_controller, scope != LockScope::None, scope == LockScope::Pane, m_controller.isOutputHidden(pane), m_controller.paneName(pane));
 }
 
 void WorkspaceView::updateAppearance(TabId tab) {

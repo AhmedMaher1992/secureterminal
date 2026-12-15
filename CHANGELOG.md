@@ -18,6 +18,9 @@
 * **Active Sessions**: a list of every open session in every window, to find, show, disconnect, reconnect and close them.
 * **Edit several sessions** at once, with a preview and undo, and a **default session** for new ones.
 * **Credential sets**: a user name and password that several sessions share, stored only in the Windows credential store.
+* **Locking**: lock a session, a window or everything with a password. Connections stay up, nobody can type or close, and the
+  output can be hidden. It does not replace locking Windows.
+* **Scratchpad**: a tab for notes and text files. Only the path of a saved file is remembered, never the text.
 * **Imports** from CSV files, PuTTY and SecureCRT's XML export. Passwords are never imported.
 
 ### Changed

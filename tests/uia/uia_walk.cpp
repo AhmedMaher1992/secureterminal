@@ -2,6 +2,7 @@
 // a screen reader sees it, and reports what an assistive technology would miss.
 //
 //   st_uia_walk --hwnd <hex> --name <entry> [--focusables <file>] [--expect-text <text>]
+//               [--forbid-text <text>]...
 //
 // For every element: control type, name, automation id, class, framework, keyboard focusable, enabled, offscreen,
 // bounding rectangle, and whether the Text pattern is available. Problems reported (one line each, "PROBLEM <kind>"):
@@ -12,6 +13,8 @@
 //                  physical screen pixels) for which no keyboard-focusable UIA element with the same top-left corner and
 //                  height (and no greater width) exists
 //   terminal-text  (with --expect-text) no element exposes that text through the Text pattern
+//   hidden-text    (with --forbid-text, Phase 15) an element exposes that text, in its name or through the Text pattern,
+//                  although it is hidden by a lock
 // The walker runs in its own process because UI Automation calls into the window's own (GUI) thread; that thread
 // must keep processing messages while the walk runs (the gallery waits with its event loop running).
 #include <windows.h>
@@ -143,12 +146,14 @@ struct Focusable {
 int wmain(int argc, wchar_t** argv) {
     HWND hwnd = nullptr;
     std::string entry = "window", focusFile, expectText;
+    std::vector<std::string> forbidden;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::wstring a = argv[i];
         if (a == L"--hwnd") hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::wcstoull(argv[i + 1], nullptr, 16)));
         else if (a == L"--name") entry = utf8(argv[i + 1]);
         else if (a == L"--focusables") focusFile = utf8(argv[i + 1]);
         else if (a == L"--expect-text") expectText = utf8(argv[i + 1]);
+        else if (a == L"--forbid-text") forbidden.push_back(utf8(argv[i + 1]));
     }
     if (hwnd == nullptr || !IsWindow(hwnd)) {
         std::printf("ERROR %s: no such window\n", entry.c_str());
@@ -213,7 +218,7 @@ int wmain(int argc, wchar_t** argv) {
         if (SUCCEEDED(it.e->GetCachedPropertyValue(UIA_IsTextPatternAvailablePropertyId, &textAvailable)) && textAvailable.vt == VT_BOOL) {
             el.text = textAvailable.boolVal != VARIANT_FALSE;
         }
-        if (el.text && !expectText.empty()) {
+        if (el.text && (!expectText.empty() || !forbidden.empty())) {
             Com<IUIAutomationTextPattern> pattern;
             if (SUCCEEDED(it.e->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(pattern.put()))) && pattern) {
                 Com<IUIAutomationTextRange> range;
@@ -296,6 +301,16 @@ int wmain(int argc, wchar_t** argv) {
             ++problems;
         } else {
             std::printf("TERMINAL-TEXT %s: exposed through the Text pattern\n", entry.c_str());
+        }
+    }
+    for (const std::string& text : forbidden) {
+        int shown = 0;
+        for (const Element& el : elements) shown += el.textContent.find(text) != std::string::npos || el.name.find(text) != std::string::npos ? 1 : 0;
+        if (shown > 0) {
+            std::printf("PROBLEM hidden-text %s: %d element(s) expose \"%s\"\n", entry.c_str(), shown, text.c_str());
+            ++problems;
+        } else {
+            std::printf("HIDDEN-TEXT %s: \"%s\" is exposed nowhere\n", entry.c_str(), text.c_str());
         }
     }
     std::printf("SUMMARY %s %zu elements, %d problems\n", entry.c_str(), elements.size(), problems);

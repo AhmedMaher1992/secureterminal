@@ -27,7 +27,8 @@ enum class ActionId {
     TransferCancel,
     MacroRecord, MacroStopRecording, MacroCancel, MacroManage, ToggleButtonBar,
     NewWindow, CloseWindow, MoveTabToNewWindow, MovePaneToNewTab, MovePaneToNewWindow, CloneTab, CloneSplit, CloneWindow,
-    FullScreen, AlwaysOnTop, FocusConnectBar, ToggleConnectBar, SaveSnapshot, ManageSnapshots, ToggleActiveSessions
+    FullScreen, AlwaysOnTop, FocusConnectBar, ToggleConnectBar, SaveSnapshot, ManageSnapshots, ToggleActiveSessions,
+    LockSession, LockWindow, LockAll, NewScratchpad, OpenScratchpad, SaveScratchpadAs
 };
 
 struct ActionDef {

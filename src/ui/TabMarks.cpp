@@ -44,9 +44,10 @@ public:
     void paint(QPainter* painter, const QRect& rect, QIcon::Mode, QIcon::State) override {
         const qreal side = rect.height();
         QRectF box(rect.left(), rect.top(), side, side);
-        drawState(*painter, box, m_status);
         painter->save();
         painter->setPen(QApplication::palette().color(QPalette::WindowText));
+        if (m_marks.document) drawMark(*painter, box, Mark::Document);
+        else drawState(*painter, box, m_status);
         const auto next = [&](bool show, Mark mark) {
             if (!show) return;
             box.translate(side, 0);
@@ -125,6 +126,12 @@ void drawMark(QPainter& painter, const QRectF& rect, Mark mark) {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     switch (mark) {
+        case Mark::Document:
+            painter.setPen(QPen(colour, 1.4 * unit, Qt::SolidLine, Qt::RoundCap));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(QRectF(at(-4, -5.2), at(4, 5.2)));
+            for (const qreal y : {-2.2, 0.2, 2.6}) painter.drawLine(at(-2, y), at(2, y));
+            break;
         case Mark::NewOutput:
             painter.setPen(QPen(colour, 2.4 * unit, Qt::SolidLine, Qt::RoundCap));
             painter.drawLine(at(0, -4.5), at(0, 1));
@@ -161,7 +168,7 @@ int markSlots(const PaneMarks& m) { return 1 + (m.newOutput ? 1 : 0) + (m.idleMi
 QIcon marksIcon(PaneStatus status, const PaneMarks& marks) { return QIcon(new MarksIconEngine(status, marks)); }
 
 QString marksText(PaneStatus status, const PaneMarks& marks, TabColor color) {
-    QStringList parts{QString::fromLatin1(st::workspace::toString(status))};
+    QStringList parts{marks.document ? tr("Text") : QString::fromLatin1(st::workspace::toString(status))};
     if (marks.newOutput) parts << tr("new output");
     if (marks.idleMinutes > 0) parts << tr("idle for %1 minutes").arg(marks.idleMinutes);
     if (marks.locked) parts << tr("locked");

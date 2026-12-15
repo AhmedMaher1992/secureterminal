@@ -45,7 +45,8 @@ enum class PaneStatus {
 enum class PaneKind {
     Unsaved,     // Quick Connect, loopback demo, anything not reproducible from stored data
     Saved,       // launched from a saved session (savedSessionId)
-    LocalShell   // a local shell by spec ("" = the configured default); contains no secrets
+    LocalShell,   // a local shell by spec ("" = the configured default); contains no secrets
+    Scratchpad   // a text editor; localSpec is the path of its file (empty: never saved)
 };
 
 struct Pane {

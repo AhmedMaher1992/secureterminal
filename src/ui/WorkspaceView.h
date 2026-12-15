@@ -19,6 +19,7 @@ class QSplitter;
 namespace st::ui {
 
 class TerminalView;
+class LockPanel;
 class WorkspaceTabBar;
 class ReconnectBar;
 class ReconnectScheduler;
@@ -74,6 +75,9 @@ public:
     [[nodiscard]] bool isActive() const noexcept { return m_active; }
     [[nodiscard]] TerminalView* terminalView() const noexcept { return m_view; }
     void setTerminalView(TerminalView* view);
+    /// A scratchpad instead of a terminal.
+    void setPadWidget(QWidget* pad);
+    [[nodiscard]] QWidget* padWidget() const noexcept { return m_pad; }
     /// Lets go of the view (no parent, hidden) so it outlives this frame: the pane is shown somewhere else now.
     void releaseTerminalView();
     [[nodiscard]] PaneHeader* header() const noexcept { return m_header; }
@@ -105,6 +109,10 @@ public:
     [[nodiscard]] QComboBox* shellChoice() const noexcept { return m_shellChoice; }
     [[nodiscard]] QPushButton* shellStart() const noexcept { return m_shellStart; }
     void setActive(bool active, bool showBorder);
+    /// docs/security/locking.md. `panel`: the pane has a lock of its own, so it shows the way to unlock it: instead of the
+    /// terminal when `hidden`, else as a strip above it. `locked`: by any lock; the bars above the terminal do nothing then.
+    void setLock(WorkspaceController& controller, bool locked, bool panel, bool hidden, const QString& name);
+    [[nodiscard]] LockPanel* lockPanel() const noexcept { return m_lockPanel; }
 
 signals:
     void stopRecordingRequested();
@@ -123,6 +131,7 @@ private:
     st::workspace::PaneId m_pane;
     st::workspace::TabId m_tab;
     QPointer<TerminalView> m_view;
+    QPointer<QWidget> m_pad;
     ReconnectBar* m_reconnectBar = nullptr;
     QLabel* m_agentIndicator = nullptr;
     QLabel* m_cleartextIndicator = nullptr;
@@ -145,6 +154,8 @@ private:
     bool m_active = false;
     bool m_border = false;
     PaneHeader* m_header = nullptr;
+    LockPanel* m_lockPanel = nullptr;
+    bool m_lockHidden = false;
     QWidget* m_dropMark = nullptr;  // covers the half a dropped pane would get
     void showDropMark(const std::optional<DropSide>& side);
 };
@@ -185,6 +196,7 @@ private:
     [[nodiscard]] bool shows(st::workspace::TabId tab) const;
     void removePage(st::workspace::TabId tab);
     void updateHeader(st::workspace::PaneId pane);
+    void updateLock(st::workspace::PaneId pane);
     void onTabAdded(st::workspace::TabId tab);
     void onShellChosen(const QString& spec);
     void onTabRemoved(st::workspace::TabId tab);

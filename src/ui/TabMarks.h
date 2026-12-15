@@ -19,8 +19,8 @@ namespace st::ui {
 /// The connection state as a shape: filled disc (connected), half disc (connecting), ring (ended), cross (failed), dots
 /// (waiting).
 void drawState(QPainter& painter, const QRectF& rect, st::workspace::PaneStatus status);
-enum class Mark { NewOutput, Idle, Locked };
-/// New output: "!"; idle: a clock; locked: a padlock. In the painter's pen colour.
+enum class Mark { NewOutput, Idle, Locked, Document };
+/// New output: "!"; idle: a clock; locked: a padlock; document: a sheet with lines, in place of a state. In the painter's pen colour.
 void drawMark(QPainter& painter, const QRectF& rect, Mark mark);
 
 /// The state, followed by the marks that apply, side by side. `actualSize` is as wide as the marks need, at most

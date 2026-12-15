@@ -241,7 +241,7 @@ std::int64_t TerminalView::topLine() const {
 }
 
 QString TerminalView::visibleText() const {
-    if (m_session == nullptr) return {};
+    if (m_session == nullptr || m_lock == Lock::Hidden) return {};
     const auto& term = m_session->terminal();
     std::vector<st::term::Cell> scratch;
     std::string out;
@@ -378,7 +378,7 @@ void TerminalView::scrollToBottom() { setScrollOffset(0); }
 void TerminalView::scrollLines(int lines) { setScrollOffset(m_scrollOffset + lines); }
 
 void TerminalView::openSearch() {
-    if (m_session == nullptr || m_searchBar == nullptr) return;
+    if (m_session == nullptr || m_searchBar == nullptr || m_lock == Lock::Hidden) return;
     m_searchBar->adjustSize();
     m_searchBar->move(std::max(0, viewport()->width() - m_searchBar->width() - 12), 10);
     m_searchBar->show();
@@ -418,7 +418,7 @@ bool TerminalView::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void TerminalView::startSearch(TerminalSearchProvider::Direction direction) {
-    if (m_session == nullptr || m_searchEdit == nullptr || !m_searchBar->isVisible()) return;
+    if (m_session == nullptr || m_searchEdit == nullptr || !m_searchBar->isVisible() || m_lock == Lock::Hidden) return;
     const QString query = m_searchEdit->text();
     m_searchTimer.stop();
     m_searchProvider.cancel();
@@ -576,8 +576,32 @@ void TerminalView::onBlinkTimer() {
 
 // ------------------------------------------------------------------ painting
 
+void TerminalView::setLock(Lock lock) {
+    if (m_lock == lock) return;
+    m_lock = lock;
+    if (lock != Lock::None) {
+        m_selecting = false;
+        m_pressedButton = -1;
+        updateLinkHover(QPoint(-1, -1), Qt::NoModifier);
+    }
+    if (lock == Lock::Hidden) {
+        closeSearch();
+        if (m_session != nullptr) m_session->clearSelection();
+        m_accessibleText.clear();
+    }
+    viewport()->update();
+    if (QAccessible::isActive()) {
+        QAccessibleEvent changed(this, QAccessible::DescriptionChanged);  // "Locked; the output is hidden."
+        QAccessible::updateAccessibility(&changed);
+    }
+}
+
 void TerminalView::paintEvent(QPaintEvent* event) {
     QPainter painter(viewport());
+    if (m_lock == Lock::Hidden) {  // also for a picture of the view itself
+        painter.fillRect(event->rect(), QColor::fromRgba(m_renderer->palette().background));
+        return;
+    }
     ++m_paintedFrames;
     FrameParams frame;
     if (m_session != nullptr) {
@@ -676,6 +700,10 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     // The customisable bindings come first (ShortcutRegistry); the fixed conventions below (Ctrl+C with a selection,
     // Ctrl+Insert, Ctrl+V, Shift+Insert) are not editable and always work.
     const auto command = st::ui::viewCommandFor(*event);
+    if (m_lock == Lock::Hidden) {
+        event->accept();
+        return;
+    }
     if (command == st::ui::ActionId::Find) {
         openSearch();
     } else if (command == st::ui::ActionId::Copy) {
@@ -702,6 +730,8 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
         scrollLines(1 << 30);
     } else if (shift && !ctrl && key == Qt::Key_End) {
         scrollToBottom();
+    } else if (m_lock != Lock::None) {
+        // Only reading, scrolling and copying.
     } else if (ctrl && (key == Qt::Key_Plus || key == Qt::Key_Equal || key == Qt::Key_Minus || key == Qt::Key_0)) {
         TerminalFontConfig font = m_renderer->fontConfig();
         font.pointSize = key == Qt::Key_0 ? 11.0 : std::clamp(font.pointSize + (key == Qt::Key_Minus ? -1.0 : 1.0), 6.0, 48.0);
@@ -718,7 +748,7 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
 }
 
 void TerminalView::inputMethodEvent(QInputMethodEvent* event) {
-    if (m_session != nullptr && !event->commitString().isEmpty()) {
+    if (m_session != nullptr && m_lock == Lock::None && !event->commitString().isEmpty()) {
         scrollToBottom();
         sendKeyboardInput(event->commitString().toUtf8());
     }
@@ -736,7 +766,7 @@ QVariant TerminalView::inputMethodQuery(Qt::InputMethodQuery query) const {
 
 void TerminalView::focusInEvent(QFocusEvent* event) {
     QAbstractScrollArea::focusInEvent(event);
-    if (m_session != nullptr) {
+    if (m_session != nullptr && m_lock == Lock::None) {  // a focus report is input, too
         m_session->sendFocus(true);
     }
     restartCursorBlink();
@@ -745,7 +775,7 @@ void TerminalView::focusInEvent(QFocusEvent* event) {
 void TerminalView::focusOutEvent(QFocusEvent* event) {
     QAbstractScrollArea::focusOutEvent(event);
     if (m_session != nullptr) {
-        m_session->sendFocus(false);
+        if (m_lock == Lock::None) m_session->sendFocus(false);
         const auto& term = m_session->terminal();
         updateRow(static_cast<int>(term.screenTopLine() + term.cursor().row - topLine()));
     }
@@ -792,7 +822,7 @@ std::vector<std::pair<qsizetype, qsizetype>> TerminalView::findUrls(const QStrin
 }
 
 std::optional<TerminalView::LinkHit> TerminalView::linkAt(const QPoint& pos) const {
-    if (m_session == nullptr || !m_linksEnabled || pos.y() < m_padding) {
+    if (m_session == nullptr || !m_linksEnabled || pos.y() < m_padding || m_lock != Lock::None) {
         return std::nullopt;
     }
     const st::term::Terminal& term = m_session->terminal();
@@ -908,7 +938,7 @@ LinePoint TerminalView::pointAt(const QPoint& pos, bool clampRows) const {
 }
 
 bool TerminalView::mouseReportingActive(Qt::KeyboardModifiers modifiers) const {
-    return m_session != nullptr && m_scrollOffset == 0 && (modifiers & Qt::ShiftModifier) == 0 &&
+    return m_session != nullptr && m_lock == Lock::None && m_scrollOffset == 0 && (modifiers & Qt::ShiftModifier) == 0 &&
            m_session->terminal().inputModes().mouse != st::term::MouseTracking::None;
 }
 
@@ -925,11 +955,11 @@ st::term::MouseEvent TerminalView::mouseEventAt(const QMouseEvent& e, MouseActio
 
 void TerminalView::mousePressEvent(QMouseEvent* event) {
     setFocus(Qt::MouseFocusReason);
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock == Lock::Hidden) {
         return;
     }
     // Ctrl+click on a link takes precedence over selection and mouse reporting; elsewhere Ctrl+click is unchanged.
-    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier) != 0 &&
+    if (event->button() == Qt::LeftButton && m_lock == Lock::None && (event->modifiers() & Qt::ControlModifier) != 0 &&
         activateLinkAt(event->position().toPoint())) {
         return;
     }
@@ -968,7 +998,7 @@ void TerminalView::mousePressEvent(QMouseEvent* event) {
 }
 
 void TerminalView::mouseDoubleClickEvent(QMouseEvent* event) {
-    if (m_session == nullptr || event->button() != Qt::LeftButton || mouseReportingActive(event->modifiers())) {
+    if (m_session == nullptr || m_lock == Lock::Hidden || event->button() != Qt::LeftButton || mouseReportingActive(event->modifiers())) {
         mousePressEvent(event);
         return;
     }
@@ -981,10 +1011,10 @@ void TerminalView::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 
 void TerminalView::mouseMoveEvent(QMouseEvent* event) {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock == Lock::Hidden) {
         return;
     }
-    updateLinkHover(event->position().toPoint(), event->modifiers());
+    if (m_lock == Lock::None) updateLinkHover(event->position().toPoint(), event->modifiers());
     if (m_selecting && (event->buttons() & Qt::LeftButton) != 0) {
         const QPoint pos = event->position().toPoint();
         if (pos.y() < 0) {
@@ -1024,11 +1054,12 @@ void TerminalView::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void TerminalView::wheelEvent(QWheelEvent* event) {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock == Lock::Hidden) {
         return;
     }
     const int delta = event->angleDelta().y();
     if ((event->modifiers() & Qt::ControlModifier) != 0 && delta != 0) {
+        if (m_lock != Lock::None) return;  // another font size is another terminal size, which the server is told
         TerminalFontConfig font = m_renderer->fontConfig();
         font.pointSize = std::clamp(font.pointSize + (delta > 0 ? 1.0 : -1.0), 6.0, 48.0);
         setFontConfig(font);
@@ -1063,7 +1094,7 @@ void TerminalView::wheelEvent(QWheelEvent* event) {
 // ----------------------------------------------------------------- clipboard
 
 void TerminalView::copySelection() {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock == Lock::Hidden) {
         return;
     }
     const QString text = m_session->selectedText();
@@ -1073,7 +1104,7 @@ void TerminalView::copySelection() {
 }
 
 void TerminalView::paste() {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock != Lock::None) {
         return;
     }
     const QString text = QGuiApplication::clipboard()->text();
@@ -1094,12 +1125,13 @@ void TerminalView::paste() {
 }
 
 void TerminalView::sendKeyboardInput(const QByteArray& bytes) {
+    if (m_lock != Lock::None) return;
     if (m_keyboardInput) m_keyboardInput(bytes);
     else if (m_session != nullptr) m_session->sendBytes(bytes);
 }
 
 void TerminalView::selectAll() {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock == Lock::Hidden) {
         return;
     }
     m_session->selection().selectAll(m_session->terminal());
@@ -1107,7 +1139,7 @@ void TerminalView::selectAll() {
 }
 
 void TerminalView::contextMenuEvent(QContextMenuEvent* event) {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_lock != Lock::None) {
         return;
     }
     QMenu menu(this);

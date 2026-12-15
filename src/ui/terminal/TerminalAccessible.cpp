@@ -41,6 +41,7 @@ QString TerminalAccessible::text(QAccessible::Text t) const {
             return own.isEmpty() ? QCoreApplication::translate("st::ui::TerminalView", "Terminal") : own;
         }
         case QAccessible::Description:
+            if (view()->lock() == TerminalView::Lock::Hidden) return QCoreApplication::translate("st::ui::TerminalView", "Locked; the output is hidden.");
             return QCoreApplication::translate("st::ui::TerminalView", "Terminal output; the text shown on screen is readable here.");
         case QAccessible::Value: return view()->visibleText();
         default: return QAccessibleWidget::text(t);

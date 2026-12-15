@@ -77,6 +77,12 @@ const char* stableKey(ActionId id) {
         case ActionId::SaveSnapshot: return "workspace.save-snapshot";
         case ActionId::ManageSnapshots: return "workspace.manage-snapshots";
         case ActionId::ToggleActiveSessions: return "view.active-sessions";
+        case ActionId::LockSession: return "lock.session";
+        case ActionId::LockWindow: return "lock.window";
+        case ActionId::LockAll: return "lock.all";
+        case ActionId::NewScratchpad: return "scratchpad.new";
+        case ActionId::OpenScratchpad: return "scratchpad.open";
+        case ActionId::SaveScratchpadAs: return "scratchpad.save-as";
     }
     return "";
 }
@@ -143,6 +149,12 @@ std::vector<ActionDef> build() {
         {ActionId::SaveSnapshot, App, "Save Snapshot...", {}},
         {ActionId::ManageSnapshots, App, "Manage Snapshots...", {}},
         {ActionId::ToggleActiveSessions, App, "Active Sessions", {}},
+        {ActionId::LockSession, App, "Lock Session...", {}},
+        {ActionId::LockWindow, App, "Lock Window...", {}},
+        {ActionId::LockAll, App, "Lock All Windows...", {}},
+        {ActionId::NewScratchpad, App, "New Scratchpad", {}},
+        {ActionId::OpenScratchpad, App, "Open Text File...", {}},
+        {ActionId::SaveScratchpadAs, App, "Save Scratchpad As...", {}},
     };
     static const char* const kSelectTabText[9] = {"Select Tab 1", "Select Tab 2", "Select Tab 3", "Select Tab 4", "Select Tab 5",
                                                   "Select Tab 6", "Select Tab 7", "Select Tab 8", "Select Tab 9"};

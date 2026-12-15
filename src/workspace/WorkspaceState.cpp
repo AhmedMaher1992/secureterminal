@@ -26,6 +26,10 @@ QJsonObject nodeToJson(const NodeSnapshot& n) {
             case PaneKind::Unsaved:
                 o["type"] = "unsaved";
                 break;
+            case PaneKind::Scratchpad:  // the path of its file, never its text
+                o["type"] = "scratchpad";
+                o["file"] = QString::fromStdString(n.pane.localSpec);
+                break;
         }
         o["title"] = QString::fromStdString(n.pane.title);
         return o;
@@ -100,6 +104,13 @@ struct Parser {
         } else if (type == "local") {
             n->pane.kind = PaneKind::LocalShell;
             n->pane.localSpec = o.value("shell").toString().left(1024).toStdString();
+        } else if (type == "scratchpad") {
+            n->pane.kind = PaneKind::Scratchpad;
+            n->pane.localSpec = o.value("file").toString().left(1024).toStdString();
+            if (n->pane.localSpec.empty()) {
+                fail("scratchpad without a file");
+                return nullptr;
+            }
         } else {
             fail("unknown pane type");
             return nullptr;

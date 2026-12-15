@@ -10,6 +10,7 @@ Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros a
 | [Connect bar, snapshots and start](quick-access.md) | Connecting from one field, recent connections, saved arrangements, sessions that open at start, the notification area |
 | [Sessions](sessions.md) | Saved sessions, folders, profiles, startup, import and export |
 | [Managing many sessions](session-manager.md) | Active sessions, changing several at once, default session, credential sets, imports from other programs |
+| [Locking and the scratchpad](locking.md) | Locking a session, a window or everything; a tab for notes |
 | [SSH keys and agent](ssh-keys-agent.md) | Passwords, key files, creating keys and putting them on a server, the Windows OpenSSH agent and Pageant, host keys |
 | [SFTP](sftp.md) | Browsing, uploading and downloading files |
 | [Port forwarding](forwarding.md) | Local, remote and SOCKS forwarding, jump hosts |

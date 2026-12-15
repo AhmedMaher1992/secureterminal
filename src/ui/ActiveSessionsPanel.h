@@ -73,6 +73,7 @@ public:
 signals:
     /// Bring the pane to the front, in whichever window it is.
     void showPane(st::workspace::PaneId pane);
+    void lockRequested(const std::vector<st::workspace::PaneId>& panes);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -92,6 +93,8 @@ private:
     QPushButton* m_disconnect = nullptr;
     QPushButton* m_reconnect = nullptr;
     QPushButton* m_close = nullptr;
+    QPushButton* m_lock = nullptr;
+    void lockSelected();
     QTimer m_second;
     QTimer m_soon;
 };

@@ -55,6 +55,7 @@ class SftpController;
 class ButtonBar;
 class ConnectBar;
 class ActiveSessionsPanel;
+class LockPanel;
 struct SnapshotContent;
 class MacroEditorDialog;
 class ForwardingController;
@@ -111,6 +112,10 @@ public:
     [[nodiscard]] ConnectBar* connectBar() const noexcept { return m_connectBar; }
     [[nodiscard]] ActiveSessionsPanel* activeSessions() const noexcept { return m_activePanel; }
     [[nodiscard]] QDockWidget* activeSessionsDock() const noexcept { return m_activeDock; }
+    /// Asks for a password and locks (the active pane, this window, or everything).
+    void openLockDialog(LockScope scope, std::vector<st::workspace::PaneId> panes = {});
+    /// The panel that unlocks this window; nullptr while neither it nor all windows are locked.
+    [[nodiscard]] LockPanel* lockPanel() const noexcept { return m_lockPanel; }
     /// Brings a pane to the front, in whichever window it is (also one that is minimised or in the notification area).
     void showPaneAnywhere(st::workspace::PaneId pane);
     /// The dialog that previews and stores what an import found; false when it was cancelled.
@@ -211,6 +216,7 @@ protected:
     void changeEvent(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void build();
@@ -298,6 +304,20 @@ private:
     ActiveSessionsPanel* m_activePanel = nullptr;
     QDockWidget* m_activeDock = nullptr;
     void buildActiveSessionsDock();
+    // docs/security/locking.md
+    struct WindowLock {
+        LockScope scope = LockScope::None;
+        bool hidden = false;
+        QByteArray state;                    // of docks and tool bars before
+        QList<QPointer<QWidget>> disabled;   // meanwhile
+        QList<QPointer<QWidget>> covered;    // hidden meanwhile
+        QList<QAction*> actions;             // disabled meanwhile
+    };
+    WindowLock m_lock;
+    LockPanel* m_lockPanel = nullptr;
+    QToolBar* m_lockBar = nullptr;
+    void updateWindowLock();
+    void coverForLock();
     QMenu* m_recentMenu = nullptr;
     QMenu* m_snapshotMenu = nullptr;
     void fillSnapshotMenu();

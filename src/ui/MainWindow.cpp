@@ -55,6 +55,8 @@
 #include "ui/AutoStartDialog.h"
 #include "ui/CredentialSetsDialog.h"
 #include "ui/DelimitedImportDialog.h"
+#include "ui/LockWidgets.h"
+#include "ui/Scratchpad.h"
 #include "platform/windows/PuttyRegistry.h"
 #include "security/SecureString.h"
 #include "sessions/OtherImports.h"
@@ -237,7 +239,8 @@ MainWindow::~MainWindow() { m_owned.reset(); }
 
 PaneId MainWindow::activePane() const { return m_controller->workspace().activePane(m_window); }
 TabId MainWindow::activeTab() const { return m_controller->workspace().activeTabId(m_window); }
-ActiveTerminal* MainWindow::currentTerminal() const { return m_controller->terminal(activePane()); }
+// None while it is locked: logging, transfers and serial commands of this window find nothing to act on then.
+ActiveTerminal* MainWindow::currentTerminal() const { return m_controller->isLocked(activePane()) ? nullptr : m_controller->terminal(activePane()); }
 
 void MainWindow::claim() {
     if (!m_released) m_controller->setActiveWindow(m_window);
@@ -276,6 +279,102 @@ void MainWindow::buildActiveSessionsDock() {
 #endif
     m_activeDock->hide();
     connect(m_activePanel, &ActiveSessionsPanel::showPane, this, &MainWindow::showPaneAnywhere);
+    connect(m_activePanel, &ActiveSessionsPanel::lockRequested, this, [this](const std::vector<PaneId>& panes) { openLockDialog(LockScope::Pane, panes); });
+}
+
+// ---------------------------------------------------------------- locks
+
+void MainWindow::openLockDialog(LockScope scope, std::vector<PaneId> panes) {
+    claim();
+    if (scope == LockScope::Pane && panes.empty()) panes.push_back(activePane());
+    std::erase_if(panes, [this](PaneId p) { return m_controller->workspace().pane(p) == nullptr || m_controller->isLocked(p); });
+    if (scope == LockScope::Pane ? panes.empty() : m_controller->windowLockScope(m_window) != LockScope::None) return;
+    LockDialog dialog(*m_controller, scope, std::move(panes), m_window, this);
+    dialog.exec();
+}
+
+// The menu, the tool bars and the docks are disabled. With the output hidden the panel covers the window, and what the docks
+// and the tabs contain (an SFTP listing, the session list, the terminals) is hidden as well: covered widgets still answer UI
+// Automation. The docks and the centre themselves stay, so nothing in the window changes its size.
+void MainWindow::coverForLock() {
+    const auto disable = [this](QWidget* w) {
+        if (!w->isEnabled()) return;
+        w->setEnabled(false);
+        m_lock.disabled << w;
+    };
+    const auto hide = [this](QWidget* w) {
+        if (w == nullptr || w->isHidden()) return;
+        w->hide();
+        m_lock.covered << w;
+    };
+    disable(menuBar());
+    for (auto* bar : findChildren<QToolBar*>(Qt::FindDirectChildrenOnly)) {
+        if (bar != m_lockBar) disable(bar);
+    }
+    for (auto* dock : findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly)) {
+        disable(dock);
+        if (m_lock.hidden) hide(dock->isFloating() ? static_cast<QWidget*>(dock) : dock->widget());
+    }
+    if (m_lock.hidden) hide(m_view->tabWidget());
+}
+
+void MainWindow::updateWindowLock() {
+    if (m_released) return;
+    const LockScope scope = m_controller->windowLockScope(m_window);
+    const bool hidden = scope != LockScope::None && m_controller->isWindowOutputHidden(m_window);
+    if (scope == m_lock.scope && hidden == m_lock.hidden) return;
+    setUpdatesEnabled(false);
+    if (m_lock.scope != LockScope::None) {
+        const WindowLock before = std::exchange(m_lock, {});
+        if (m_lockPanel != nullptr) m_lockPanel->hide();
+        if (m_lockBar != nullptr) {
+            removeToolBar(m_lockBar);
+            m_lockBar->deleteLater();  // with the panel in it
+            m_lockBar = nullptr;
+        } else if (m_lockPanel != nullptr) {
+            m_lockPanel->deleteLater();
+        }
+        m_lockPanel = nullptr;
+        for (const auto& w : before.disabled) {
+            if (w) w->setEnabled(true);
+        }
+        for (const auto& w : before.covered) {
+            if (w) w->show();
+        }
+        for (QAction* a : before.actions) a->setEnabled(true);  // updateActions() below sets the ones that depend on something
+    }
+    if (scope != LockScope::None) {
+        m_lock.state = saveState();
+        m_lock.scope = scope;
+        m_lock.hidden = hidden;
+        m_lockPanel = new LockPanel(*m_controller, scope, m_window, !hidden, this);
+        m_lockPanel->setText(scope == LockScope::All ? (hidden ? tr("SecureTerminal is locked.\nThe connections stay open.") : tr("All windows are locked"))
+                                                     : (hidden ? tr("This window is locked.\nThe connections stay open.") : tr("This window is locked")));
+        coverForLock();
+        if (hidden) {
+            m_lockPanel->setGeometry(rect());
+            m_lockPanel->show();
+            m_lockPanel->raise();
+        } else {
+            m_lockBar = new QToolBar(tr("Locked"), this);
+            m_lockBar->setObjectName(QStringLiteral("lockBar"));
+            m_lockBar->setMovable(false);
+            m_lockBar->toggleViewAction()->setEnabled(false);
+            m_lockBar->addWidget(m_lockPanel);
+            addToolBar(Qt::TopToolBarArea, m_lockBar);
+        }
+        m_lockPanel->setFocus();
+    } else if (auto* v = currentView()) {
+        v->setFocus();
+    }
+    setUpdatesEnabled(true);
+    updateActions();
+    updateWindowTitle();
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    if (m_lockPanel != nullptr && m_lockBar == nullptr) m_lockPanel->setGeometry(rect());
 }
 
 void MainWindow::showPaneAnywhere(PaneId pane) {
@@ -335,6 +434,7 @@ void MainWindow::buildTransfersDock() {
 st::sftp::SftpTransferModel* MainWindow::terminalTransferModel() const noexcept { return m_app->transferModel(); }
 
 void MainWindow::showTerminalTransfers() {
+    if (m_lock.scope != LockScope::None) return;
     m_xferDock->show();
     m_xferDock->raise();
 }
@@ -350,6 +450,7 @@ void MainWindow::addSftpTab(QWidget* browser, const QString& title) {
     m_sftpTabs->setCurrentIndex(m_sftpTabs->addTab(browser, title));
     m_sftpDock->show();
     m_sftpDock->raise();
+    if (m_lock.scope != LockScope::None) coverForLock();  // it came from another window that closed
     connect(static_cast<SftpBrowser*>(browser), &SftpBrowser::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
 }
 
@@ -359,6 +460,7 @@ void MainWindow::addForwardingTab(QWidget* view, const QString& title) {
     m_fwdTabs->setCurrentIndex(index);
     m_fwdDock->show();
     m_fwdDock->raise();
+    if (m_lock.scope != LockScope::None) coverForLock();
 }
 #endif
 
@@ -470,6 +572,22 @@ void MainWindow::buildActions() {
     });
     addAction(ActionId::SaveSnapshot, [this] { saveSnapshot(); });
     addAction(ActionId::ManageSnapshots, [this] { manageSnapshots(); });
+    addAction(ActionId::NewScratchpad, [this] {
+        claim();
+        if (const auto pane = m_controller->openScratchpad()) m_controller->scratchpad(*pane)->setFocus();
+    });
+    addAction(ActionId::OpenScratchpad, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Open Text File"), QString(), tr("Text files (*.txt *.md *.log *.csv *.cfg *.conf *.ini);;All files (*)"));
+        if (path.isEmpty()) return;
+        claim();
+        if (const auto pane = m_controller->openScratchpad(path)) m_controller->scratchpad(*pane)->setFocus();
+    });
+    addAction(ActionId::SaveScratchpadAs, [this] {
+        if (Scratchpad* pad = m_controller->scratchpad(activePane())) pad->saveAs();
+    });
+    addAction(ActionId::LockSession, [this] { openLockDialog(LockScope::Pane); });
+    addAction(ActionId::LockWindow, [this] { openLockDialog(LockScope::Window); });
+    addAction(ActionId::LockAll, [this] { openLockDialog(LockScope::All); });
     addAction(ActionId::ToggleActiveSessions, [this] {
         m_activeDock->setVisible(m_activeDock->isHidden());
         if (!m_activeDock->isHidden()) m_activeDock->raise();
@@ -495,7 +613,10 @@ void MainWindow::buildActions() {
     addAction(ActionId::Copy, [this] { if (auto* v = currentView()) v->copySelection(); });
     addAction(ActionId::Paste, [this] { if (auto* v = currentView()) v->paste(); });
     addAction(ActionId::SelectAll, [this] { if (auto* v = currentView()) v->selectAll(); });
-    addAction(ActionId::Find, [this] { if (auto* v = currentView()) v->openSearch(); });
+    addAction(ActionId::Find, [this] {
+        if (Scratchpad* pad = m_controller->scratchpad(activePane())) pad->openFind();
+        else if (auto* v = currentView()) v->openSearch();
+    });
     addAction(ActionId::CommandPalette, [this] { openCommandPalette(); });
     addAction(ActionId::StartLogging, [this] { startLogging(); });
     addAction(ActionId::PauseLogging, [this] { toggleLoggingPause(); });
@@ -687,6 +808,10 @@ void MainWindow::buildMenus() {
     m_snapshotMenu = fileMenu->addMenu(tr("&Open Snapshot"));
     connect(m_snapshotMenu, &QMenu::aboutToShow, this, &MainWindow::fillSnapshotMenu);
     fileMenu->addAction(action(ActionId::ManageSnapshots));
+    fileMenu->addSeparator();
+    for (const ActionId id : {ActionId::NewScratchpad, ActionId::OpenScratchpad, ActionId::SaveScratchpadAs}) fileMenu->addAction(action(id));
+    fileMenu->addSeparator();
+    for (const ActionId id : {ActionId::LockSession, ActionId::LockWindow, ActionId::LockAll}) fileMenu->addAction(action(id));
     fileMenu->addSeparator();
     fileMenu->addAction(action(ActionId::CloseTab));
     fileMenu->addAction(action(ActionId::ClosePane));
@@ -951,6 +1076,7 @@ void MainWindow::optionsChanged(const OptionsDialog::Values& values) {
         if (m_beforeFullScreen) m_beforeFullScreen->connectBar = values.ui.connectBarVisible;
         else m_connectBar->setVisible(values.ui.connectBarVisible);
     }
+    if (m_lock.scope != LockScope::None) coverForLock();
     if (values.app && m_startupActions[0] != nullptr) {
         // Startup behaviour and the default shell apply to the next start and the next new terminal; the default
         // profile to the next new terminal (open ones keep theirs). The Sessions > Startup menu shows the same value.
@@ -962,6 +1088,11 @@ void MainWindow::optionsChanged(const OptionsDialog::Values& values) {
 
 void MainWindow::connectController() {
     WorkspaceController* c = m_controller;
+    connect(c, &WorkspaceController::locksChanged, this, [this] {
+        updateWindowLock();
+        updateActions();
+        updateWindowTitle();
+    });
     // Messages appear in the window the user works in.
     connect(c, &WorkspaceController::message, this, [this](const QString& m) {
         if (m_app->activeWindow() == this) statusBar()->showMessage(m, 8000);
@@ -1078,6 +1209,17 @@ void MainWindow::updateActions() {
     action(ActionId::StopLogging)->setEnabled(state == st::terminal::TerminalRecorder::State::Recording ||
                                               state == st::terminal::TerminalRecorder::State::Paused ||
                                               state == st::terminal::TerminalRecorder::State::Starting);
+    action(ActionId::LockSession)->setEnabled(any && !m_controller->isLocked(active));
+    const Scratchpad* pad = m_controller->scratchpad(active);
+    action(ActionId::SaveScratchpadAs)->setEnabled(pad != nullptr && !m_controller->isLocked(active));
+    if (pad != nullptr) action(ActionId::Find)->setEnabled(true);
+    if (m_lock.scope != LockScope::None) {
+        // The password is the only way on. (Which of these were enabled is remembered: not all of them are set above.)
+        for (const auto& [id, a] : m_actions) {
+            if (a->isEnabled() && !m_lock.actions.contains(a)) m_lock.actions << a;
+            a->setEnabled(false);
+        }
+    }
 }
 
 void MainWindow::startLogging(st::terminal::TerminalSession* requestedSession) {
@@ -1316,7 +1458,7 @@ bool MainWindow::openSavedSession(const QString& sessionId, Placement placement)
 bool MainWindow::openSftpForActivePane() {
     claim();
     const Pane* pane = m_controller->workspace().pane(activePane());
-    if (pane == nullptr) {
+    if (pane == nullptr || m_controller->isLocked(pane->id)) {
         return false;
     }
     if (pane->kind == PaneKind::Saved) {
@@ -1759,7 +1901,7 @@ SnapshotContent MainWindow::snapshotContent(bool thisWindowOnly) const {
         if (thisWindowOnly && tab->window != m_window) continue;
         for (PaneId p : ws.paneOrder(tab->id)) {
             const Pane* pane = ws.pane(p);
-            if (pane != nullptr && pane->kind == PaneKind::Unsaved) ++out.leftOut;
+            if (pane != nullptr && (pane->kind == PaneKind::Unsaved || (pane->kind == PaneKind::Scratchpad && pane->localSpec.empty()))) ++out.leftOut;
             else ++out.panes;
         }
     }
@@ -1980,7 +2122,9 @@ void MainWindow::updateStatus() {
     updateActions();
     const ActiveTerminal* active = currentTerminal();
     if (active == nullptr) {
-        m_status->setText(tr("No terminals open (Ctrl+Shift+T)"));
+        if (m_controller->isLocked(activePane())) m_status->setText(tr("Locked"));
+        else if (const Scratchpad* pad = m_controller->scratchpad(activePane())) m_status->setText(pad->path().isEmpty() ? tr("Scratchpad, not saved") : QDir::toNativeSeparators(pad->path()));
+        else m_status->setText(tr("No terminals open (Ctrl+Shift+T)"));
         return;
     }
     auto* view = active->view();
@@ -2059,6 +2203,11 @@ void MainWindow::addPaneCommands(QMenu* menu, PaneId pane, bool tabLevel) {
     if (p == nullptr) return;
     using CloneTo = WorkspaceController::CloneTo;
     menu->addSeparator();
+    if (m_controller->isLocked(pane)) {
+        menu->addAction(tr("(locked)"))->setEnabled(false);
+        return;
+    }
+    menu->addAction(tr("&Lock Session..."), this, [this, pane] { openLockDialog(LockScope::Pane, {pane}); });
     auto* clone = menu->addMenu(tr("C&lone"));
     clone->setEnabled(m_controller->canClone(pane));
     clone->addAction(tr("To New &Tab"), this, [this, pane] { m_controller->clone(pane, CloneTo::NewTab); });
@@ -2205,7 +2354,7 @@ void MainWindow::release() {
 void MainWindow::storeLayout() const {
     if (!isFullScreen()) {  // the next start is not full screen, and has its bars
         m_settings.setWindowGeometry(saveGeometry());
-        m_settings.setWindowState(saveState());
+        m_settings.setWindowState(m_lock.hidden ? m_lock.state : saveState());  // a lock hides docks and bars only for now
     }
     m_settings.sync();
 }

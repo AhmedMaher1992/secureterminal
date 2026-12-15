@@ -92,6 +92,13 @@ public:
         m_pasteInput = std::move(pasteHandler);
     }
 
+    /// docs/security/locking.md. ReadOnly: the text can be read, scrolled and copied; nothing the user does here reaches the
+    /// session. Hidden: nothing of the text leaves the view either: not painted, not readable through UI Automation, not
+    /// copied, not found.
+    enum class Lock { None, ReadOnly, Hidden };
+    void setLock(Lock lock);
+    [[nodiscard]] Lock lock() const noexcept { return m_lock; }
+
     // Application shortcuts must reach the QAction layer instead of the terminal. The predicate is asked during
     // ShortcutOverride; returning true leaves the key to the window's shortcut system. Everything else is the terminal's.
     void setApplicationChordPredicate(std::function<bool(const QKeyEvent&)> predicate) { m_appChord = std::move(predicate); }
@@ -181,6 +188,7 @@ private:
     void sendKeyboardInput(const QByteArray& bytes);
 
     st::terminal::TerminalSession* m_session = nullptr;
+    Lock m_lock = Lock::None;
     std::function<bool(const QKeyEvent&)> m_appChord;
     std::function<void(const QByteArray&)> m_keyboardInput;
     std::function<void(const QString&)> m_pasteInput;

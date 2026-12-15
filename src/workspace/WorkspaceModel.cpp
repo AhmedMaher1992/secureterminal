@@ -538,7 +538,9 @@ std::unique_ptr<NodeSnapshot> snapNode(const Node& n, const std::function<const 
                                        std::vector<PaneId>& leaves) {
     if (n.isLeaf()) {
         const Pane* p = lookup(n.pane);
-        if (p == nullptr || (persistableOnly && p->kind == PaneKind::Unsaved)) {
+        // A scratchpad is kept as the path of its file; one that was never saved has nothing to keep.
+        const bool lost = p != nullptr && (p->kind == PaneKind::Unsaved || (p->kind == PaneKind::Scratchpad && p->localSpec.empty()));
+        if (p == nullptr || (persistableOnly && lost)) {
             return nullptr;
         }
         auto s = std::make_unique<NodeSnapshot>();

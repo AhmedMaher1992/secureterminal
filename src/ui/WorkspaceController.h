@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QByteArray>
 #include <QPoint>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -20,6 +21,7 @@
 #include "conn/ConnConfig.h"
 #include "ssh/SshConfig.h"
 #include "ui/DialogParent.h"
+#include "ui/LockService.h"
 #include "ui/TerminalTransfer.h"
 #include "workspace/WorkspaceModel.h"
 
@@ -40,6 +42,7 @@ class SerialPort;
 namespace st::ui {
 
 class ActiveTerminal;
+class Scratchpad;
 class ReconnectScheduler;
 class LogonRunner;
 class MacroRunner;
@@ -70,6 +73,7 @@ struct PaneMarks {
     bool newOutput = false;  // output arrived since the pane was last visible
     int idleMinutes = 0;     // > 0: connected without output for at least the configured time
     bool locked = false;
+    bool document = false;   // a scratchpad: there is no connection whose state could be shown
     [[nodiscard]] bool operator==(const PaneMarks&) const = default;
 };
 
@@ -151,6 +155,13 @@ public:
     bool switchShell(st::workspace::PaneId pane, const QString& spec);
     std::optional<st::workspace::PaneId> openSsh(const st::ssh::SshSessionConfig& config, Placement placement = Placement::NewTab);
     std::optional<st::workspace::PaneId> openLoopback(Placement placement = Placement::NewTab);
+    /// A pane with a text editor (docs/workspace/scratchpad.md); `file` empty: a new text.
+    std::optional<st::workspace::PaneId> openScratchpad(const QString& file = {}, Placement placement = Placement::NewTab);
+    [[nodiscard]] Scratchpad* scratchpad(st::workspace::PaneId pane) const;
+    /// What a frame shows for the pane: its terminal's view or its scratchpad.
+    [[nodiscard]] QWidget* paneWidget(st::workspace::PaneId pane) const;
+    /// Asks about every scratchpad with changes that were not saved. False: the user cancelled.
+    bool confirmCloseScratchpads();
     /// Quick Connect for the Phase 10 protocols (unsaved; nothing is stored, no secrets).
     std::optional<st::workspace::PaneId> openTelnet(const st::conn::TelnetConfig& config, Placement placement = Placement::NewTab);
     std::optional<st::workspace::PaneId> openRawTcp(const st::conn::RawTcpConfig& config, Placement placement = Placement::NewTab);
@@ -181,6 +192,19 @@ public:
     /// secret) or the local shell. Authentication runs again by the usual rules. nullopt: nothing to clone.
     std::optional<st::workspace::PaneId> clone(st::workspace::PaneId pane, CloneTo where);
     [[nodiscard]] bool canClone(st::workspace::PaneId pane) const;
+
+    // ---- locks (docs/security/locking.md). Every command below that writes into a pane or changes it asks isLocked() itself,
+    // so nothing that uses this class can bypass a lock by forgetting to ask.
+    [[nodiscard]] LockService& locks() noexcept { return *m_locks; }
+    /// The outermost lock that covers the pane.
+    [[nodiscard]] LockScope lockScope(st::workspace::PaneId pane) const;
+    [[nodiscard]] bool isLocked(st::workspace::PaneId pane) const { return lockScope(pane) != LockScope::None; }
+    /// Locked, and at least one of its locks hides the output.
+    [[nodiscard]] bool isOutputHidden(st::workspace::PaneId pane) const;
+    /// Window: the lock of this window or of all.
+    [[nodiscard]] LockScope windowLockScope(st::workspace::WindowId window) const;
+    [[nodiscard]] bool isWindowOutputHidden(st::workspace::WindowId window) const;
+    [[nodiscard]] bool hasLocks() const noexcept { return m_allLock.lock != nullptr || !m_windowLocks.empty() || !m_paneLocks.empty(); }
 
     [[nodiscard]] PaneMarks marks(st::workspace::PaneId pane) const;
     /// The marks of a tab: any pane's new output and lock, and idle when every connected pane is.
@@ -312,6 +336,8 @@ public:
     [[nodiscard]] st::sessions::TerminalProfile defaultProfile() const;
 
 signals:
+    /// Something was locked or unlocked.
+    void locksChanged();
     void windowOpened(st::workspace::WindowId window);
     void windowClosed(st::workspace::WindowId window);
     /// A restored window's stored position and flags (after windowOpened and before its tabs appear).
@@ -348,6 +374,27 @@ signals:
     void transferActiveChanged(st::workspace::PaneId pane, bool active);
 
 private:
+    friend class LockService;  // only it can unlock, after it checked the password
+    using LockPtr = std::shared_ptr<const st::security::PasswordLock>;
+    struct Lock {
+        LockPtr lock;
+        bool hideOutput = true;
+    };
+    void applyPaneLock(st::workspace::PaneId pane, const LockPtr& lock, bool hideOutput);
+    void applyWindowLock(st::workspace::WindowId window, const LockPtr& lock, bool hideOutput);
+    void applyLockAll(const LockPtr& lock, bool hideOutput);
+    [[nodiscard]] LockPtr lockFor(LockScope scope, std::uint64_t id) const;
+    /// Does nothing when the lock was replaced meanwhile.
+    void releaseLock(LockScope scope, std::uint64_t id, const LockPtr& lock);
+    void updateLocks();
+    void updateLock(st::workspace::PaneId pane);
+    /// True (and a message) when the pane is locked: the command must not be carried out.
+    bool refuse(st::workspace::PaneId pane);
+    [[nodiscard]] bool tabLocked(st::workspace::TabId tab) const;
+    std::unordered_map<st::workspace::PaneId, Lock> m_paneLocks;
+    std::unordered_map<st::workspace::WindowId, Lock> m_windowLocks;
+    Lock m_allLock;
+    std::unique_ptr<LockService> m_locks;
     struct Origin {
         std::optional<st::ssh::SshSessionConfig> ssh;  // unsaved Quick Connect (no secrets)
         std::optional<st::conn::TelnetConfig> telnet;
@@ -389,6 +436,8 @@ private:
 
     st::workspace::Workspace m_ws;
     std::unordered_map<st::workspace::PaneId, std::unique_ptr<ActiveTerminal>> m_terminals;
+    std::unordered_map<st::workspace::PaneId, QPointer<Scratchpad>> m_pads;
+    void createScratchpad(st::workspace::PaneId pane);
     struct Activity {
         quint64 bytes = 0;        // received when last looked
         std::int64_t since = -1;  // time of the last change (or of the connection); -1: not connected

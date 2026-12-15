@@ -157,8 +157,9 @@ ActiveSessionsPanel::ActiveSessionsPanel(WorkspaceController& controller, std::f
     m_disconnect = button(tr("Disconnect"), tr("End the connection and keep the pane"));
     m_reconnect = button(tr("Reconnect"), tr("Connect again in the same pane"));
     m_close = button(tr("Close"), tr("Close the pane"));
+    m_lock = button(tr("Lock..."), tr("Refuse input until a password is entered"));
     auto* buttons = new QHBoxLayout;
-    for (auto* b : {m_show, m_disconnect, m_reconnect, m_close}) buttons->addWidget(b);
+    for (auto* b : {m_show, m_disconnect, m_reconnect, m_close, m_lock}) buttons->addWidget(b);
     buttons->addStretch();
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
@@ -181,6 +182,7 @@ ActiveSessionsPanel::ActiveSessionsPanel(WorkspaceController& controller, std::f
     connect(m_disconnect, &QPushButton::clicked, this, &ActiveSessionsPanel::disconnectSelected);
     connect(m_reconnect, &QPushButton::clicked, this, &ActiveSessionsPanel::reconnectSelected);
     connect(m_close, &QPushButton::clicked, this, &ActiveSessionsPanel::closeSelected);
+    connect(m_lock, &QPushButton::clicked, this, &ActiveSessionsPanel::lockSelected);
 
     // Many changes at once (a snapshot that opens) are one refresh.
     m_soon.setSingleShot(true);
@@ -196,6 +198,7 @@ ActiveSessionsPanel::ActiveSessionsPanel(WorkspaceController& controller, std::f
     connect(&controller, &WorkspaceController::paneStatusChanged, this, soon);
     connect(&controller, &WorkspaceController::paneMarksChanged, this, soon);
     connect(&controller, &WorkspaceController::windowClosed, this, soon);
+    connect(&controller, &WorkspaceController::locksChanged, this, soon);
     m_second.setInterval(1000);
     connect(&m_second, &QTimer::timeout, this, &ActiveSessionsPanel::refresh);
     m_second.start();
@@ -223,7 +226,7 @@ void ActiveSessionsPanel::refresh() {
             const auto panes = ws.paneOrder(tab);
             for (const PaneId id : panes) {
                 const Pane* pane = ws.pane(id);
-                if (pane == nullptr) continue;
+                if (pane == nullptr || pane->kind == PaneKind::Scratchpad) continue;  // not a session
                 ActiveSessionRow r;
                 r.pane = id;
                 r.status = pane->status;
@@ -274,6 +277,7 @@ void ActiveSessionsPanel::updateButtons() {
     m_disconnect->setEnabled(canDisconnect);
     m_reconnect->setEnabled(canReconnect);
     m_close->setEnabled(canClose);
+    m_lock->setEnabled(canClose);  // at least one that is not locked
 }
 
 void ActiveSessionsPanel::showFirstSelected() {
@@ -294,6 +298,14 @@ void ActiveSessionsPanel::closeSelected() {
     for (const PaneId p : selected()) m_controller.closePane(p);
 }
 
+void ActiveSessionsPanel::lockSelected() {
+    std::vector<PaneId> open;
+    for (const PaneId p : selected()) {
+        if (!m_controller.isLocked(p)) open.push_back(p);
+    }
+    if (!open.empty()) emit lockRequested(open);
+}
+
 void ActiveSessionsPanel::fillMenu(QMenu* menu) {
     const auto add = [&](const QString& text, const QPushButton* like, void (ActiveSessionsPanel::*slot)()) {
         menu->addAction(text, this, slot)->setEnabled(like->isEnabled());
@@ -303,6 +315,7 @@ void ActiveSessionsPanel::fillMenu(QMenu* menu) {
     add(tr("&Disconnect"), m_disconnect, &ActiveSessionsPanel::disconnectSelected);
     add(tr("&Reconnect"), m_reconnect, &ActiveSessionsPanel::reconnectSelected);
     add(tr("&Close"), m_close, &ActiveSessionsPanel::closeSelected);
+    add(tr("&Lock..."), m_lock, &ActiveSessionsPanel::lockSelected);
 }
 
 }  // namespace st::ui
