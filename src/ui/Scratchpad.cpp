@@ -11,9 +11,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextDocumentLayout>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QStringDecoder>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -64,6 +66,16 @@ Scratchpad::Scratchpad(QWidget* parent) : QWidget(parent) {
     m_editor->setLineWrapMode(QPlainTextEdit::NoWrap);
     m_editor->setTabChangesFocus(false);
     m_editor->setFrameShape(QFrame::NoFrame);
+    // Documents of our own: the one an editor starts with is deleted when another takes its place.
+    const auto document = [this] {
+        auto* d = new QTextDocument(this);
+        d->setDocumentLayout(new QPlainTextDocumentLayout(d));
+        d->setDefaultFont(m_editor->font());
+        return d;
+    };
+    m_text = document();
+    m_curtain = document();
+    m_editor->setDocument(m_text);
     setFocusProxy(m_editor);
 
     m_findBar = new QWidget(this);
@@ -106,7 +118,7 @@ Scratchpad::Scratchpad(QWidget* parent) : QWidget(parent) {
     command(QKeySequence(Qt::CTRL | Qt::Key_S), [this] { save(); });
     m_editor->installEventFilter(this);
     m_find->installEventFilter(this);
-    connect(m_editor->document(), &QTextDocument::modificationChanged, this, &Scratchpad::titleChanged);
+    connect(m_text, &QTextDocument::modificationChanged, this, &Scratchpad::titleChanged);
 
     askUnsaved = [this] {
         QMessageBox box(QMessageBox::Warning, tr("Scratchpad"), tr("\"%1\" has changes that were not saved.").arg(m_path.isEmpty() ? tr("Scratchpad") : QFileInfo(m_path).fileName()),
@@ -125,7 +137,20 @@ Scratchpad::Scratchpad(QWidget* parent) : QWidget(parent) {
     tell = [this](const QString& problem) { QMessageBox::warning(this, tr("Scratchpad"), problem); };
 }
 
-bool Scratchpad::isModified() const { return m_hidden ? m_hiddenModified : m_editor->document()->isModified(); }
+bool Scratchpad::isModified() const { return m_text->isModified(); }
+
+ScratchpadText Scratchpad::unsavedText() const { return {m_text->toPlainText(), m_bom, m_crlf}; }
+
+void Scratchpad::restore(const QString& path, const ScratchpadText& text) {
+    m_editor->setPlainText(text.text);
+    m_bom = text.bom;
+    m_crlf = text.crlf;
+    m_path = path;
+    // The file may have been changed or removed since. Not known here, so saving over an existing one asks.
+    m_fileTime = {};
+    m_text->setModified(true);
+    emit titleChanged();
+}
 
 QString Scratchpad::title() const {
     return (m_path.isEmpty() ? tr("Scratchpad") : QFileInfo(m_path).fileName()) + (isModified() ? QStringLiteral(" *") : QString());
@@ -259,18 +284,23 @@ void Scratchpad::setLocked(bool locked, bool hidden) {
     hidden = hidden && locked;
     if (locked) m_findBar->hide();
     if (hidden != m_hidden) {
-        // Emptied rather than covered: a hidden editor still answers UI Automation.
-        const QSignalBlocker quiet(m_editor->document());
+        // Taken out rather than covered: a hidden editor still answers UI Automation. The document stays as it is, with its
+        // undo history; the cursor and the scroll position belong to the editor and are put back.
         if (hidden) {
-            m_hiddenModified = m_editor->document()->isModified();
-            m_hiddenText = m_editor->toPlainText();
+            const QTextCursor cursor = m_editor->textCursor();
+            m_place = {cursor.anchor(), cursor.position(), m_editor->verticalScrollBar()->value(), m_editor->horizontalScrollBar()->value()};
             m_hidden = true;
-            m_editor->clear();
+            m_editor->setDocument(m_curtain);
         } else {
             m_hidden = false;
-            m_editor->setPlainText(m_hiddenText);
-            m_hiddenText.clear();
-            m_editor->document()->setModified(m_hiddenModified);
+            m_text->setDefaultFont(m_editor->font());
+            m_editor->setDocument(m_text);
+            QTextCursor cursor(m_text);
+            cursor.setPosition(m_place.anchor);
+            cursor.setPosition(m_place.position, QTextCursor::KeepAnchor);
+            m_editor->setTextCursor(cursor);
+            m_editor->verticalScrollBar()->setValue(m_place.top);
+            m_editor->horizontalScrollBar()->setValue(m_place.left);
         }
     }
     m_editor->setReadOnly(locked);

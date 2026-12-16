@@ -1,5 +1,6 @@
 #include "ui/SshDialogs.h"
 
+#include "ui/Question.h"
 #include "ui/ThemeColors.h"
 
 #include <QCheckBox>
@@ -318,8 +319,8 @@ void QuickConnectDialog::accept() {
 
 // ----------------------------------------------------------------------------------- prompts
 
-SshPromptHandler::SshPromptHandler(SshTransport* transport, DialogParent dialogParent)
-    : QObject(transport), m_source(transport), m_parent(std::move(dialogParent)) {
+SshPromptHandler::SshPromptHandler(SshTransport* transport, DialogParent dialogParent, std::function<void()> held)
+    : QObject(transport), m_source(transport), m_parent(std::move(dialogParent)), m_held(std::move(held)) {
     m_answerHostKey = [transport](quint64 id, HostKeyDecision d) { transport->answerHostKey(id, d); };
     m_answerSecret = [transport](quint64 id, std::optional<st::security::SecureString> s) { transport->answerSecret(id, std::move(s)); };
     m_answerKeyboardInteractive = [transport](quint64 id, std::optional<std::vector<st::security::SecureString>> a) {
@@ -331,8 +332,8 @@ SshPromptHandler::SshPromptHandler(SshTransport* transport, DialogParent dialogP
     connect(transport, &SshTransport::keyboardInteractiveRequested, this, &SshPromptHandler::onKeyboardInteractive);
 }
 
-SshPromptHandler::SshPromptHandler(st::ssh::QtInteraction* interaction, QObject* owner, DialogParent dialogParent)
-    : QObject(owner), m_source(interaction), m_parent(std::move(dialogParent)) {
+SshPromptHandler::SshPromptHandler(st::ssh::QtInteraction* interaction, QObject* owner, DialogParent dialogParent, std::function<void()> held)
+    : QObject(owner), m_source(interaction), m_parent(std::move(dialogParent)), m_held(std::move(held)) {
     m_answerHostKey = [interaction](quint64 id, HostKeyDecision d) { interaction->answerHostKey(id, d); };
     m_answerSecret = [interaction](quint64 id, std::optional<st::security::SecureString> s) { interaction->answerSecret(id, std::move(s)); };
     m_answerKeyboardInteractive = [interaction](quint64 id, std::optional<std::vector<st::security::SecureString>> a) {
@@ -365,6 +366,11 @@ QString SshPromptHandler::hostKeyMessage(const HostKeyPrompt& p) {
         .arg(where, key);
 }
 
+// The worker keeps waiting for an answer it will not get: the owner ends the connection, which wakes it up.
+void SshPromptHandler::reportHeld() {
+    if (m_source && m_held) m_held();
+}
+
 void SshPromptHandler::onHostKey(quint64 id, const HostKeyPrompt& prompt) {
     if (m_source.isNull()) {
         return;
@@ -387,7 +393,10 @@ void SshPromptHandler::onHostKey(quint64 id, const HostKeyPrompt& prompt) {
     }
     box.setDefaultButton(cancel);
     box.setEscapeButton(cancel);
-    box.exec();
+    QPointer<SshPromptHandler> self(this);  // the connection, and this object with it, can end while the question is open
+    const bool answered = askUnlessLocked(box, m_parent);
+    if (!self) return;
+    if (!answered) return reportHeld();
     HostKeyDecision decision = HostKeyDecision::Reject;
     if (box.clickedButton() == once) {
         decision = HostKeyDecision::AcceptOnce;
@@ -401,12 +410,13 @@ void SshPromptHandler::onHostKey(quint64 id, const HostKeyPrompt& prompt) {
 
 namespace {
 // Prompts for a secret. The text is moved straight into a SecureString.
-std::optional<st::security::SecureString> askSecret(QWidget* parent, const QString& title, const QString& label, bool echo) {
-    QInputDialog dialog(parent);
+std::optional<st::security::SecureString> askSecret(const DialogParent& place, const QString& title, const QString& label, bool echo, bool& held) {
+    QInputDialog dialog(place());
     dialog.setWindowTitle(title);
     dialog.setLabelText(label);
     dialog.setTextEchoMode(echo ? QLineEdit::Normal : QLineEdit::Password);
-    if (dialog.exec() != QDialog::Accepted) {
+    held = !askUnlessLocked(dialog, place);
+    if (held || dialog.result() != QDialog::Accepted) {
         return std::nullopt;
     }
     QByteArray bytes = dialog.textValue().toUtf8();
@@ -419,9 +429,9 @@ std::optional<st::security::SecureString> askSecret(QWidget* parent, const QStri
 // All prompts of one keyboard-interactive round in one dialog (Phase 12: one dialog per prompt showed "Answer both
 // prompts" above a single field). Fields of prompts the server marks as not echoed are password fields. The answers
 // become SecureStrings and the fields are cleared.
-std::optional<std::vector<st::security::SecureString>> askRound(QWidget* parent, const QString& head, const QStringList& prompts,
-                                                                const QList<bool>& echo) {
-    QDialog dialog(parent);
+std::optional<std::vector<st::security::SecureString>> askRound(const DialogParent& place, const QString& head, const QStringList& prompts,
+                                                                const QList<bool>& echo, bool& held) {
+    QDialog dialog(place());
     dialog.setWindowTitle(QCoreApplication::translate("st::ui::SshPromptHandler", "Authentication"));
     auto* layout = new QVBoxLayout(&dialog);
     if (!head.isEmpty()) {
@@ -447,7 +457,8 @@ std::optional<std::vector<st::security::SecureString>> askRound(QWidget* parent,
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
-    const bool ok = dialog.exec() == QDialog::Accepted;
+    held = !askUnlessLocked(dialog, place);
+    const bool ok = !held && dialog.result() == QDialog::Accepted;
     std::vector<st::security::SecureString> answers;
     for (QLineEdit* field : fields) {
         QByteArray bytes = field->text().toUtf8();
@@ -465,7 +476,11 @@ void SshPromptHandler::onPassword(quint64 id, const QString& user, const QString
         return;
     }
     const QString label = retry ? tr("Wrong password. Password for %1@%2:") : tr("Password for %1@%2:");
-    auto secret = askSecret(parentWidget(), tr("Password"), label.arg(user, host), false);
+    bool held = false;
+    QPointer<SshPromptHandler> self(this);
+    auto secret = askSecret(m_parent, tr("Password"), label.arg(user, host), false, held);
+    if (!self) return;
+    if (held) return reportHeld();
     if (m_source) {
         m_answerSecret(id, std::move(secret));
     }
@@ -475,7 +490,11 @@ void SshPromptHandler::onPassphrase(quint64 id, const QString& keyPath) {
     if (m_source.isNull()) {
         return;
     }
-    auto secret = askSecret(parentWidget(), tr("Key passphrase"), tr("Passphrase for the private key\n%1:").arg(QDir::toNativeSeparators(keyPath)), false);
+    bool held = false;
+    QPointer<SshPromptHandler> self(this);
+    auto secret = askSecret(m_parent, tr("Key passphrase"), tr("Passphrase for the private key\n%1:").arg(QDir::toNativeSeparators(keyPath)), false, held);
+    if (!self) return;
+    if (held) return reportHeld();
     if (m_source) {
         m_answerSecret(id, std::move(secret));
     }
@@ -487,7 +506,11 @@ void SshPromptHandler::onKeyboardInteractive(quint64 id, const QString& name, co
         return;
     }
     const QString head = name.isEmpty() ? instruction : (instruction.isEmpty() ? name : name + QLatin1Char('\n') + instruction);
-    auto answers = askRound(parentWidget(), head.trimmed(), prompts, echo);
+    bool held = false;
+    QPointer<SshPromptHandler> self(this);
+    auto answers = askRound(m_parent, head.trimmed(), prompts, echo, held);
+    if (!self) return;
+    if (held) return reportHeld();
     if (m_source) m_answerKeyboardInteractive(id, std::move(answers));
 }
 

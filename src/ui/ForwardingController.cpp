@@ -10,6 +10,7 @@
 #include "sessions/SessionLauncher.h"
 #include "sessions/SessionManager.h"
 #include "ui/ForwardingView.h"
+#include "ui/Question.h"
 #include "ui/ReconnectScheduler.h"
 #include "ui/SshDialogs.h"
 
@@ -20,7 +21,9 @@ constexpr const char* kLog = "forward";
 QString q(const std::string& s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 }  // namespace
 
-ForwardingController::ForwardingController(QObject* parent) : QObject(parent) {}
+ForwardingController::ForwardingController(QObject* parent) : QObject(parent) {
+    connect(&LockWatch::instance(), &LockWatch::changed, this, &ForwardingController::retryHeld);
+}
 
 ForwardingController::~ForwardingController() { shutdown(); }
 
@@ -141,6 +144,7 @@ void ForwardingController::onConnectionFinished(const QString& sessionId, const 
                                                 const st::ssh::SshError& error) {
     Active* a = find(sessionId);
     if (a == nullptr || a->connection.get() != connection || m_shuttingDown || m_manager == nullptr) return;
+    if (a->held) return;  // retryHeld() makes the next attempt; what was listening before stays remembered
     auto session = m_manager->getSession(sessionId.toStdString());
     if (!session.ok() || session.value().ssh.reconnectMode == st::ssh::ReconnectMode::Off) {
         if (a->reconnect) {
@@ -174,6 +178,25 @@ void ForwardingController::onConnectionFinished(const QString& sessionId, const 
     if (end.cause == st::ssh::EndCause::LocalRequest) a->resumeRules.clear();
     a->listening.clear();  // the next connection reports its own listeners
     a->reconnect->connectionEnded(end, q(error.message));
+}
+
+// docs/security/locking.md, "Questions": the attempt ends without an answer and is made again when the window is unlocked.
+void ForwardingController::holdQuestion(const QString& sessionId) {
+    Active* a = find(sessionId);
+    if (a == nullptr || m_shuttingDown || !a->connection) return;
+    ST_INFO(kLog, "a forwarding connection needs an answer while its window is locked: the attempt ends, nothing was accepted or sent");
+    a->held = true;
+    a->connection->abort();
+    QTimer::singleShot(0, this, &ForwardingController::retryHeld);
+}
+
+void ForwardingController::retryHeld() {
+    for (std::size_t i = 0; i < m_active.size(); ++i) {
+        Active& a = *m_active[i];
+        if (!a.held || m_shuttingDown || LockWatch::instance().covers(a.view)) continue;
+        a.held = false;
+        (void)connectActive(a);
+    }
 }
 
 bool ForwardingController::saveRules(Active& a, const std::vector<st::forwarding::ForwardRule>& rules) {
@@ -218,7 +241,7 @@ bool ForwardingController::connectActive(Active& a) {
     for (std::size_t i = 0; i < plan.hopPasswords.size(); ++i) {
         connection->setHopCredentials(i, std::move(plan.hopPasswords[i]), std::move(plan.hopPassphrases[i]));
     }
-    new SshPromptHandler(connection->interaction(), connection.get(), m_dialogParent);
+    new SshPromptHandler(connection->interaction(), connection.get(), windowOf(a.view, m_dialogParent), [this, id = a.sessionId] { holdQuestion(id); });
     for (const auto& rule : a.view->model()->rules()) {
         if (const auto problem = connection->addRule(rule)) {
             ST_WARN(kLog, "rule '{}' not loaded: {}", rule.name, *problem);

@@ -4,9 +4,16 @@
 every suite that needs no Linux container, and the fuzz replays. The Docker suites run only locally
 ([release.md](release.md)). A newer push cancels the older run of the same branch.
 
+## Three jobs per runner (Phase 16)
+
+Until Phase 15 one job did everything one after the other, 55 to 77 minutes; most of it was building the same sources four
+times. Now `tools/ci.ps1 -Part` splits it: **debug** (build, tests, fuzz replays), **release** (build, tests) and **werror** (both
+configurations with warnings as errors). Together they are what `tools/ci.ps1` does without `-Part`; no suite and no configuration
+was dropped. The measured times are in the [Phase 16 report](../phase16-report.md).
+
 ## Two runners (Phase 15)
 
-The job runs on `windows-2022` and on `windows-2025`. Both must be green. Each prints what it is in its *Runner versions*
+Every job runs on `windows-2022` and on `windows-2025`. All six must be green. Each prints what it is in its *Runner versions*
 step and keeps its own cache of libssh and mbedTLS, because the compilers may differ.
 
 | | windows-2022 | windows-2025 |

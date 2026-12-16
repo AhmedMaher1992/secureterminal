@@ -26,7 +26,7 @@ Software or its SecureCRT product; names of other products are used only to desc
   of up to 1,000,000 lines, search, selection modes, profiles (fonts, colour schemes, cursor), keyword highlighting.
 * **Local shells**: cmd, Windows PowerShell and PowerShell 7 through the Windows pseudoconsole (ConPTY).
 * **SSH** (libssh 0.11): password, public key, keyboard-interactive, the Windows OpenSSH agent and Pageant; host keys
-  are always verified (an unknown key asks, a changed key is refused); ProxyJump chains; key generation (Ed25519, RSA)
+  are always verified (an unknown key asks; a changed key is shown as a warning, and rejecting it is the default); ProxyJump chains; key generation (Ed25519, RSA)
   and append-only installation of public keys; automatic reconnect.
 * **SFTP**: a browser with uploads and downloads of files and folders, drag and drop with Explorer, resume of interrupted
   transfers, and editing a remote file in your text editor (every save is uploaded; changes that were not uploaded are

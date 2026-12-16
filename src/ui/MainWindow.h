@@ -30,6 +30,7 @@ class QAction;
 class QActionGroup;
 class QDockWidget;
 class QLabel;
+class QMessageBox;
 class QMenu;
 class QTabWidget;
 class QTableView;
@@ -129,6 +130,7 @@ public:
     // Macros (Phase 10): recording of the active pane's typed input, then a review before anything is saved.
     void startMacroRecording();
     void stopMacroRecording();
+    void reviewRecording(const RecordedMacro& recorded);
     void openMacroManager();
     /// Every action the command palette may offer (it shows only the enabled ones).
     [[nodiscard]] QList<QAction*> paletteActions() const;
@@ -159,6 +161,9 @@ public:
     void setSessionManager(st::sessions::SessionManager* manager);
     // Brings back the saved workspace (honours the startup setting); asks what to do about deleted saved sessions.
     RestoreReport restoreWorkspace();
+    /// Offers the text of scratchpads that was not saved when Windows ended the last session (not modal for the
+    /// application). nullptr: there is none.
+    QMessageBox* offerScratchpadRecovery();
     /// Opens what is set to open at start (Sessions > Startup > Auto Sessions...).
     AutoStartReport openAutoSessions();
     /// Opens the windows and tabs of a saved snapshot next to what is open.

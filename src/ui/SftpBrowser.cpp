@@ -12,6 +12,7 @@
 
 #include <utility>
 #include "platform/windows/VirtualFileDrag.h"
+#include "ui/Question.h"
 #include "ui/ReconnectScheduler.h"
 
 #include <objidl.h>
@@ -662,7 +663,7 @@ void SftpBrowser::onResult(quint64 request, const SftpOperationResult& result) {
         } else if (result.error) {
             report(tr("Install Public Key"), describeKeyInstall(result));
         } else if (m_dialogs.inform) {
-            m_dialogs.inform(tr("Install Public Key"), describeKeyInstall(result));
+            whenUnlocked(this, windowOf(this), [this, text = describeKeyInstall(result)] { m_dialogs.inform(tr("Install Public Key"), text); });
         }
         return;
     }
@@ -1095,9 +1096,8 @@ void SftpBrowser::fillContextMenu(QMenu& menu, const QModelIndex& index) {
 
 void SftpBrowser::report(const QString& title, const QString& text) {
     emit statusMessage(text);
-    if (m_dialogs.report) {
-        m_dialogs.report(title, text);
-    }
+    // Answers of the server come at any time, also while the window is locked.
+    if (m_dialogs.report) whenUnlocked(this, windowOf(this), [this, title, text] { m_dialogs.report(title, text); });
 }
 
 // ------------------------------------------------------------------------------------------ appearance

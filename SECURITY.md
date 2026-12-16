@@ -25,6 +25,8 @@ the operating system's socket buffers.
 * **Telnet and raw TCP** send everything unencrypted, passwords included. Panes show a permanent *Not encrypted* strip
   and SecureTerminal asks before it sends a saved password over them, but anyone on the network path can read the
   traffic. Use SSH.
+* **Scratchpads** are not stored, with one exception: text that was not saved when Windows ends the session is kept in a file
+  of the data folder that only your account can open, until you have answered at the next start.
 * **Terminal logs** record what the server sends, which can include secrets (echoed passwords, tokens, keys, private
   data). They are plain files, not encrypted. A warning is shown before every manual start; automatic logging is a
   per-profile choice. The application log (`securet.log`) never records typed input and removes secrets from its

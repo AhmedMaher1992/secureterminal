@@ -339,7 +339,7 @@ void ActiveTerminal::startSsh(const st::ssh::SshSessionConfig& config, std::shar
     auto transport = std::make_unique<SshTransport>(cfg, std::move(hostKeys));
     SshTransport* ssh = transport.get();
     m_ssh = ssh;
-    new SshPromptHandler(ssh, std::move(dialogParent));  // parented to the transport; answers prompts with modal dialogs
+    new SshPromptHandler(ssh, std::move(dialogParent), [this] { emit questionHeld(); });  // parented to the transport; modal dialogs
     ssh->setCredentials(std::move(password), std::move(passphrase));
     for (std::size_t i = 0; i < hopSecrets.size(); ++i) {
         ssh->setHopCredentials(i, std::move(hopSecrets[i].first), std::move(hopSecrets[i].second));

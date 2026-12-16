@@ -3,6 +3,7 @@
 #include <QMetaObject>
 
 #include "common/Logger.h"
+#include "sftp/LocalFiles.h"
 
 namespace st::xfer {
 
@@ -105,6 +106,12 @@ void TransferWorker::run() {
             return std::nullopt;
         }, m_request.kind == Kind::Zmodem ? FolderSink::Resume::VerifiedOnly : FolderSink::Resume::Never);
         if (m_request.xmodemTarget) sink->setXmodemTarget(*m_request.xmodemTarget);
+        // As for SFTP: waits up to two seconds for a file that is in use, and a replaced file keeps its access rights.
+        sink->setMover([files = st::sftp::systemLocalFiles()](const std::filesystem::path& target, const std::filesystem::path& replacement) {
+            const auto moved = files->replaceKeepingAccess(target, replacement);
+            if (moved.error) ST_WARN(kLog, "a received file could not be put in place: {}", *moved.error);
+            return !moved.error;
+        });
     } else {
         source = std::make_unique<PickedFilesSource>(m_request.files);
     }
@@ -183,6 +190,10 @@ void TransferWorker::run() {
                 m_status.progress = p;
                 m_status.error = QString::fromStdString(engine->error());
                 m_status.bytesPerSecond = rate;
+                if (sink && engine->finished()) {
+                    m_status.notMoved.clear();
+                    for (const auto& path : sink->notMoved()) m_status.notMoved << QString::fromStdWString(path.wstring());
+                }
                 m_status.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - started).count();
             }
             QMetaObject::invokeMethod(this, [this] { emit progressChanged(); }, Qt::QueuedConnection);

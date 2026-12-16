@@ -67,6 +67,7 @@ signals:
     void finished(st::ui::MacroRunner::State state, const QString& message);
 
 private:
+    void askGate();
     void advance();       // runs steps until one has to wait (or the macro ends)
     /// The current wait step's search result: true when it matched; a search over the runtime budget stops the macro.
     bool handle(OutputMatcher::Result result);
@@ -83,6 +84,7 @@ private:
     QTimer m_timer;
     QString m_status;
     bool m_advancing = false;
+    bool m_asking = false;    // the unencrypted-connection question is open or about to be
 };
 
 }  // namespace st::ui

@@ -12,6 +12,7 @@
 #include "security/SecureString.h"
 #include "sessions/Model.h"
 #include "ui/OutputMatcher.h"
+#include "ui/Question.h"
 
 namespace st::ui {
 
@@ -28,8 +29,11 @@ public:
     LogonRunner(std::vector<st::sessions::LogonAction> actions, SecretProvider secret, QObject* parent = nullptr);
 
     /// Asked once, right before the first saved-secret step sends anything. Used for unencrypted connections (Telnet,
-    /// raw TCP): returning false stops the script and nothing is sent.
-    void setSecretGate(std::function<bool()> gate) { m_secretGate = std::move(gate); }
+    /// raw TCP): "no" stops the script and nothing is sent. GateAnswer::later() (the pane is locked): the script waits at
+    /// this step, without a timeout, until resume() asks again.
+    void setSecretGate(std::function<GateAnswer()> gate) { m_secretGate = std::move(gate); }
+    [[nodiscard]] bool held() const noexcept { return m_held; }
+    void resume();
 
     void start();
     /// Terminal output as received (raw bytes).
@@ -54,12 +58,15 @@ signals:
 private:
     void beginStep();
     void tryMatch(OutputMatcher::Result result);
+    void askGate();
     void complete(State state, const QString& message);
 
     std::vector<st::sessions::LogonAction> m_actions;
     SecretProvider m_secret;
-    std::function<bool()> m_secretGate;
+    std::function<GateAnswer()> m_secretGate;
     bool m_secretGatePassed = false;
+    bool m_asking = false;  // the question is open or about to be: output that arrives meanwhile is not matched
+    bool m_held = false;
     State m_state = State::Idle;
     int m_step = 0;
     OutputMatcher m_matcher;   // output not consumed by earlier steps (bounded), searched incrementally

@@ -17,6 +17,8 @@ pseudoconsole changes the bytes).
   file). Names a server could use to escape the folder or to reach a device are refused.
 * An interrupted ZMODEM download keeps its partial data; when the same file is sent again into the same folder, it
   continues after checking that the kept part matches (other protocols always start over).
+* When another program has the finished file open at that moment, such as a virus scanner, SecureTerminal waits for up to two
+  seconds. If that does not help, it says so and tells you where the data is.
 
 ## Sending
 

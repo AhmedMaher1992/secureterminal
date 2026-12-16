@@ -113,6 +113,8 @@ signals:
     void connectionEnded(const st::ssh::ConnectionEnd& end, const QString& reason);
     /// The current connection crosses the network unencrypted (Telnet, raw TCP), with a short description of it.
     void securityChanged(bool unencrypted, const QString& description);
+    /// The connection needs an answer (host key, password, code), but a lock covers the pane: nothing was asked or answered.
+    void questionHeld();
     /// Agent forwarding state of the current connection (inactive again when it ends).
     void agentForwardingChanged(bool active, int channels, quint64 requests);
 

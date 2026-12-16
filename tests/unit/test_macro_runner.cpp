@@ -255,9 +255,10 @@ private slots:
             r.start();
             QCOMPARE(p.secretReads, 0);
             r.feed("Password: ");
+            QCOMPARE(p.gateQuestions, 0);  // Phase 16: asked from the event loop, never inside the delivery of output
+            QTRY_COMPARE(r.state(), MacroRunner::State::Failed);
             QCOMPARE(p.gateQuestions, 1);
             QCOMPARE(p.secretReads, 0);  // declined: the secret was not even read
-            QCOMPARE(r.state(), MacroRunner::State::Failed);
             QVERIFY(r.statusText().contains("not sent over the unencrypted connection"));
             QCOMPARE(p.joined(), QByteArray("user\r"));
         }
@@ -268,8 +269,8 @@ private slots:
             r.start();
             QCOMPARE(p.secretReads, 0);
             r.feed("Password: ");
-            r.feed("Password: ");
-            QCOMPARE(r.state(), MacroRunner::State::Done);
+            r.feed("Password: ");  // arrives before the answer, and belongs to the next wait
+            QTRY_COMPARE(r.state(), MacroRunner::State::Done);
             QCOMPARE(p.gateQuestions, 1);  // asked once per run
             QCOMPARE(p.secretReads, 2);
             QCOMPARE(p.sent, QByteArrayList({"S3cret-Pane-41\r", "S3cret-Pane-41\r"}));

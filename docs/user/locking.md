@@ -19,6 +19,17 @@ read out by a screen reader. What arrives meanwhile is there when you unlock, an
 
 SecureTerminal cannot be closed while something is locked. Signing out of Windows is not held up.
 
+### Questions while it is locked
+
+A connection that is made again may need an answer: a new or changed host key, a password, a code. Nobody can give one while
+the session is locked. SecureTerminal ends the attempt without accepting, sending or storing anything, and connects again
+when you unlock; then it asks you as always. A question that is open when the lock starts is closed the same way.
+
+A transfer that a server offers, and the question whether to receive a file, wait for you, too. The program on the server may
+give up before.
+
+If you were recording a macro, the recording ends with the lock. SecureTerminal shows you what it has after you unlock.
+
 ### What to know about the password
 
 * It is only for this lock. SecureTerminal does not store it anywhere.
@@ -37,7 +48,8 @@ file of up to 5 MB in one. Ctrl+S saves, **File > Save Scratchpad As...** saves 
 Terminal...** finds text in it, too.
 
 * A star behind the name means that there are changes you did not save. SecureTerminal asks before it closes such a tab. If you
-  sign out of Windows without saving, the changes are lost.
-* Snapshots and the restored workspace bring a scratchpad back with its file. SecureTerminal stores the file's path, never the
-  text. A scratchpad you never saved does not come back.
+  sign out of Windows without saving, nothing holds you up: SecureTerminal keeps a copy of that text in a file that only you can
+  open, and offers it at the next start. The copy is deleted when you have chosen *Open* or *Discard*.
+* Snapshots and the restored workspace bring a scratchpad back with its file. SecureTerminal stores the file's path, not the
+  text (except for the copy above). A scratchpad you never saved does not come back.
 * Broadcast, macros and buttons never write into it. To send text to a terminal, copy and paste it.

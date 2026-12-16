@@ -44,6 +44,8 @@ public:
         QString error;
         double bytesPerSecond = 0;
         qint64 elapsedMs = 0;
+        /// Complete files that could not be put in place (another program holds them): where their data is.
+        QStringList notMoved;
     };
 
     explicit TransferWorker(Request request, QObject* parent = nullptr);

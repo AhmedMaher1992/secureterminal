@@ -6,11 +6,20 @@
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QAbstractButton>
+#include <QAbstractEventDispatcher>
+#include <QDirIterator>
+#include <QMessageBox>
+#include <windows.h>
 #include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QSessionManager>
+#include <QTextBlock>
 #include <QtTest>
 #include <filesystem>
 
 #include "app/Settings.h"
+#include "platform/windows/PrivateFile.h"
 #include "security/InMemoryCredentialStore.h"
 #include "security/SecureString.h"
 #include "sessions/SessionManager.h"
@@ -18,6 +27,7 @@
 #include "ui/LockService.h"
 #include "ui/MainWindow.h"
 #include "ui/Scratchpad.h"
+#include "ui/ScratchpadRecovery.h"
 #include "ui/WindowManager.h"
 #include "ui/WorkspaceController.h"
 #include "ui/WorkspaceView.h"
@@ -321,6 +331,146 @@ private slots:
         QVERIFY(p->isVisible());
         QCOMPARE(p->editor()->toPlainText(), QStringLiteral("PAD-SECRET"));
         QVERIFY(p->isModified());
+    }
+
+    // Phase 16: the hidden text is set aside as it is, with its history, cursor and place, and is still out of reach.
+    void aLockKeepsHistoryAndPlace() {
+        Scratchpad* p = pad();
+        const PaneId pane = ws().activePane();
+        QStringList lines;
+        for (int i = 0; i < 400; ++i) lines << QStringLiteral("line %1").arg(i);
+        p->editor()->setPlainText(lines.join(QLatin1Char('\n')));
+        QTextCursor at(p->editor()->document()->findBlockByNumber(250));
+        at.movePosition(QTextCursor::EndOfBlock);
+        p->editor()->setTextCursor(at);
+        QTest::keyClicks(p->editor(), QStringLiteral(" typed"));
+        at = p->editor()->textCursor();
+        at.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, 3);
+        p->editor()->setTextCursor(at);
+        const int position = at.position(), anchor = at.anchor(), top = p->editor()->verticalScrollBar()->value();
+        QVERIFY(top > 100 && p->editor()->document()->isUndoAvailable());
+        c().locks().setHashForTesting([](std::string_view password, const std::vector<std::uint8_t>&) { return std::vector<std::uint8_t>(password.begin(), password.end()); });
+        for (const bool hidden : {true, false, true}) {
+            bool done = false;
+            c().locks().lockPanes({pane}, st::security::SecureString("x"), hidden, [&](const QString& problem) { done = problem.isEmpty(); });
+            QTRY_VERIFY(done);
+            if (hidden) {
+                QVERIFY(p->editor()->toPlainText().isEmpty());
+                auto* a = QAccessible::queryAccessibleInterface(p->editor());
+                QVERIFY(a != nullptr);
+                QVERIFY(!a->text(QAccessible::Value).contains(QStringLiteral("line")));
+                if (a->textInterface() != nullptr) QCOMPARE(a->textInterface()->characterCount(), 0);
+                p->editor()->undo();
+                QVERIFY(p->editor()->toPlainText().isEmpty());
+            }
+            done = false;
+            c().locks().unlock(LockScope::Pane, pane, st::security::SecureString("x"), [&](const QString& problem) { done = problem.isEmpty(); });
+            QTRY_VERIFY(done);
+        }
+        QCOMPARE(p->editor()->textCursor().position(), position);
+        QCOMPARE(p->editor()->textCursor().anchor(), anchor);
+        QCOMPARE(p->editor()->verticalScrollBar()->value(), top);
+        QVERIFY(p->editor()->document()->isUndoAvailable());
+        while (p->editor()->document()->isUndoAvailable()) p->editor()->undo();
+        QVERIFY(!p->editor()->toPlainText().contains(QStringLiteral("typed")));
+        p->editor()->redo();
+        QVERIFY(p->editor()->toPlainText().contains(QStringLiteral("line 250 ")));
+        QVERIFY(p->isModified());
+    }
+
+    // Phase 16: Windows ends the session. Nothing is asked and nothing waits; what was not saved is in a file that only this
+    // user can open.
+    void theEndOfTheSessionKeepsUnsavedText() {
+        Scratchpad* fresh = pad();
+        write(fresh, QStringLiteral("NEVER-SAVED-4711\nsecond line"));
+        const QString path = file(QStringLiteral("notes.txt"), "old\r\n");
+        Scratchpad* opened = pad(path);
+        write(opened, QStringLiteral("CHANGED-4712\n"));
+        (void)pad(file(QStringLiteral("clean.txt"), "UNCHANGED-4713"));
+        char dummy[64] = {};
+        QElapsedTimer t;
+        t.start();
+        emit qApp->commitDataRequest(reinterpret_cast<QSessionManager&>(dummy));  // the handler does not use the argument
+        QVERIFY2(t.elapsed() < 2500, qPrintable(QString::number(t.elapsed())));
+        QCOMPARE(bytes(path), QByteArray("old\r\n"));  // the file itself is the user's: not touched
+        QStringList with;
+        QDirIterator it(m_dir.path(), QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QByteArray all = bytes(it.next());
+            if (all.contains("NEVER-SAVED-4711")) with << it.filePath();
+            QVERIFY(!all.contains("UNCHANGED-4713") || it.fileName().endsWith(QStringLiteral("clean.txt")));
+        }
+        QCOMPARE(with.size(), 1);
+        QVERIFY(bytes(with.first()).contains("CHANGED-4712"));
+        std::string why;
+        QVERIFY2(st::platform::win::isUserOnlyFile(QDir::toNativeSeparators(with.first()).toStdWString(), &why), why.c_str());
+        // Windows called it off: the copy goes, and from now on closing asks again.
+        MSG called{};
+        called.message = WM_ENDSESSION;
+        called.wParam = FALSE;
+        qintptr result = 0;
+        QAbstractEventDispatcher::instance()->filterNativeEvent("windows_generic_MSG", &called, &result);
+        QVERIFY(!QFileInfo::exists(with.first()));
+        QVERIFY(!m_window->app().sessionEnding());
+        int asked = 0;
+        fresh->askUnsaved = [&] {
+            ++asked;
+            return Scratchpad::Answer::Cancel;
+        };
+        QVERIFY(!m_window->app().quit());
+        QCOMPARE(asked, 1);
+    }
+
+    void recoveredTextIsOfferedOnce_data() {
+        QTest::addColumn<QString>("button");
+        for (const char* b : {"Open", "Discard", "Decide Later"}) QTest::newRow(b) << QString::fromLatin1(b);
+    }
+    void recoveredTextIsOfferedOnce() {
+        QFETCH(QString, button);
+        const QString data = m_dir.filePath(QStringLiteral("recovery%1").arg(m_counter));
+        QVERIFY(QDir().mkpath(data));
+        m_window->setDataDirectory(data);
+        QVERIFY(m_window->offerScratchpadRecovery() == nullptr);
+        const QString path = file(QStringLiteral("notes.txt"), "on disk");
+        QVERIFY(!writeScratchpadRecovery(data, {{QString(), {QStringLiteral("a\nb \u00e4"), false, false}}, {path, {QStringLiteral("newer\n"), true, true}}}).isEmpty());
+        QTest::qWait(5);  // another moment, another file name
+        QVERIFY(!writeScratchpadRecovery(data, {{QString(), {QStringLiteral("third"), false, false}}}).isEmpty());
+        QFile foreign(data + QStringLiteral("/scratchpad-recovery-foreign.json"));
+        QVERIFY(foreign.open(QIODevice::WriteOnly));
+        foreign.write("{}");
+        foreign.close();
+        QMessageBox* box = m_window->offerScratchpadRecovery();
+        QVERIFY(box != nullptr);
+        QVERIFY(box->text().contains(QStringLiteral("notes.txt")) && box->text().contains(QStringLiteral("third")));
+        QVERIFY(qApp->activeModalWidget() == nullptr || box->windowModality() == Qt::WindowModal);
+        for (auto* b : box->buttons()) {
+            if (b->text().remove(QLatin1Char('&')) == button) b->click();
+        }
+        const auto files = QDir(data).entryList({QStringLiteral("scratchpad-recovery-*")}, QDir::Files);
+        if (button == QLatin1String("Open")) {
+            QTRY_COMPARE(ws().tabs().size(), std::size_t(3));
+            QStringList texts;
+            Scratchpad* withFile = nullptr;
+            for (const auto& tab : ws().tabs()) {
+                Scratchpad* s = c().scratchpad(tab->activePane);
+                QVERIFY(s != nullptr && s->isModified());
+                texts << s->editor()->toPlainText();
+                if (!s->path().isEmpty()) withFile = s;
+            }
+            QCOMPARE(texts, QStringList({QStringLiteral("a\nb \u00e4"), QStringLiteral("newer\n"), QStringLiteral("third")}));
+            QVERIFY(withFile != nullptr);
+            int asked = 0;
+            withFile->askOverwriteChanged = [&] {
+                ++asked;
+                return true;
+            };
+            QVERIFY(withFile->save());
+            QCOMPARE(asked, 1);  // the file may have been changed since
+            QCOMPARE(bytes(path), QByteArray("\xef\xbb\xbfnewer\r\n"));
+        }
+        QCOMPARE(files.size(), button == QLatin1String("Decide Later") ? 3 : 1);  // the foreign file is left alone
+        QVERIFY(QFile::exists(foreign.fileName()));
+        m_window->setDataDirectory(m_dir.path());
     }
 
     // N1: 5 MiB opened in 500 ms, a letter at its end in 16 ms (Release).

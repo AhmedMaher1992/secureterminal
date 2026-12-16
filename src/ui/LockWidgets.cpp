@@ -153,6 +153,7 @@ void LockPanel::submit() {
 LockDialog::LockDialog(WorkspaceController& controller, LockScope scope, std::vector<st::workspace::PaneId> panes, st::workspace::WindowId window, QWidget* parent)
     : QDialog(parent), m_controller(controller), m_scope(scope), m_panes(std::move(panes)), m_window(window) {
     setWindowTitle(scope == LockScope::All ? tr("Lock All Windows") : scope == LockScope::Window ? tr("Lock Window") : tr("Lock Session"));
+    setObjectName(QStringLiteral("lockDialog"));
     setMinimumWidth(440);
     auto* note = new QLabel(tr("Connections stay open, but nobody can type, close or move anything until the password is entered. This does not "
                                "replace locking Windows: whoever can use your Windows account can end SecureTerminal."),

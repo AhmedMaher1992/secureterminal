@@ -85,30 +85,47 @@ private slots:
         s.enqueue(flood);
         QElapsedTimer timer;
         timer.start();
-        qint64 worstSlice = 0, worstAt = 0, computed = 0;
-        int slow = 0;
+        // Phase 16: a slice is judged by what this thread computed in it, and how often slices take long is limited as well.
+        // Until then the longest one alone decided, by the clock on the wall: on the development machine Windows sometimes
+        // holds a thread up for 60 to 70 ms (a program that only calculates, too), and one such pause failed the test.
+        struct Slice {
+            double wallMs = 0;
+            std::uint64_t cycles = 0;
+        };
+        std::vector<Slice> slices;
+        const testcpu::ThreadClock clock;
         while (s.pendingBytes() > 0 && timer.elapsed() < 120000) {
-            const qint64 cpu = testcpu::threadMs();
+            const std::uint64_t before = testcpu::ThreadClock::cycles();
             QElapsedTimer slice;
             slice.start();
             QCoreApplication::processEvents(QEventLoop::AllEvents);
-            if (slice.elapsed() > 20) ++slow;
-            if (slice.elapsed() > worstSlice) {
-                worstSlice = slice.elapsed();
-                worstAt = timer.elapsed();
-                computed = testcpu::threadMs() - cpu;
-            }
+            slices.push_back({static_cast<double>(slice.nsecsElapsed()) / 1e6, testcpu::ThreadClock::cycles() - before});
         }
         QCOMPARE(s.pendingBytes(), qint64{0});
         QVERIFY(s.parseRate() > 0.0);
         const auto expectedHigh = std::clamp<qint64>(static_cast<qint64>(s.parseRate() * 0.25), 64 * 1024, 4 * 1024 * 1024);
         QCOMPARE(s.highWater(), expectedHigh);
         QVERIFY(s.parseStep() >= 256 && s.parseStep() <= 64 * 1024);
-        qInfo() << "parse rate" << s.parseRate() / 1024 << "KB/s, step" << s.parseStep() << "B, high water"
-                << s.highWater() / 1024 << "KB, worst slice" << worstSlice << "ms (computing" << computed << "ms, ended after" << worstAt << "ms;" << slow
-                << "slices over 20 ms)";
-        // One slice is the 8 ms budget plus at most one step of about 2 ms; allow scheduling noise.
-        QVERIFY2(worstSlice < 60, qPrintable(QString::number(worstSlice)));
+        double worstWall = 0, worstComputed = 0;
+        int tookLong = 0;
+        QStringList examples;
+        for (const Slice& one : slices) {
+            const double computed = clock.toMs(one.cycles);
+            worstWall = std::max(worstWall, one.wallMs);
+            worstComputed = std::max(worstComputed, computed);
+            if (one.wallMs > 20) {
+                ++tookLong;
+                if (examples.size() < 10) examples << QStringLiteral("%1 ms (computed %2)").arg(one.wallMs, 0, 'f', 1).arg(computed, 0, 'f', 1);
+            }
+        }
+        const QString what = QStringLiteral("%1 slices at %2 KB/s; longest %3 ms, most computed in one %4 ms; %5 took more than 20 ms: %6")
+                                 .arg(slices.size()).arg(s.parseRate() / 1024, 0, 'f', 0).arg(worstWall, 0, 'f', 1).arg(worstComputed, 0, 'f', 1)
+                                 .arg(tookLong).arg(examples.join(QStringLiteral(", ")));
+        qInfo().noquote() << what;
+        // One slice is the 8 ms budget plus at most one step of about 2 ms. Measured: 10 to 12 ms.
+        QVERIFY2(worstComputed < 20, qPrintable(what));
+        // Held up by something else: now and then (measured: up to 4 in a run), never as a rule.
+        QVERIFY2(tookLong <= std::max<int>(5, static_cast<int>(slices.size()) / 50), qPrintable(what));
     }
 
     void utf8SplitAcrossEnqueuedChunksIsReassembled() {

@@ -373,6 +373,7 @@ int main(int argc, char* argv[]) {
             }
         }
     }
+    if (!parser.isSet(smokeTest) && !parser.isSet(grabOption)) (void)window->offerScratchpadRecovery();
 #ifdef ST_HAVE_SSH
     // Phase 13: edited remote files whose changes an earlier run did not upload (it crashed, was killed, or closed
     // without being able to ask) were kept by removeStaleFolders() above; offer them (not modal for the application).

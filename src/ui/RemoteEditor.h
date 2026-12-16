@@ -30,6 +30,7 @@ struct RemoteEditHooks {
     /// The remote file is different from the version the local copy started from. The default shows a modal box; the
     /// caller copes with anything that happens while it is open (Phase 13: the connection ending, the file being
     /// dropped, the browser and this manager being destroyed).
+    /// Not asked while the window is locked: the upload waits (docs/security/locking.md).
     std::function<RemoteChangedChoice(const QString& remotePath)> remoteChanged;
     std::function<void(const QString& title, const QString& text)> report;
 };
@@ -186,6 +187,7 @@ private:
 
     RemoteEditHooks m_hooks;
     QPointer<st::sftp::SftpConnection> m_connection;
+    bool m_waitsForUnlock = false;  // an upload waits because its question could not be asked
     quint64 m_generation = 0;  // counts connection changes (an answer from an older generation is not acted on)
     QMetaObject::Connection m_links[3];
     QString m_folder;

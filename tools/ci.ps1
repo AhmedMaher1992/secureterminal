@@ -13,10 +13,14 @@
   (tools\print-test-failures.ps1). Run from a shell with vcvars64, QT_ROOT and LIBSSH_ROOT.
 
 .PARAMETER LogDir  Where the logs are collected. Default: build\ci-logs.
+.PARAMETER Part  Only a part, so that CI can run the parts side by side (Phase 16): debug (build, tests, fuzz replays), release
+  (build, tests) or werror (both configurations with warnings as errors). Default: all, one after the other.
 .PARAMETER WithDocker  Also run the Docker suites (when Docker with the test images is available locally).
 #>
 param(
     [string]$LogDir = 'build\ci-logs',
+    [ValidateSet('all', 'debug', 'release', 'werror')]
+    [string]$Part = 'all',
     [switch]$WithDocker
 )
 $ErrorActionPreference = 'Stop'
@@ -65,13 +69,16 @@ function Finish([int]$code) {
 }
 
 $exclude = if ($WithDocker) { @() } else { @('-E', $dockerSuites) }
-Step 'configure default' cmake @('--preset', 'default')
-Step 'configure werror' cmake @('--preset', 'werror')
-Step 'build Debug' cmake @('--build', '--preset', 'debug')
-Step 'build Release' cmake @('--build', '--preset', 'release')
-Step 'build werror Debug' cmake @('--build', '--preset', 'werror')
-Step 'build werror Release' cmake @('--build', '--preset', 'werror-release')
-Step 'test Debug' ctest (@('--preset', 'debug') + $exclude)
-Step 'test Release' ctest (@('--preset', 'release') + $exclude)
-Step 'test fuzz replays (Debug)' ctest @('--preset', 'debug', '-R', '^fuzz_.*_replay$')
+function Want([string]$name) { $Part -eq 'all' -or $Part -eq $name }
+if ((Want 'debug') -or (Want 'release')) { Step 'configure default' cmake @('--preset', 'default') }
+if (Want 'werror') { Step 'configure werror' cmake @('--preset', 'werror') }
+if (Want 'debug') { Step 'build Debug' cmake @('--build', '--preset', 'debug') }
+if (Want 'release') { Step 'build Release' cmake @('--build', '--preset', 'release') }
+if (Want 'werror') {
+    Step 'build werror Debug' cmake @('--build', '--preset', 'werror')
+    Step 'build werror Release' cmake @('--build', '--preset', 'werror-release')
+}
+if (Want 'debug') { Step 'test Debug' ctest (@('--preset', 'debug') + $exclude) }
+if (Want 'release') { Step 'test Release' ctest (@('--preset', 'release') + $exclude) }
+if (Want 'debug') { Step 'test fuzz replays (Debug)' ctest @('--preset', 'debug', '-R', '^fuzz_.*_replay$') }
 Finish 0

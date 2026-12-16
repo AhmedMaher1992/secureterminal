@@ -66,10 +66,13 @@ private:
         std::unique_ptr<st::forwarding::ForwardingConnection> connection;
         bool autostart = false;
         std::unique_ptr<ReconnectScheduler> reconnect;
+        bool held = false;        // a lock kept its question back: connects again after unlocking
         QStringList listening;    // rules that reached Active and were not stopped by the user since
         QStringList resumeRules;  // `listening` when the connection was lost; restarted after a reconnect
     };
     bool connectActive(Active& a);
+    void holdQuestion(const QString& sessionId);
+    void retryHeld();
     void onConnectionFinished(const QString& sessionId, const st::forwarding::ForwardingConnection* connection,
                               const st::ssh::SshError& error);
     Active* find(const QString& sessionId);

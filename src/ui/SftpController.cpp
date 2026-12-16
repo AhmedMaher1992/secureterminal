@@ -8,6 +8,7 @@
 #include "sessions/SessionLauncher.h"
 #include "sessions/SessionManager.h"
 #include "sftp/SftpConnection.h"
+#include "ui/Question.h"
 #include "ui/ReconnectScheduler.h"
 #include "ui/SftpBrowser.h"
 #include "ui/SshDialogs.h"
@@ -16,7 +17,9 @@ namespace st::ui {
 
 using st::sftp::SftpConnection;
 
-SftpController::SftpController(QObject* parent) : QObject(parent) {}
+SftpController::SftpController(QObject* parent) : QObject(parent) {
+    connect(&LockWatch::instance(), &LockWatch::changed, this, &SftpController::retryHeld);
+}
 
 SftpController::~SftpController() { shutdown(); }
 
@@ -101,7 +104,8 @@ bool SftpController::start(Active& a, QString& error) {
     for (std::size_t i = 0; i < hopPasswords.size(); ++i) {
         connection->setHopCredentials(i, std::move(hopPasswords[i]), std::move(hopPassphrases[i]));
     }
-    new SshPromptHandler(connection->interaction(), connection.get(), m_dialogParent);  // the terminal's dialogs, unchanged
+    // The terminal's dialogs, over the window that shows the browser.
+    new SshPromptHandler(connection->interaction(), connection.get(), windowOf(a.browser, m_dialogParent), [this, id = a.id] { holdQuestion(id); });
     a.browser->setStartPath(startPath);
     const Id id = a.id;
     const SftpConnection* raw = connection.get();
@@ -267,6 +271,7 @@ void SftpController::onConnectionFinished(Id id, const SftpConnection* connectio
     if (a == nullptr || a->connection.get() != connection || m_shuttingDown || !a->launch.savedSessionId || m_manager == nullptr) {
         return;  // closed, replaced, Quick Connect, or no database: no automatic reconnect
     }
+    if (a->held) return;  // retryHeld() makes the next attempt
     if (a->listed && a->browser) {
         a->resumePath = QString::fromStdString(a->browser->currentPath().str());
     }
@@ -312,6 +317,28 @@ void SftpController::autoReconnect(Id id) {
         return;
     }
     if (a->browser && !resumePath.isEmpty()) a->browser->setStartPath(resumePath);
+}
+
+// Docs: security/locking.md, "Questions". The attempt ends without an answer and is made again when the window is unlocked.
+void SftpController::holdQuestion(Id id) {
+    Active* a = find(id);
+    if (a == nullptr || m_shuttingDown || !a->connection) return;
+    ST_INFO("sftp", "SFTP browser {} needs an answer while its window is locked: the attempt ends, nothing was accepted or sent", id);
+    a->held = true;
+    a->connection->abort();
+    QTimer::singleShot(0, this, &SftpController::retryHeld);  // unlocked meanwhile?
+}
+
+void SftpController::retryHeld() {
+    for (const Id id : ids()) {
+        Active* a = find(id);
+        if (a == nullptr || !a->held || m_shuttingDown || LockWatch::instance().covers(a->browser)) continue;
+        a->held = false;
+        const QString resumePath = a->resumePath;
+        if (reconnect(id) && !resumePath.isEmpty()) {
+            if (SftpBrowser* b = browser(id)) b->setStartPath(resumePath);
+        }
+    }
 }
 
 bool SftpController::reconnect(Id id) {
@@ -377,6 +404,13 @@ void SftpController::askAboutUnsaved(const QString& problem) {
         finishClose();
         return;
     }
+    // It comes back on its own when an upload failed, perhaps after its window was locked.
+    if (const DialogParent place = windowOf(browser(m_closePlan->ids.front()), m_dialogParent); place.locked()) {
+        whenUnlocked(this, place, [this, problem, token = m_closePlan->token] {
+            if (m_closePlan && m_closePlan->token == token && !m_closePlan->uploading) askAboutUnsaved(problem);
+        });
+        return;
+    }
     const quint64 token = ++m_closeToken;
     m_closePlan->token = token;
     QPointer<SftpController> self(this);
@@ -387,7 +421,7 @@ void SftpController::askAboutUnsaved(const QString& problem) {
         const auto prompt = m_unsavedPrompt;  // a copy: the prompt may outlive anything it touches
         prompt(files, problem, std::move(answer));
     } else {
-        askAboutUnsavedEdits(m_dialogParent ? m_dialogParent() : nullptr, files, problem, std::move(answer));
+        askAboutUnsavedEdits(windowOf(browser(m_closePlan->ids.front()), m_dialogParent)(), files, problem, std::move(answer));
     }
 }
 

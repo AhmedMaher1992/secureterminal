@@ -22,6 +22,8 @@
 #include "ssh/SshConfig.h"
 #include "ui/DialogParent.h"
 #include "ui/LockService.h"
+#include "ui/Question.h"
+#include "ui/ScratchpadRecovery.h"
 #include "ui/TerminalTransfer.h"
 #include "workspace/WorkspaceModel.h"
 
@@ -54,6 +56,7 @@ struct RecordedMacro {
     int skippedSecretInputs = 0;  // answers typed at password or code prompts: never recorded
     int unknownKeys = 0;          // key sequences without a key name: left out
     bool full = false;            // the step limit was reached
+    bool endedByLock = false;
     std::optional<std::string> sessionId;  // the recorded pane's saved session, if any
 };
 
@@ -160,6 +163,10 @@ public:
     [[nodiscard]] Scratchpad* scratchpad(st::workspace::PaneId pane) const;
     /// What a frame shows for the pane: its terminal's view or its scratchpad.
     [[nodiscard]] QWidget* paneWidget(st::workspace::PaneId pane) const;
+    /// Text that was not saved, of every scratchpad, locked ones included (the end of the Windows session).
+    [[nodiscard]] QList<RecoveredScratchpad> unsavedScratchpads() const;
+    /// Where the program keeps its files.
+    [[nodiscard]] QString dataDirectory() const;
     /// Asks about every scratchpad with changes that were not saved. False: the user cancelled.
     bool confirmCloseScratchpads();
     /// Quick Connect for the Phase 10 protocols (unsaved; nothing is stored, no secrets).
@@ -204,6 +211,10 @@ public:
     /// Window: the lock of this window or of all.
     [[nodiscard]] LockScope windowLockScope(st::workspace::WindowId window) const;
     [[nodiscard]] bool isWindowOutputHidden(st::workspace::WindowId window) const;
+    /// The place of the pane's questions: the window that shows it, and held back while any lock covers the pane.
+    [[nodiscard]] DialogParent questionPlace(st::workspace::PaneId pane);
+    /// A lock kept a question of this pane's connection back (host key, password, code): it connects again after unlocking.
+    [[nodiscard]] bool waitsForUnlock(st::workspace::PaneId pane) const { return m_heldPanes.count(pane) != 0; }
     [[nodiscard]] bool hasLocks() const noexcept { return m_allLock.lock != nullptr || !m_windowLocks.empty() || !m_paneLocks.empty(); }
 
     [[nodiscard]] PaneMarks marks(st::workspace::PaneId pane) const;
@@ -296,6 +307,8 @@ public:
     [[nodiscard]] std::optional<st::workspace::PaneId> recordingPane() const noexcept { return m_recordingPane; }
     /// Ends the recording and returns what it captured (nullopt when none was running). Nothing is saved here.
     std::optional<RecordedMacro> stopRecording();
+    /// What a lock ended, once (nullopt while the pane is still locked). Follows recordingEndedByLock().
+    std::optional<RecordedMacro> takeLockedRecording();
 
     // ---- persistence and lifecycle
     using MissingHandler = std::function<MissingDecision(const MissingSession&)>;
@@ -369,6 +382,8 @@ signals:
     void logonStateChanged(st::workspace::PaneId pane);  // a scheduler appeared, vanished or changed phase
     void macroStateChanged(st::workspace::PaneId pane);  // a macro started, progressed or ended in the pane
     void recordingChanged(bool recording, st::workspace::PaneId pane);
+    /// A recording that a lock ended can be reviewed now: nothing covers its pane any more (takeLockedRecording()).
+    void recordingEndedByLock(st::workspace::PaneId pane);
     /// A pane's file transfer started, progressed or ended (for the Terminal Transfers panel).
     void transferProgress(st::workspace::PaneId pane, const st::sftp::TransferProgress& progress);
     void transferActiveChanged(st::workspace::PaneId pane, bool active);
@@ -425,7 +440,11 @@ private:
     void reconnectInPlace(st::workspace::PaneId pane);
     void startLogonActions(st::workspace::PaneId pane);
     /// The unencrypted-connection question before a saved secret is sent (logon actions and macro credential steps).
-    bool confirmCleartextSecret(st::workspace::PaneId pane, const QString& session, const QString& connection);
+    GateAnswer confirmCleartextSecret(st::workspace::PaneId pane, const QString& session, const QString& connection);
+    /// The attempt that needs an answer ends without one; retryHeld() makes it again once nothing covers the pane any more.
+    void holdQuestion(st::workspace::PaneId pane);
+    void retryHeld(st::workspace::PaneId pane);
+    std::unordered_set<st::workspace::PaneId> m_heldPanes;
     [[nodiscard]] std::optional<st::ssh::ReconnectSettings> reconnectSettingsFor(st::workspace::PaneId pane) const;
     void afterTabClosed(st::workspace::TabId tab, bool remember);
     void rememberClosedTab(st::workspace::TabId tab);
@@ -483,6 +502,8 @@ private:
     std::unordered_map<st::workspace::PaneId, std::unique_ptr<MacroRunner>> m_macros;
     std::unique_ptr<MacroRecorder> m_recorder;
     std::optional<st::workspace::PaneId> m_recordingPane;
+    std::optional<RecordedMacro> m_lockedRecording;  // in memory only
+    st::workspace::PaneId m_lockedRecordingPane{};
     st::ssh::ReconnectSettings m_reconnectTiming;
 
     st::sessions::SessionManager* m_manager = nullptr;

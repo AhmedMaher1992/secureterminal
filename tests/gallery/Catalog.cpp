@@ -35,6 +35,7 @@
 #include "ui/ActiveSessionsPanel.h"
 #include "ui/LockService.h"
 #include "ui/Scratchpad.h"
+#include "ui/ScratchpadRecovery.h"
 #include "ui/BulkEditDialog.h"
 #include "ui/CredentialSetsDialog.h"
 #include "ui/DelimitedImportDialog.h"
@@ -1039,6 +1040,17 @@ std::vector<Entry> entries() {
         out.back().close = out[out.size() - 2].close;
     }
 #endif
+    add(QStringLiteral("recovered-scratchpads"), QStringLiteral("At start: scratchpads that were not saved when Windows ended the session"), true, [](Env& env) -> QWidget* {
+        (void)st::ui::writeScratchpadRecovery(env.dir() + QStringLiteral("/data"), {{QStringLiteral("D:/notes/deployment.md"), {QStringLiteral("# Deployment\n"), false, false}},
+                                                                                  {QString(), {QStringLiteral("ask Dana about the certificate\n"), false, false}}});
+        QMessageBox* box = env.window().offerScratchpadRecovery();
+        if (box != nullptr) box->setAttribute(Qt::WA_DeleteOnClose, false);
+        return box;
+    });
+    out.back().close = [](Env& env) {
+        st::ui::removeScratchpadRecovery(st::ui::readScratchpadRecovery(env.dir() + QStringLiteral("/data")));
+        for (QMessageBox* b : env.window().findChildren<QMessageBox*>(QStringLiteral("scratchpadRecovery"))) b->deleteLater();
+    };
     add(QStringLiteral("about-notices"), QStringLiteral("About > Third-Party Notices"), true, [](Env& env) -> QWidget* {
         auto* about = new st::ui::AboutDialog(&env.window());
         about->setAttribute(Qt::WA_DeleteOnClose);

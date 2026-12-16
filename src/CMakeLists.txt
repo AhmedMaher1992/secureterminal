@@ -151,7 +151,7 @@ add_library(st_xfer STATIC
     xfer/TransferWorker.cpp
     xfer/TransferWorker.h)
 target_include_directories(st_xfer PUBLIC ${ST_SRC_DIR})
-target_link_libraries(st_xfer PUBLIC st_xfer_core st_common Qt6::Core)
+target_link_libraries(st_xfer PUBLIC st_xfer_core st_common Qt6::Core PRIVATE st_sftp_localfiles)  # systemLocalFiles()
 st_apply_compiler_settings(st_xfer)
 
 # Phase 10 connections. The core (configs, newline mapping, the Telnet state machine) is standard C++ only and fuzzable;
@@ -384,7 +384,12 @@ add_library(st_ui STATIC
     ui/ConnectBar.cpp
     ui/ConnectBar.h
     ui/Scratchpad.cpp
+    ui/ScratchpadRecovery.cpp
+    ui/ScratchpadRecovery.h
     ui/Scratchpad.h
+    ui/Question.cpp
+    ui/Question.h
+    ui/DialogParent.h
     ui/LockService.cpp
     ui/LockService.h
     ui/LockWidgets.cpp

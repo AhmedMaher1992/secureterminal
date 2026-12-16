@@ -30,6 +30,7 @@
 #include "ui/ActiveTerminal.h"
 #include "ui/LockService.h"
 #include "ui/LockWidgets.h"
+#include "ui/MacroDialogs.h"
 #include "ui/MainWindow.h"
 #include "ui/SessionBrowser.h"
 #include "ui/WindowManager.h"
@@ -606,6 +607,38 @@ private slots:
         QVERIFY(lock(LockScope::Pane, p, true));
         QVERIFY(!c().isRecording());
         QCOMPARE(unlock(LockScope::Pane, p, kPassword), QString());
+    }
+
+    // Phase 16: what was recorded until then is not lost with it. The review opens when nothing covers the session any more.
+    void aRecordingIsReviewedAfterTheLock() {
+        RecordingPeer peer;
+        const PaneId p = open(peer.port(), "target");
+        QVERIFY(c().startRecording(p));
+        c().routeKeyboardInput(p, "uname -a\r");
+        int reviews = 0;
+        std::vector<MacroStep> steps;
+        QString note;
+        connect(m_window.get(), &MainWindow::macroReviewShown, this, [&](MacroEditorDialog* dialog) {
+            ++reviews;
+            QVERIFY(!c().isLocked(p));
+            steps = dialog->edited().steps;
+            note = dialog->noteLabel()->text();
+            QTimer::singleShot(0, dialog, &QDialog::reject);
+        });
+        QVERIFY(lock(LockScope::Pane, p, true));
+        QVERIFY(lock(LockScope::Window, p, true, "another"));
+        QVERIFY(!c().isRecording());
+        QCOMPARE(unlock(LockScope::Window, m_window->windowId(), "another"), QString());
+        QTest::qWait(100);
+        QCOMPARE(reviews, 0);  // its own lock is still there
+        QCOMPARE(unlock(LockScope::Pane, p, kPassword), QString());
+        QTRY_COMPARE(reviews, 1);
+        QCOMPARE(steps.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(steps[0].text), QStringLiteral("uname -a"));
+        QVERIFY2(note.contains(QStringLiteral("locked")), qPrintable(note));
+        QTest::qWait(100);
+        QCOMPARE(reviews, 1);  // offered once
+        QVERIFY(m_manager->listMacros().value().empty());
     }
 
     void theDialogNeedsTheSamePasswordTwice() {

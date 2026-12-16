@@ -13,6 +13,7 @@
 #include <chrono>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "app/AppPaths.h"
 #include "common/Logger.h"
@@ -117,8 +118,7 @@ void WorkspaceController::setDataDirectory(const QString& dir) {
 
 std::shared_ptr<st::security::HostKeyStore> WorkspaceController::hostKeys() {
     if (!m_hostKeys) {
-        const QString dir = m_dataDir.isEmpty() ? st::app::AppPaths::resolve().dataDir : m_dataDir;
-        m_hostKeys = std::make_shared<st::security::KnownHostsFile>(QDir(dir).filePath(QStringLiteral("known_hosts")).toStdString());
+        m_hostKeys = std::make_shared<st::security::KnownHostsFile>(QDir(dataDirectory()).filePath(QStringLiteral("known_hosts")).toStdString());
     }
     return m_hostKeys;
 }
@@ -224,6 +224,19 @@ void WorkspaceController::createScratchpad(PaneId pane) {
     if (isLocked(pane)) updateLock(pane);
 }
 
+QString WorkspaceController::dataDirectory() const { return m_dataDir.isEmpty() ? st::app::AppPaths::resolve().dataDir : m_dataDir; }
+
+QList<RecoveredScratchpad> WorkspaceController::unsavedScratchpads() const {
+    QList<RecoveredScratchpad> out;
+    for (const auto& tab : m_ws.tabs()) {
+        for (const PaneId id : m_ws.paneOrder(tab->id)) {
+            const Scratchpad* pad = scratchpad(id);
+            if (pad != nullptr && pad->isModified()) out.append({pad->path(), pad->unsavedText()});
+        }
+    }
+    return out;
+}
+
 bool WorkspaceController::confirmCloseScratchpads() {
     const auto pads = m_pads;  // a question can close one
     for (const auto& [pane, pad] : pads) {
@@ -270,9 +283,11 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
             [this, pane](bool unencrypted, const QString& description) { emit paneSecurityChanged(pane, unencrypted, description); });
     connect(term.get(), &ActiveTerminal::agentForwardingChanged, this,
             [this, pane](bool active, int, quint64 requests) { emit agentForwardingChanged(pane, active, requests); });
+    connect(term.get(), &ActiveTerminal::questionHeld, this, [this, pane] { holdQuestion(pane); });
     connect(term.get(), &ActiveTerminal::connectionEnded, this,
             [this, pane](const st::ssh::ConnectionEnd& end, const QString& reason) { onConnectionEnded(pane, end, reason); });
     term->transfer()->setDialogs(m_transferDialogs);
+    term->transfer()->setQuestionPlace(questionPlace(pane));
     term->transfer()->setAutoDetect(m_transferAutoDetect);
     connect(term->transfer(), &TerminalTransfer::progressChanged, this,
             [this, pane](const st::sftp::TransferProgress& p) { emit transferProgress(pane, p); });
@@ -341,6 +356,7 @@ void WorkspaceController::destroyTerminal(PaneId pane) {
     m_colors.erase(pane);
     m_paneInfo.erase(pane);
     m_connectingSince.erase(pane);
+    m_heldPanes.erase(pane);
     m_broadcastPanes.erase(pane);
     if (m_broadcastPanes.empty() && m_broadcastMode == BroadcastMode::SelectedPanes) setBroadcastMode(BroadcastMode::Disabled);
     if (const auto pad = m_pads.find(pane); pad != m_pads.end()) {
@@ -391,8 +407,11 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
         startLogonActions(pane);  // once per login (a reconnect is a new login)
     } else if (status == PaneStatus::Failed || status == PaneStatus::Disconnected) {
         if (const auto it = m_logon.find(pane); it != m_logon.end() && it->second->state() == LogonRunner::State::Running) {
+            // The device did not wait until somebody could answer: logged in again after unlocking.
+            if (it->second->held()) m_heldPanes.insert(pane);
             it->second->cancel();
         }
+        if (m_heldPanes.count(pane) != 0) QTimer::singleShot(0, this, [this, pane] { retryHeld(pane); });  // unlocked meanwhile
     }
     emit paneStatusChanged(pane, status);
     emit tabAppearanceChanged(p->tab);
@@ -808,7 +827,7 @@ void WorkspaceController::launchNow(PaneId pane) {
                         hopSecrets.emplace_back(std::move(plan.hopPasswords[i]), std::move(plan.hopPassphrases[i]));
                     }
                     t->startSsh(*plan.ssh, hostKeys(), std::move(plan.password), std::move(plan.passphrase),
-                                [this, pane] { return dialogParentFor(pane); }, std::move(hopSecrets));
+                                questionPlace(pane), std::move(hopSecrets));
                 }
             } else {
                 startPhase10(*t, plan.telnet, plan.raw, plan.serial);
@@ -822,7 +841,7 @@ void WorkspaceController::launchNow(PaneId pane) {
                 // Quick Connect has no saved terminal type: the pane's profile decides TERM.
                 st::ssh::SshSessionConfig adHoc = *it->second.ssh;
                 adHoc.terminalType = t->profile().terminalType;
-                t->startSsh(adHoc, hostKeys(), {}, {}, [this, pane] { return dialogParentFor(pane); });
+                t->startSsh(adHoc, hostKeys(), {}, {}, questionPlace(pane));
             } else if (it != m_origins.end() && (it->second.telnet || it->second.raw || it->second.serial)) {
                 startPhase10(*t, it->second.telnet, it->second.raw, it->second.serial);
             } else {
@@ -897,7 +916,8 @@ void WorkspaceController::startLogonActions(PaneId pane) {
     emit logonStateChanged(pane);
 }
 
-bool WorkspaceController::confirmCleartextSecret(PaneId pane, const QString& name, const QString& connection) {
+GateAnswer WorkspaceController::confirmCleartextSecret(PaneId pane, const QString& name, const QString& connection) {
+    if (isLocked(pane)) return GateAnswer::later();
     if (m_confirmCleartextSecret) return m_confirmCleartextSecret(name, connection);
     QMessageBox box(QMessageBox::Warning, tr("Send the saved password unencrypted?"),
                     tr("\"%1\" is about to send its saved password over %2.\n\n"
@@ -907,8 +927,33 @@ bool WorkspaceController::confirmCleartextSecret(PaneId pane, const QString& nam
     auto* send = box.addButton(tr("Send it"), QMessageBox::AcceptRole);
     auto* keep = box.addButton(tr("Don't send"), QMessageBox::RejectRole);
     box.setDefaultButton(keep);
-    box.exec();
+    if (!askUnlessLocked(box, questionPlace(pane))) return GateAnswer::later();
     return box.clickedButton() == send;
+}
+
+DialogParent WorkspaceController::questionPlace(PaneId pane) {
+    const QPointer<WorkspaceController> self(this);
+    return {[self, pane]() -> QWidget* { return self ? self->dialogParentFor(pane) : nullptr; }, [self, pane] { return self && self->isLocked(pane); }};
+}
+
+void WorkspaceController::holdQuestion(PaneId pane) {
+    ActiveTerminal* t = terminal(pane);
+    if (t == nullptr || m_shuttingDown) return;
+    ST_INFO("workspace", "pane {} needs an answer while it is locked: the attempt ends, nothing was accepted or sent", pane);
+    m_heldPanes.insert(pane);
+    t->note(tr("[The server asked for an answer while it was locked. Nothing was accepted or sent; it connects again after unlocking.]"), 33);
+    t->requestShutdown();
+    retryHeld(pane);
+}
+
+void WorkspaceController::retryHeld(PaneId pane) {
+    const ActiveTerminal* t = terminal(pane);
+    if (m_heldPanes.count(pane) == 0 || t == nullptr || m_shuttingDown || isLocked(pane)) return;
+    // The old attempt is still ending: its last status comes back here.
+    if (isConnecting(t->status()) || isLive(t->status()) || t->status() == PaneStatus::Disconnecting || t->status() == PaneStatus::Queued) return;
+    m_heldPanes.erase(pane);
+    ST_INFO("workspace", "pane {} connects again after unlocking", pane);
+    launch(pane);  // in the same terminal, like an automatic reconnect
 }
 
 // ------------------------------------------------------------------------------------------------------ macros
@@ -1061,7 +1106,7 @@ int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::v
                 const QString name = QString::fromStdString(s.value().name);
                 const QString connection = QStringLiteral("%1 to %2").arg(QString::fromLatin1(st::sessions::displayName(s.value().protocol)),
                                                                            QString::fromStdString(st::sessions::endpointOf(s.value())));
-                sink.secretGate = [this, pane, name, connection] { return confirmCleartextSecret(pane, name, connection); };
+                sink.secretGate = [this, pane, name, connection] { return confirmCleartextSecret(pane, name, connection).yes(); };  // a lock stops the macro
             }
         }
         auto runner = std::make_unique<MacroRunner>(macro, std::move(sink));
@@ -1138,6 +1183,11 @@ std::optional<RecordedMacro> WorkspaceController::stopRecording() {
     return r;
 }
 
+std::optional<RecordedMacro> WorkspaceController::takeLockedRecording() {
+    if (!m_lockedRecording || isLocked(m_lockedRecordingPane)) return std::nullopt;
+    return std::exchange(m_lockedRecording, std::nullopt);
+}
+
 ReconnectScheduler* WorkspaceController::reconnectScheduler(PaneId pane) const {
     const auto it = m_reconnect.find(pane);
     return it == m_reconnect.end() ? nullptr : it->second.get();
@@ -1161,6 +1211,10 @@ std::optional<st::ssh::ReconnectSettings> WorkspaceController::reconnectSettings
 
 void WorkspaceController::onConnectionEnded(PaneId pane, const st::ssh::ConnectionEnd& end, const QString& reason) {
     if (m_shuttingDown) {
+        return;
+    }
+    if (m_heldPanes.count(pane) != 0) {  // it waits for the unlock: no attempts behind the lock, each would need the same answer
+        if (m_reconnect.erase(pane) > 0) emit reconnectStateChanged(pane);
         return;
     }
     auto it = m_reconnect.find(pane);
@@ -1638,6 +1692,19 @@ void WorkspaceController::updateLocks() {
     for (const auto& [pane, term] : m_terminals) updateLock(pane);
     for (const auto& [pane, pad] : m_pads) updateLock(pane);
     emit locksChanged();
+    LockWatch::instance().notify();  // open questions close, held ones are asked
+    if (m_lockedRecording && !isLocked(m_lockedRecordingPane)) {
+        QTimer::singleShot(0, this, [this] {
+            if (m_lockedRecording && !isLocked(m_lockedRecordingPane)) emit recordingEndedByLock(m_lockedRecordingPane);
+        });
+    }
+    for (const PaneId pane : std::vector<PaneId>(m_heldPanes.begin(), m_heldPanes.end())) retryHeld(pane);
+    for (const auto& [pane, runner] : m_logon) {
+        if (!runner->held() || isLocked(pane)) continue;
+        QTimer::singleShot(0, this, [this, pane = pane] {
+            if (LogonRunner* r = logonRunner(pane); r != nullptr && !isLocked(pane)) r->resume();
+        });
+    }
 }
 
 // Brings what belongs to the pane in line with its locks.
@@ -1653,7 +1720,14 @@ void WorkspaceController::updateLock(PaneId pane) {
     if (t != nullptr) t->transfer()->setAutoDetect(m_transferAutoDetect && !locked);  // an offer would be a question over the locked pane
     if (locked) {
         cancelMacro(pane, tr("stopped: the session was locked."));
-        if (m_recordingPane == pane) (void)stopRecording();
+        if (m_recordingPane == pane) {
+            auto recorded = stopRecording();
+            if (recorded && !recorded->steps.empty()) {  // kept in memory, offered after unlocking
+                recorded->endedByLock = true;
+                m_lockedRecording = std::move(recorded);
+                m_lockedRecordingPane = pane;
+            }
+        }
     }
     auto& marks = m_activity[pane].marks;
     if (marks.locked != locked) {
@@ -2292,6 +2366,7 @@ void WorkspaceController::shutdown() {
     m_queue.clear();
     m_restoreQueue.clear();
     m_reconnect.clear();
+    m_heldPanes.clear();
     m_logon.clear();
     m_macros.clear();
     m_recorder.reset();

@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "sftp/SftpTypes.h"
 #include "ui/DialogParent.h"
@@ -67,6 +68,9 @@ public:
     /// `escapeControl`: ZMODEM escapes every control character (a path that may translate CR/LF, such as Telnet).
     /// A running transfer is cancelled when the transport changes or its connection ends.
     void setTransport(st::terminal::TerminalTransport* transport, bool escapeControl);
+    /// Where the questions belong (docs/security/locking.md): while that is locked, none is asked. An offer stays an offer and
+    /// a file waits; both are asked when the lock is gone, unless the remote side gave up.
+    void setQuestionPlace(DialogParent place) { m_place = std::move(place); }
     void setAutoDetect(bool on) { m_autoDetect = on; }
     [[nodiscard]] bool autoDetect() const noexcept { return m_autoDetect; }
     void setTimingForTesting(st::xfer::Timing timing) { m_timing = timing; }
@@ -106,6 +110,17 @@ private:
     void declineOffer();
     bool start(st::xfer::TransferWorker::Request request, const QString& description);
     void answerOffer(const QString& name, qint64 size, bool exists);
+    /// Asks; false: a lock kept the question back (before it, or while it was open), so there is no answer.
+    bool ask(const std::function<void()>& question);
+    void lockChanged();
+    DialogParent m_place;
+    bool m_offerWaits = false;  // Phase::Offered, and not asked yet because of a lock
+    struct WaitingFile {
+        QString name;
+        qint64 size = 0;
+        bool exists = false;
+    };
+    std::optional<WaitingFile> m_fileWaits;
     void pump();
     void updateProgress();
     void onEnded(bool ok, const QString& message);

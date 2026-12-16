@@ -95,9 +95,11 @@ private:
 class SshPromptHandler : public QObject {
     Q_OBJECT
 public:
-    SshPromptHandler(st::ssh::SshTransport* transport, DialogParent dialogParent);
+    /// `held`: a lock kept the question back (docs/security/locking.md). Nothing was answered; the owner ends the attempt and
+    /// makes it again after unlocking.
+    SshPromptHandler(st::ssh::SshTransport* transport, DialogParent dialogParent, std::function<void()> held);
     // Same dialogs for any other SSH client of the interaction bridge (the SFTP connection); owner controls lifetime.
-    SshPromptHandler(st::ssh::QtInteraction* interaction, QObject* owner, DialogParent dialogParent);
+    SshPromptHandler(st::ssh::QtInteraction* interaction, QObject* owner, DialogParent dialogParent, std::function<void()> held);
 
     // Text of the host-key warning (exposed for tests).
     [[nodiscard]] static QString hostKeyMessage(const st::ssh::HostKeyPrompt& prompt);
@@ -114,7 +116,9 @@ private:
     std::function<void(quint64, std::optional<st::security::SecureString>)> m_answerSecret;
     std::function<void(quint64, std::optional<std::vector<st::security::SecureString>>)> m_answerKeyboardInteractive;
     DialogParent m_parent;
-    [[nodiscard]] QWidget* parentWidget() const { return m_parent ? m_parent() : nullptr; }
+    std::function<void()> m_held;
+    void reportHeld();
+    [[nodiscard]] QWidget* parentWidget() const { return m_parent(); }
 };
 
 }  // namespace st::ui

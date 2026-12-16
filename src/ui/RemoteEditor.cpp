@@ -1,4 +1,5 @@
 #include "ui/RemoteEditor.h"
+#include "ui/Question.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -167,13 +168,24 @@ RemoteEditManager::RemoteEditManager(QObject* parent) : QObject(parent) {
         QPointer<QAbstractButton> overwrite = box->addButton(tr("&Overwrite the Server's Version"), QMessageBox::DestructiveRole);
         auto* keep = box->addButton(tr("&Keep the Server's Version"), QMessageBox::RejectRole);
         box->setDefaultButton(keep);
-        box->exec();
+        const bool answered = askUnlessLocked(*box, windowOf(widgetParent(this)));
         if (!box) return RemoteChangedChoice::KeepRemote;
+        if (!answered) {
+            delete box.data();
+            return RemoteChangedChoice::KeepRemote;  // the caller sees that it was held
+        }
         const bool overwritten = overwrite && box->clickedButton() == overwrite.data();
         delete box.data();
         return overwritten ? RemoteChangedChoice::Overwrite : RemoteChangedChoice::KeepRemote;
     };
     m_hooks.report = [this](const QString& title, const QString& text) { QMessageBox::warning(widgetParent(this), title, text); };
+    connect(&LockWatch::instance(), &LockWatch::changed, this, [this] {
+        if (!m_waitsForUnlock || LockWatch::instance().covers(widgetParent(this))) return;
+        m_waitsForUnlock = false;
+        QTimer::singleShot(0, this, [this] {
+            if (m_connection) onState(m_connection->state());  // checks every waiting upload again, and asks again
+        });
+    });
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, &RemoteEditManager::onFileEvent);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, &RemoteEditManager::onFileEvent);
 }
@@ -500,7 +512,10 @@ QByteArray RemoteEditManager::hashOf(const QString& path) { return sha256Of(path
 
 void RemoteEditManager::report(const QString& text) {
     emit message(text);
-    if (const auto hook = m_hooks.report) hook(tr("Edit Remote File"), text);
+    if (!m_hooks.report) return;
+    whenUnlocked(this, windowOf(widgetParent(this)), [this, text] {
+        if (const auto hook = m_hooks.report) hook(tr("Edit Remote File"), text);
+    });
 }
 
 void RemoteEditManager::onTransfer(const TransferProgress& p) {
@@ -600,6 +615,18 @@ void RemoteEditManager::onResult(quint64 request, const SftpOperationResult& res
             item->answer.reset();
         } else {
             item->answer.reset();
+            const auto wait = [this](Item& i) {
+                i.stage = Stage::Pending;
+                i.dirtyAgain = false;
+                m_waitsForUnlock = true;
+                emit message(tr("%1 was not uploaded yet: the file on the server changed, and the window is locked.").arg(i.name));
+                emit busyChanged();
+            };
+            if (LockWatch::instance().covers(widgetParent(this))) {
+                wait(*item);
+                return;
+            }
+            const quint64 heldBefore = LockWatch::instance().held();
             // Phase 13: the question may run a nested event loop. Meanwhile the connection can end (and be replaced),
             // the file can be dropped and this manager can be destroyed; nothing below uses `item` or `this` before
             // checking. The hook is copied because it is a member of what may be destroyed.
@@ -619,6 +646,10 @@ void RemoteEditManager::onResult(quint64 request, const SftpOperationResult& res
             }
             item = &it->second;
             item->asking = false;
+            if (LockWatch::instance().held() != heldBefore && item->stage == Stage::Checking) {
+                wait(*item);  // a lock started while it was open: no answer
+                return;
+            }
             if (generation != m_generation || item->stage != Stage::Checking) {
                 // The check belongs to a connection that has ended. Keep the answer for the version the user was asked
                 // about and check again on the current connection: the answer is applied only to that same version.

@@ -1,6 +1,8 @@
 #include "ui/MacroRunner.h"
 #include "ui/SecretBytes.h"
 
+#include <QPointer>
+
 #include "common/Logger.h"
 #include "terminal/core/Input.h"
 #include "ui/LogonRunner.h"
@@ -86,7 +88,7 @@ void MacroRunner::start() {
 void MacroRunner::advance() {
     if (m_advancing) return;  // a send that delivered output synchronously must not re-enter
     m_advancing = true;
-    while (m_state == State::Running && !m_waiting) {
+    while (m_state == State::Running && !m_waiting && !m_asking) {
         if (m_step >= steps()) {
             complete(State::Done, prefix() + tr("finished (%1 steps).").arg(steps()));
             break;
@@ -126,13 +128,8 @@ void MacroRunner::advance() {
                     break;
                 }
                 if (m_sink.secretGate && !m_secretGatePassed) {
-                    if (!m_sink.secretGate()) {
-                        complete(State::Failed, prefix() + tr("stopped at step %1 of %2: the saved secret was not sent over the unencrypted connection.")
-                                                               .arg(m_step + 1)
-                                                               .arg(steps()));
-                        break;
-                    }
-                    m_secretGatePassed = true;
+                    askGate();
+                    break;
                 }
                 auto secret = m_sink.secret ? m_sink.secret() : std::nullopt;
                 if (!secret) {
@@ -172,6 +169,30 @@ void MacroRunner::advance() {
         }
     }
     m_advancing = false;
+}
+
+// Never from advance() itself: it runs inside the connection's delivery of output, and the question runs an event loop in which
+// the pane, and the connection with it, can go.
+void MacroRunner::askGate() {
+    m_asking = true;
+    m_matcher.setPattern({}, false);  // the wait has matched: what arrives from now on belongs to the later ones
+    QTimer::singleShot(0, this, [this] {
+        if (m_state != State::Running) return;
+        const QPointer<MacroRunner> self(this);
+        const auto gate = m_sink.secretGate;
+        const bool send = gate();
+        if (!self) return;
+        m_asking = false;
+        if (m_state != State::Running) return;  // cancelled meanwhile, for example by a lock
+        if (!send) {
+            complete(State::Failed, prefix() + tr("stopped at step %1 of %2: the saved secret was not sent over the unencrypted connection.")
+                                                   .arg(m_step + 1)
+                                                   .arg(steps()));
+            return;
+        }
+        m_secretGatePassed = true;
+        advance();
+    });
 }
 
 void MacroRunner::feed(const QByteArray& bytes) {

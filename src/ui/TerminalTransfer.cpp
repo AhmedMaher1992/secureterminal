@@ -7,9 +7,11 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
+#include <utility>
 
 #include "common/Logger.h"
 #include "terminal/TerminalSession.h"
+#include "ui/Question.h"
 #include "terminal/TerminalTransport.h"
 
 namespace st::ui {
@@ -51,18 +53,18 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(DialogParent parent) {
         QPushButton* no = box.addButton(QObject::tr("Decline"), QMessageBox::RejectRole);
         box.setDefaultButton(no);
         box.setEscapeButton(no);
-        box.exec();
-        return box.clickedButton() == yes;
+        return askUnlessLocked(box, parent) && box.clickedButton() == yes;
     };
     d.pickFolder = [parent] {
-        return QFileDialog::getExistingDirectory(parent(), QObject::tr("Receive files into"), Preferences::instance().downloadFolder());
+        QFileDialog dialog(parent(), QObject::tr("Receive files into"), Preferences::instance().downloadFolder());
+        dialog.setFileMode(QFileDialog::Directory);
+        dialog.setOption(QFileDialog::ShowDirsOnly);
+        return askUnlessLocked(dialog, parent) && dialog.result() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString();
     };
     d.pickFiles = [parent](bool single) {
-        if (single) {
-            const QString f = QFileDialog::getOpenFileName(parent(), QObject::tr("Send a file (XMODEM)"));
-            return f.isEmpty() ? QStringList() : QStringList{f};
-        }
-        return QFileDialog::getOpenFileNames(parent(), QObject::tr("Send files"));
+        QFileDialog dialog(parent(), single ? QObject::tr("Send a file (XMODEM)") : QObject::tr("Send files"));
+        dialog.setFileMode(single ? QFileDialog::ExistingFile : QFileDialog::ExistingFiles);
+        return askUnlessLocked(dialog, parent) && dialog.result() == QDialog::Accepted ? dialog.selectedFiles() : QStringList();
     };
     d.pickSaveFile = [parent] {
         return QFileDialog::getSaveFileName(parent(), QObject::tr("Receive into file (XMODEM)"), Preferences::instance().downloadFolder());
@@ -90,7 +92,7 @@ TerminalTransferDialogs TerminalTransferDialogs::defaults(DialogParent parent) {
         QPushButton* cancel = box.addButton(QObject::tr("Cancel transfer"), QMessageBox::RejectRole);
         box.setDefaultButton(exists ? skip : receive);
         box.setEscapeButton(cancel);
-        box.exec();
+        if (!askUnlessLocked(box, parent)) return answer;
         QAbstractButton* c = box.clickedButton();
         if (c == receive) answer.disposition = Disposition::Write;
         else if (c == all) answer = {Disposition::Write, true};
@@ -128,6 +130,7 @@ TerminalTransfer::TerminalTransfer(st::terminal::TerminalSession* session, QObje
     connect(&m_drainQuiet, &QTimer::timeout, this, endDrain);
     connect(&m_drainLimit, &QTimer::timeout, this, endDrain);
     m_session->setReceiveFilter([this](const QByteArray& data) { return filter(data); });
+    connect(&LockWatch::instance(), &LockWatch::changed, this, &TerminalTransfer::lockChanged);
 }
 
 TerminalTransfer::~TerminalTransfer() {
@@ -169,6 +172,7 @@ bool TerminalTransfer::available() const {
 
 void TerminalTransfer::setPhase(Phase phase) {
     if (m_phase == phase) return;
+    if (phase != Phase::Offered) m_offerWaits = false;
     const bool wasActive = active();
     m_phase = phase;
     m_session->setInputBlocked(phase != Phase::Idle);
@@ -224,16 +228,53 @@ QByteArray TerminalTransfer::filter(const QByteArray& data) {
     return data.left(static_cast<qsizetype>(r.offset));
 }
 
+bool TerminalTransfer::ask(const std::function<void()>& question) {
+    if (m_place.locked()) return false;
+    const quint64 before = LockWatch::instance().held();
+    const QPointer<TerminalTransfer> self(this);
+    question();
+    return self && LockWatch::instance().held() == before && !m_place.locked();
+}
+
+void TerminalTransfer::lockChanged() {
+    if (m_place.locked() || (!m_offerWaits && !m_fileWaits)) return;
+    QTimer::singleShot(0, this, [this] {
+        if (m_place.locked()) return;
+        if (std::exchange(m_offerWaits, false)) askDetected();
+        if (const auto file = std::exchange(m_fileWaits, std::nullopt)) answerOffer(file->name, file->size, file->exists);
+    });
+}
+
 void TerminalTransfer::askDetected() {
     if (m_phase != Phase::Offered) return;
     const bool sends = m_offerRemoteSends;
-    const bool go = m_dialogs.confirmDetected && m_dialogs.confirmDetected(sends);
+    const QPointer<TerminalTransfer> self(this);  // the pane can go while a question is open
+    // Copies: the members go with the object. Held by a lock at any of the two questions: the offer stays and is asked again.
+    const TerminalTransferDialogs dialogs = m_dialogs;
+    bool go = false;
+    const auto later = [&] {
+        if (!self) return;
+        m_offerWaits = m_phase == Phase::Offered;
+        if (m_offerWaits) ST_INFO(kLog, "the offer waits until the session is unlocked");
+    };
+    if (!ask([&] { go = dialogs.confirmDetected && dialogs.confirmDetected(sends); })) {
+        later();
+        return;
+    }
     if (m_phase != Phase::Offered) return;  // the connection ended while the question was open
-    if (go && sends && m_dialogs.pickFolder) {
-        const QString folder = m_dialogs.pickFolder();
+    if (go && sends && dialogs.pickFolder) {
+        QString folder;
+        if (!ask([&] { folder = dialogs.pickFolder(); })) {
+            later();
+            return;
+        }
         if (m_phase == Phase::Offered && !folder.isEmpty() && startReceive(Kind::Zmodem, folder)) return;
-    } else if (go && !sends && m_dialogs.pickFiles) {
-        const QStringList files = m_dialogs.pickFiles(false);
+    } else if (go && !sends && dialogs.pickFiles) {
+        QStringList files;
+        if (!ask([&] { files = dialogs.pickFiles(false); })) {
+            later();
+            return;
+        }
         if (m_phase == Phase::Offered && !files.isEmpty() && startSend(Kind::Zmodem, files)) return;
     }
     if (m_phase == Phase::Offered) declineOffer();
@@ -351,7 +392,16 @@ void TerminalTransfer::answerOffer(const QString& name, qint64 size, bool exists
         return;
     }
     TerminalTransferDialogs::FileAnswer a;  // without a question to ask, nothing is received
-    if (m_dialogs.confirmFile) a = m_dialogs.confirmFile(name, size, exists, m_destination);
+    const QPointer<TerminalTransfer> self(this);
+    const QPointer<TransferWorker> worker(m_worker.get());
+    const auto confirm = m_dialogs.confirmFile;
+    if (confirm && !ask([&] { a = confirm(name, size, exists, m_destination); })) {
+        if (!self || !m_worker || worker != m_worker.get() || m_worker->finished()) return;
+        ST_INFO(kLog, "a received file waits until the session is unlocked");
+        m_fileWaits = WaitingFile{name, size, exists};  // the engine keeps waiting; the remote side decides how long
+        return;
+    }
+    if (!self || worker != m_worker.get()) return;  // the transfer this was about has ended
     if (a.forAll) m_acceptAll = true;
     if (m_worker) m_worker->answer(a.disposition);
 }
@@ -405,19 +455,31 @@ void TerminalTransfer::onEnded(bool ok, const QString& message) {
             stopRemote();
         }
     }
-    m_progress.state = ok ? st::sftp::TransferState::Completed : cancelled ? st::sftp::TransferState::Cancelled : st::sftp::TransferState::Failed;
+    // Every byte arrived, but a file could not be put in place: not a success, and the user has to know where the data is.
+    const bool placed = s.notMoved.isEmpty();
+    m_progress.state = ok && placed ? st::sftp::TransferState::Completed : !ok && cancelled ? st::sftp::TransferState::Cancelled : st::sftp::TransferState::Failed;
     if (!ok) {
         m_progress.error.kind = cancelled ? st::sftp::SftpErrorKind::Cancelled : st::sftp::SftpErrorKind::Protocol;
         m_progress.error.message = message.toStdString();
+    }
+    QString kept;
+    if (!placed) {
+        QStringList files;
+        for (const QString& path : s.notMoved) files << QDir::toNativeSeparators(path);
+        kept = tr("could not be put in place because another program uses it or a file of that name appeared; the data is in %1").arg(files.join(QStringLiteral(", ")));
+        if (ok) {
+            m_progress.error.kind = st::sftp::SftpErrorKind::LocalIo;
+            m_progress.error.message = kept.toStdString();
+        }
     }
     const bool receiving = m_progress.direction == st::sftp::TransferDirection::Download;
     QString summary;
     // Batch totals: every completed file, plus the unfinished one when it did not complete. The rate counts only the
     // bytes that travelled (a resumed file's kept part did not).
     const std::uint64_t bytes = s.progress.bytesCompleted + (ok ? 0 : s.progress.done);
-    const std::uint64_t kept = s.progress.resumedCompleted + (ok ? 0 : s.progress.resumedFrom);
+    const std::uint64_t resumed = s.progress.resumedCompleted + (ok ? 0 : s.progress.resumedFrom);
     const double seconds = static_cast<double>(s.elapsedMs) / 1000.0;
-    const QString rate = seconds > 0 && bytes > kept ? formatRate(static_cast<double>(bytes - kept) / seconds) : QString();
+    const QString rate = seconds > 0 && bytes > resumed ? formatRate(static_cast<double>(bytes - resumed) / seconds) : QString();
     if (ok) {
         summary = receiving ? tr("%1 received into %2").arg(files(s.progress.filesDone), m_destination)
                             : tr("%1 sent").arg(files(s.progress.filesDone));
@@ -431,12 +493,14 @@ void TerminalTransfer::onEnded(bool ok, const QString& message) {
         if (receiving && s.progress.done > 0) summary += tr(" (the partial file is kept for a later resume)");
         if (bytes > 0) summary += tr(" after %1").arg(formatBytes(bytes));
     }
-    note(QStringLiteral("[%1]").arg(summary), ok ? 32 : 31);
+    if (!placed) summary += (s.notMoved.size() == 1 ? tr("; the file ") : tr("; %n file(s) ", nullptr, static_cast<int>(s.notMoved.size()))) + kept;
+    note(QStringLiteral("[%1]").arg(summary), ok && placed ? 32 : 31);
     if (ok && m_worker) {
         // The remote side's output after the protocol ended (its shell prompt) is shown, after the summary.
         const QByteArray rest = m_worker->takeTrailing();
         if (!rest.isEmpty()) m_session->enqueue(rest);
     }
+    m_fileWaits.reset();
     if (m_worker) {
         m_worker->waitForStopped(1000);
         TransferWorker* w = m_worker.release();
@@ -454,7 +518,7 @@ void TerminalTransfer::onEnded(bool ok, const QString& message) {
         m_drainLimit.start();
     }
     emit progressChanged(m_progress);
-    emit finished(ok, summary);
+    emit finished(ok && placed, summary);
 }
 
 void TerminalTransfer::stopRemote() {

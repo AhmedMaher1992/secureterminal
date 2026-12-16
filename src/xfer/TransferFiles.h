@@ -52,6 +52,12 @@ public:
 
     /// Applies a deferred disposition to the file offered last and returns the decision for the engine.
     [[nodiscard]] Decision resolve(Disposition d);
+    /// Puts the finished file in place; false: it could not, and the data stays in `replacement`. Called on the thread that
+    /// runs the transfer, so it may wait. Default: one rename.
+    using Mover = std::function<bool(const std::filesystem::path& target, const std::filesystem::path& replacement)>;
+    void setMover(Mover mover) { m_move = std::move(mover); }
+    /// Complete files that could not be put in place: where their data is.
+    [[nodiscard]] const std::vector<std::filesystem::path>& notMoved() const noexcept { return m_notMoved; }
     /// XMODEM carries no name: the file the user chose before starting.
     void setXmodemTarget(std::filesystem::path target) { m_xmodemTarget = std::move(target); }
 
@@ -80,6 +86,8 @@ private:
     std::ofstream m_out;
     bool m_open = false;
     std::vector<Done> m_results;
+    Mover m_move;
+    std::vector<std::filesystem::path> m_notMoved;
     std::vector<std::string> m_refused;
     std::vector<std::string> m_noFreeName;
     bool m_replace = false;  // the current file may replace an existing one (Overwrite, or the XMODEM target)

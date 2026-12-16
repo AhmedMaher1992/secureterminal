@@ -1,6 +1,8 @@
 #include "ui/LogonRunner.h"
 #include "ui/SecretBytes.h"
 
+#include <QPointer>
+
 #include "common/Logger.h"
 
 namespace st::ui {
@@ -58,7 +60,8 @@ void LogonRunner::beginStep() {
 
 void LogonRunner::feed(const QByteArray& bytes) {
     if (m_state != State::Running) return;
-    tryMatch(m_matcher.feed(bytes));
+    const auto result = m_matcher.feed(bytes);  // without a pattern (a question is open) it is only kept for the later steps
+    if (!m_asking && !m_held) tryMatch(result);
 }
 
 void LogonRunner::tryMatch(OutputMatcher::Result result) {
@@ -79,13 +82,8 @@ void LogonRunner::tryMatch(OutputMatcher::Result result) {
         QByteArray bytes;
         if (a.sendKind == st::sessions::LogonSendKind::SavedSecret) {
             if (m_secretGate && !m_secretGatePassed) {
-                if (!m_secretGate()) {
-                    complete(State::Failed, tr("Logon action %1 of %2 stopped: the saved secret was not sent over the unencrypted connection.")
-                                                .arg(m_step + 1)
-                                                .arg(steps()));
-                    return;
-                }
-                m_secretGatePassed = true;
+                askGate();
+                return;
             }
             auto secret = m_secret ? m_secret() : std::nullopt;
             if (!secret) {
@@ -108,6 +106,42 @@ void LogonRunner::tryMatch(OutputMatcher::Result result) {
     }
 }
 
+// Never from tryMatch() itself: that runs inside the connection's delivery of output, and the question runs an event loop in
+// which the pane, and the connection with it, can go.
+void LogonRunner::askGate() {
+    m_asking = true;
+    m_matcher.setPattern({}, false);  // this step has matched: what arrives from now on belongs to the later ones
+    QTimer::singleShot(0, this, [this] {
+        if (m_state != State::Running) return;
+        const QPointer<LogonRunner> self(this);
+        const auto gate = m_secretGate;
+        const GateAnswer answer = gate();
+        if (!self) return;
+        m_asking = false;
+        if (m_state != State::Running) return;  // the connection ended meanwhile
+        if (answer.held()) {
+            m_held = true;
+            m_status = tr("Logon action %1 of %2 waits until the session is unlocked").arg(m_step + 1).arg(steps());
+            emit changed();
+            return;
+        }
+        if (!answer.yes()) {
+            complete(State::Failed, tr("Logon action %1 of %2 stopped: the saved secret was not sent over the unencrypted connection.")
+                                        .arg(m_step + 1)
+                                        .arg(steps()));
+            return;
+        }
+        m_secretGatePassed = true;
+        tryMatch(OutputMatcher::Result::Matched);  // the step had matched; only the answer was missing
+    });
+}
+
+void LogonRunner::resume() {
+    if (!m_held) return;
+    m_held = false;
+    askGate();
+}
+
 void LogonRunner::cancel() {
     if (m_state != State::Running) return;
     complete(State::Cancelled, tr("Logon actions cancelled at step %1 of %2.").arg(m_step + 1).arg(steps()));
@@ -115,6 +149,7 @@ void LogonRunner::cancel() {
 
 void LogonRunner::complete(State state, const QString& message) {
     m_timer.stop();
+    m_held = false;
     m_state = state;
     m_status = message;
     m_matcher.clear();

@@ -32,11 +32,14 @@ jobs:
   windows:
     # Phase 15: both server versions GitHub offers. They differ in Windows itself (the console host above all), and may
     # differ in compiler and SDK, so each builds and caches its own libssh. One failing does not stop the other.
+    # Phase 16: three jobs per runner instead of one after the other (55 to 77 minutes). Together they do exactly what
+    # tools/ci.ps1 does without -Part; the suites and configurations are the same.
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-    name: windows (${{ matrix.os }})
+        part: [debug, release, werror]
+    name: windows (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -108,13 +111,13 @@ jobs:
 
       - name: Configure, build, test (tools/ci.ps1)
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci.ps1 -LogDir build\ci-logs
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci.ps1 -LogDir build\ci-logs -Part ${{ matrix.part }}
 
       - name: Test logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-logs-${{ matrix.os }}
+          name: test-logs-${{ matrix.os }}-${{ matrix.part }}
           path: |
             build/ci-logs
             build/Testing/qtest

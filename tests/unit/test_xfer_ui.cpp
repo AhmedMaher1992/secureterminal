@@ -18,6 +18,7 @@
 #include <iterator>
 
 #include "conn_fixture.h"
+#include <windows.h>
 #include "sftp/SftpTransferModel.h"
 #include "terminal/LoopbackTransport.h"
 #include "terminal/TerminalSession.h"
@@ -515,6 +516,75 @@ private slots:
                 close(f);
             }
         }
+    }
+
+    // Phase 16: another program holds the received file for a moment (a virus scanner does). It was moved into place with one
+    // attempt, and when that failed, the transfer still said that the file had been received.
+    void aReceivedFileThatIsBrieflyInUseIsPutInPlace_data() {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<int>("holdMs");
+        QTest::newRow("XMODEM") << static_cast<int>(Kind::Xmodem) << 700;
+        QTest::newRow("YMODEM") << static_cast<int>(Kind::Ymodem) << 700;
+        QTest::newRow("ZMODEM") << static_cast<int>(Kind::Zmodem) << 700;
+        QTest::newRow("ZMODEM, held for good") << static_cast<int>(Kind::Zmodem) << 6000;
+    }
+    void aReceivedFileThatIsBrieflyInUseIsPutInPlace() {
+        QFETCH(int, kind);
+        QFETCH(int, holdMs);
+        const auto which = static_cast<Kind>(kind);
+        RemoteFiles remote;
+        const std::string data = randomBytes(64 * 1024, 16);
+        remote.toSend = {{"fw.bin", data}};
+        const std::unique_ptr<Engine> engine = which == Kind::Xmodem   ? st::xfer::makeXmodemSender(remote, {true, true, {}})
+                                               : which == Kind::Ymodem ? st::xfer::makeYmodemSender(remote)
+                                                                       : st::xfer::makeZmodemSender(remote, {});
+        RemoteRun run;
+        TcpPeer peer([&](net::SocketHandle s, TcpPeer& p) { runRemote(*engine, s, p, {}, run, 300ms); });
+        Fixture f;
+        const fs::path folder = freshFolder();
+        f.folder = QString::fromStdWString(folder.wstring());
+        f.saveFile = QString::fromStdWString((folder / "fw.bin").wstring());
+        f.c.setTransferAutoDetect(false);
+        QVERIFY(open(f, peer.port()));
+        // Opens the partial file as soon as it is there and does not allow moving it.
+        std::atomic<bool> held{false}, stop{false};
+        std::thread scanner([&] {
+            HANDLE h = INVALID_HANDLE_VALUE;
+            while (!stop && h == INVALID_HANDLE_VALUE) {
+                h = CreateFileW((folder / ".fw.bin.stpart").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (h == INVALID_HANDLE_VALUE) std::this_thread::sleep_for(1ms);
+            }
+            held = h != INVALID_HANDLE_VALUE;
+            std::error_code ec;  // from the moment all the data is in it
+            while (!stop && fs::file_size(folder / ".fw.bin.stpart", ec) < data.size()) std::this_thread::sleep_for(1ms);
+            for (int ms = 0; ms < holdMs && !stop; ms += 10) std::this_thread::sleep_for(10ms);
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        });
+        QString summary;
+        bool ok = false;
+        int ended = 0;
+        connect(f.term->transfer(), &TerminalTransfer::finished, this, [&](bool good, const QString& text) {
+            ok = good;
+            summary = text;
+            ++ended;
+        });
+        f.term->transfer()->receive(which);
+        const bool over = QTest::qWaitFor([&] { return ended > 0; }, 30000);
+        const bool wasHeld = held;
+        const bool there = fs::exists(folder / "fw.bin");
+        stop = true;
+        scanner.join();
+        QVERIFY(over && wasHeld);
+        if (holdMs < 2000) {
+            QVERIFY2(there, qPrintable(summary));
+            QVERIFY(readFile(folder / "fw.bin").substr(0, data.size()) == data);
+            QVERIFY(ok && !summary.contains(QStringLiteral(".stpart")));
+        } else {
+            QVERIFY(!there);
+            QVERIFY2(!ok && summary.contains(QStringLiteral(".fw.bin.stpart")), qPrintable(summary));  // says where the data is
+            QCOMPARE(f.term->transfer()->progress().state, st::sftp::TransferState::Failed);
+        }
+        close(f);
     }
 
     // The main window: menu entries follow availability, and the Terminal Transfers panel shows the transfer.

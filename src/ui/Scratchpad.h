@@ -10,6 +10,7 @@ class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QTextDocument;
 
 namespace st::ui {
 
@@ -50,6 +51,11 @@ public:
     /// Save, discard or cancel when there are changes; true: it may be closed.
     bool confirmClose();
 
+    /// The text as it would be saved now, also while it is locked and hidden (for the end of the Windows session only).
+    [[nodiscard]] ScratchpadText unsavedText() const;
+    /// Shows text that was recovered: it counts as changed. `path`: the file it belongs to, or empty.
+    void restore(const QString& path, const ScratchpadText& text);
+
     void openFind();
     void closeFind();
     bool findNext(bool forward = true);
@@ -83,9 +89,13 @@ private:
     bool m_bom = false;
     bool m_crlf = false;
     QDateTime m_fileTime;  // when the file had the text we know
-    QString m_hiddenText;  // the text while it is locked and hidden: the editor is empty then
+    // The text with its undo history. While it is locked and hidden, the editor shows another, empty document instead.
+    QTextDocument* m_text = nullptr;
+    QTextDocument* m_curtain = nullptr;
     bool m_hidden = false;
-    bool m_hiddenModified = false;
+    struct Place {
+        int anchor = 0, position = 0, top = 0, left = 0;
+    } m_place;
 };
 
 }  // namespace st::ui

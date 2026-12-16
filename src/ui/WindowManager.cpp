@@ -1,5 +1,6 @@
 #include "ui/WindowManager.h"
 
+#include <QAbstractNativeEventFilter>
 #include <QApplication>
 #include <QDateTime>
 #include <QMessageBox>
@@ -7,6 +8,9 @@
 #include <QStyleHints>
 #include <QTimer>
 #include <algorithm>
+#include <utility>
+
+#include <windows.h>
 
 #include "app/Settings.h"
 #include "common/Logger.h"
@@ -28,6 +32,21 @@ namespace st::ui {
 
 using namespace st::workspace;
 
+/// Windows asks every program before it ends the session and tells them when the end was called off (another program, or the
+/// user, objected). Qt does not pass that on.
+class WindowManager::SessionFilter final : public QAbstractNativeEventFilter {
+public:
+    explicit SessionFilter(std::function<void()> cancelled) : m_cancelled(std::move(cancelled)) {}
+    bool nativeEventFilter(const QByteArray&, void* message, qintptr*) override {
+        const auto* m = static_cast<const MSG*>(message);
+        if (m != nullptr && m->message == WM_ENDSESSION && m->wParam == FALSE) m_cancelled();
+        return false;
+    }
+
+private:
+    std::function<void()> m_cancelled;
+};
+
 WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_settings(settings), m_first(first) {
     m_windows.emplace_back(first);
     const auto options = m_settings.uiOptions();
@@ -41,9 +60,7 @@ WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_set
     };
     m_controller->setDialogParent(parentOf);
     // X/Y/ZMODEM: modal questions over the window that shows the pane.
-    m_controller->setTransferDialogsFactory([parentOf](PaneId pane) {
-        return TerminalTransferDialogs::defaults(DialogParent([parentOf, pane] { return parentOf(pane); }));
-    });
+    m_controller->setTransferDialogsFactory([this](PaneId pane) { return TerminalTransferDialogs::defaults(m_controller->questionPlace(pane)); });
     m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
     m_controller->setIdleMinutes(options.idleMinutes);
     m_controller->setRememberRecent(options.rememberRecent);
@@ -111,10 +128,26 @@ WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_set
         ST_INFO("app", "the Windows session is ending");
         m_sessionEnding = true;
         m_controller->saveWorkspace();
+        // Nothing is asked, and signing out waits no longer than writeScratchpadRecovery() allows.
+        const auto unsaved = m_controller->unsavedScratchpads();
+        const QString kept = writeScratchpadRecovery(m_controller->dataDirectory(), unsaved);
+        if (!unsaved.isEmpty()) ST_INFO("app", "{} unsaved scratchpad(s): {}", unsaved.size(), kept.isEmpty() ? "could not be kept" : "kept for the next start");
+        if (!kept.isEmpty()) m_recoveryFiles << kept;
     });
+    m_sessionFilter = std::make_unique<SessionFilter>([this] {
+        ST_INFO("app", "the end of the Windows session was cancelled");
+        m_sessionEnding = false;
+        dropRecovery();  // the texts are still open here, and closing them asks again
+    });
+    qApp->installNativeEventFilter(m_sessionFilter.get());
+}
+
+void WindowManager::dropRecovery() {
+    removeScratchpadRecovery({{}, std::exchange(m_recoveryFiles, {})});
 }
 
 WindowManager::~WindowManager() {
+    qApp->removeNativeEventFilter(m_sessionFilter.get());
     // The first window (which owns this object) is being destroyed: the others go with it. The connections' views are
     // released before the controllers, as WorkspaceView expects.
     for (auto* list : {&m_windows, &m_closed}) {
@@ -273,7 +306,7 @@ bool WindowManager::quit() {
         return false;
     }
 #endif
-    // Text in scratchpads that was not saved. When Windows ends the session nothing is held up, and it is lost.
+    // Text in scratchpads that was not saved. When Windows ends the session nothing is held up: a copy was kept above.
     if (!m_sessionEnding && !m_controller->confirmCloseScratchpads()) {
         m_editsDecided = false;
         return false;

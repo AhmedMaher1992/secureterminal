@@ -102,6 +102,10 @@ private:
     std::vector<QPointer<MainWindow>> m_closed;  // released, deleted by the event loop - or with this object, if that is first
     bool m_quitting = false;
     bool m_sessionEnding = false;
+    QStringList m_recoveryFiles;  // written when Windows asked; removed when the session goes on after all
+    void dropRecovery();
+    class SessionFilter;
+    std::unique_ptr<SessionFilter> m_sessionFilter;
     bool m_editsDecided = false;  // the question about edited remote files allowed the end
 };
 

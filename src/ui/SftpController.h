@@ -111,6 +111,7 @@ private:
         QPointer<SftpBrowser> browser;
         std::unique_ptr<ReconnectScheduler> reconnect;
         bool listed = false;   // the current connection has shown a directory
+        bool held = false;     // a lock kept its question back: connects again after unlocking
         QString resumePath;    // where the last working connection was; reconnects continue there
     };
 
@@ -121,6 +122,8 @@ private:
     void retire(std::unique_ptr<st::sftp::SftpConnection> connection, bool graceful);
     void onConnectionFinished(Id id, const st::sftp::SftpConnection* connection, const st::sftp::SftpError& error);
     void autoReconnect(Id id);
+    void holdQuestion(Id id);
+    void retryHeld();
     struct ClosePlan {
         std::vector<Id> ids;
         std::function<void()> proceed;

@@ -149,10 +149,18 @@ void FolderSink::close(bool complete) {
         // is kept, and the received data stays in the partial.
         if (!m_replace && (fs::exists(m_target, ec) || ec)) {
             m_results.push_back({m_partial, false});
+            m_notMoved.push_back(m_partial);
             return;
         }
-        fs::rename(m_partial, m_target, ec);
-        m_results.push_back({m_target, !ec});
+        bool moved = false;
+        if (m_move) {
+            moved = m_move(m_target, m_partial);
+        } else {
+            fs::rename(m_partial, m_target, ec);
+            moved = !ec;
+        }
+        m_results.push_back({moved ? m_target : m_partial, moved});
+        if (!moved) m_notMoved.push_back(m_partial);
     } else {
         m_results.push_back({m_partial, false});  // kept for a later crash recovery
     }

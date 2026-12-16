@@ -444,7 +444,7 @@ set_property(TEST test_manager_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_Q
 st_add_test(test_lock st_ui st_sessions st_app st_conn st_xfer st_platform_windows)
 set_tests_properties(test_lock PROPERTIES TIMEOUT 600)
 set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
-st_add_test(test_scratchpad st_ui st_sessions st_app)
+st_add_test(test_scratchpad st_ui st_sessions st_app st_platform_windows)
 set_tests_properties(test_scratchpad PROPERTIES TIMEOUT 600)
 set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 # Phase 15: marks and themes (readable dock buttons and arrows in both colour schemes).
@@ -462,6 +462,12 @@ if(ST_HAVE_SSH)
     set_property(TEST test_manager_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    # Phase 16: questions that open on their own while something is locked (SSH, SFTP, forwarding, transfers, logon).
+    st_add_test(test_lock_questions st_ui st_sessions st_app st_conn st_xfer st_ssh st_sftp st_forwarding)
+    target_compile_definitions(test_lock_questions PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")
+    set_tests_properties(test_lock_questions PROPERTIES TIMEOUT 900)
+    set_property(TEST test_lock_questions APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_ssh_bin_conn}" "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 endif()
 
 # Phase 12 part 3.1: crash records of the real application (diagnostics-only crash switch).

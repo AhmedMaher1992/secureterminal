@@ -56,6 +56,7 @@
 #include "ui/CredentialSetsDialog.h"
 #include "ui/DelimitedImportDialog.h"
 #include "ui/LockWidgets.h"
+#include "ui/Question.h"
 #include "ui/Scratchpad.h"
 #include "platform/windows/PuttyRegistry.h"
 #include "security/SecureString.h"
@@ -370,6 +371,7 @@ void MainWindow::updateWindowLock() {
     setUpdatesEnabled(true);
     updateActions();
     updateWindowTitle();
+    LockWatch::instance().setWindowLocked(this, scope != LockScope::None);  // dialogs that are still open over it are cancelled
 }
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
@@ -691,10 +693,53 @@ void MainWindow::startMacroRecording() {
 }
 
 void MainWindow::stopMacroRecording() {
-    auto recorded = m_controller->stopRecording();
+    const auto recorded = m_controller->stopRecording();
     updateActions();
-    if (!recorded) return;
-    if (recorded->steps.empty()) {
+    if (recorded) reviewRecording(*recorded);
+}
+
+QMessageBox* MainWindow::offerScratchpadRecovery() {
+    auto found = readScratchpadRecovery(m_controller->dataDirectory());
+    if (found.texts.isEmpty()) return nullptr;
+    QStringList names;
+    for (const auto& t : found.texts) {
+        const QString first = t.text.text.trimmed().section(QLatin1Char('\n'), 0, 0).left(40);
+        names << (t.path.isEmpty() ? tr("never saved: \"%1\"").arg(first) : QDir::toNativeSeparators(t.path));
+    }
+    auto* box = new QMessageBox(QMessageBox::Information, tr("Unsaved Scratchpads"),
+                                tr("When Windows ended the last session, these scratchpads had text that was not saved:\n\n%1\n\n"
+                                   "Open them again, or discard the text for good? The copy SecureTerminal kept is deleted either way.")
+                                    .arg(names.mid(0, 10).join(QLatin1Char('\n')) + (names.size() > 10 ? QStringLiteral("\n...") : QString())),
+                                QMessageBox::NoButton, this);
+    box->setTextFormat(Qt::PlainText);
+    box->setObjectName(QStringLiteral("scratchpadRecovery"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    auto* open = box->addButton(tr("&Open"), QMessageBox::AcceptRole);
+    auto* discard = box->addButton(tr("&Discard"), QMessageBox::DestructiveRole);
+    auto* later = box->addButton(tr("Decide &Later"), QMessageBox::RejectRole);
+    box->setDefaultButton(open);
+    box->setEscapeButton(later);
+    connect(box, &QMessageBox::finished, this, [this, box, open, discard, found] {
+        if (box->clickedButton() == open) {
+            claim();
+            for (const auto& t : found.texts) {
+                // Opened without its file: the text is the newer one, and what is on the disk stays as it is until it is saved.
+                const auto pane = m_controller->openScratchpad();
+                Scratchpad* pad = pane ? m_controller->scratchpad(*pane) : nullptr;
+                if (pad == nullptr) return;  // not shown (the window is locked): nothing is deleted
+                pad->restore(t.path, t.text);
+            }
+        } else if (box->clickedButton() != discard) {
+            return;  // offered again at the next start
+        }
+        removeScratchpadRecovery(found);
+    });
+    box->open();
+    return box;
+}
+
+void MainWindow::reviewRecording(const RecordedMacro& recorded) {
+    if (recorded.steps.empty()) {
         statusBar()->showMessage(tr("Nothing was recorded."), 8000);
         return;
     }
@@ -708,18 +753,19 @@ void MainWindow::stopMacroRecording() {
         draft.name = tr("Recorded macro %1").arg(n).toStdString();
         if (!taken.count(QString::fromStdString(draft.name).toLower().toStdString())) break;
     }
-    draft.steps = recorded->steps;
+    draft.steps = recorded.steps;
     QString note = tr("Review what was recorded: every step is shown below. Nothing is saved until you choose Save.");
-    if (recorded->skippedSecretInputs > 0) {
+    if (recorded.endedByLock) note = tr("The recording ended when the session was locked.") + QLatin1Char(' ') + note;
+    if (recorded.skippedSecretInputs > 0) {
         note += QLatin1Char(' ') + tr("%n answer(s) typed at a password or verification-code prompt were not recorded; add a "
                                       "\"Wait for\" step for the prompt and a \"Send saved password\" step right after it where the "
                                       "macro needs one.",
-                                      nullptr, recorded->skippedSecretInputs);
+                                      nullptr, recorded.skippedSecretInputs);
     }
-    if (recorded->unknownKeys > 0) {
-        note += QLatin1Char(' ') + tr("%n key(s) without a name (for example with Alt or Ctrl held) were left out.", nullptr, recorded->unknownKeys);
+    if (recorded.unknownKeys > 0) {
+        note += QLatin1Char(' ') + tr("%n key(s) without a name (for example with Alt or Ctrl held) were left out.", nullptr, recorded.unknownKeys);
     }
-    if (recorded->full) note += QLatin1Char(' ') + tr("The recording stopped at 256 steps.");
+    if (recorded.full) note += QLatin1Char(' ') + tr("The recording stopped at 256 steps.");
     MacroEditorDialog dialog(*m_manager, draft, note, this);
     dialog.setWindowTitle(tr("Review Recorded Macro"));
     emit macroReviewShown(&dialog);
@@ -1008,7 +1054,7 @@ void MainWindow::installKeyOnSession(const QString& sessionId, const QString& pu
     st::sftp::SftpConnection* connection = m_sftp->connection(*id);
     if (browser == nullptr || connection == nullptr) return;
     QPointer<SftpBrowser> guard(browser);
-    auto done = [this, sessionId, privateKeyPath](const st::sftp::SftpOperationResult& result) {
+    const auto tell = [this, sessionId, privateKeyPath](const st::sftp::SftpOperationResult& result) {
         const QString text = SftpBrowser::describeKeyInstall(result);
         if (result.error) {
             QMessageBox::warning(this, tr("Install Public Key"), text);
@@ -1037,6 +1083,8 @@ void MainWindow::installKeyOnSession(const QString& sessionId, const QString& pu
         statusBar()->showMessage(tr("The session \"%1\" now uses %2.").arg(QString::fromStdString(s.name), QString::fromStdString(path)), 10000);
         if (m_browser != nullptr) m_browser->reload();
     };
+    // The server's answer may come after the window was locked.
+    const auto done = [this, tell](const st::sftp::SftpOperationResult& result) { whenUnlocked(this, windowOf(this), [tell, result] { tell(result); }); };
     if (browser->isReady()) {
         browser->installPublicKey(publicKeyLine, done);
         return;
@@ -1128,6 +1176,11 @@ void MainWindow::connectController() {
     connect(c, &WorkspaceController::broadcastModeChanged, this, [this](BroadcastMode) { updateStatus(); });
     connect(c, &WorkspaceController::transferActiveChanged, this, [this](PaneId, bool) { updateActions(); });
     connect(c, &WorkspaceController::recordingChanged, this, [this](bool, PaneId) { updateActions(); });
+    connect(c, &WorkspaceController::recordingEndedByLock, this, [this](PaneId pane) {
+        MainWindow* shows = m_app->windowOfPane(pane);  // its pane can be gone: then the window in front offers it
+        if ((shows != nullptr ? shows : m_app->activeWindow()) != this) return;
+        if (const auto recorded = m_controller->takeLockedRecording()) reviewRecording(*recorded);
+    });
     connect(c, &WorkspaceController::macroStateChanged, this, [this](PaneId) { updateActions(); });
     connect(m_view, &WorkspaceView::stopRecordingRequested, this, &MainWindow::stopMacroRecording);
     connect(c, &WorkspaceController::paneStatusChanged, this, [this](PaneId, PaneStatus) { updateActions(); });
