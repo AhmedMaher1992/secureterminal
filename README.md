@@ -4,7 +4,7 @@ A native terminal and SSH client for Windows 10/11 (x64), written in C++20 with 
 SFTP and port forwarding, Telnet, raw TCP and serial connections, tabs and split panes, saved sessions, macros and
 X/Y/ZMODEM transfers. Passwords are kept in Windows Credential Manager, never in files or logs.
 
-**Status: 1.1.0** ([changes](CHANGELOG.md), [what is not verified](#known-limitations), [roadmap](docs/roadmap.md)); the newest
+**Status: `main` is 1.2.0 in development** ([changes](CHANGELOG.md), [what is not verified](#known-limitations), [roadmap](docs/roadmap.md)); the newest
 published version is under [releases](https://github.com/AhmedMaher1992/secureterminal/releases). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
 [CI](.github/workflows/ci.yml) on GitHub's Windows runners (Server 2022 and 2025) builds Debug and Release and runs every suite that needs no
 Linux container; the suites against a real Linux OpenSSH server, telnetd and lrzsz run in Docker and only locally,

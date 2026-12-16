@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(SecureTerminal
-    VERSION 1.1.0
+    VERSION 1.2.0
     DESCRIPTION "Native high-performance terminal and SSH client"
     LANGUAGES C CXX)
 
@@ -10,7 +10,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # The one version number (Phase 11): PROJECT_VERSION plus an optional pre-release label. It feeds the Windows version
 # resource, the manifest, --version, About, the installer and the SBOM (all read it from here or from
 # ${CMAKE_BINARY_DIR}/securet-version.json, which is written below).
-set(ST_VERSION_PRERELEASE "")
+set(ST_VERSION_PRERELEASE "dev")
 if(ST_VERSION_PRERELEASE)
     set(ST_VERSION_FULL "${PROJECT_VERSION}-${ST_VERSION_PRERELEASE}")
 else()

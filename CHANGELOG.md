@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 (in development)
+
+Commands and sending, the first half of group B of the [roadmap](docs/roadmap.md).
+
 ## 1.1.0 (Phase 16)
 
 Windows, tabs and the session manager. **A database that 1.1 has opened cannot be opened by 1.0 any more**: 1.0 says so and

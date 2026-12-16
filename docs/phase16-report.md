@@ -34,3 +34,52 @@ In 12 Debug runs the longest slice took 12.5 to 71.1 ms by the clock on the wall
 
 Three parsers slowed down on purpose fail it: a step that does not follow the measured rate (84 ms computed), 30 ms of computing in
 every 400th step (34 ms; **the old limit would have let this pass**), and 15 ms of waiting in every 20th step (96 long slices).
+
+## Part 2: version 1.1.0
+
+Release commit `cfd0583`. Nothing of the program changed between the checks below and the files of the draft.
+
+| Check | Result |
+|---|---|
+| Both werror configurations | 0 warnings |
+| Full Debug suite with Docker | 106/106, QtTest 1,983 passed, 0 failed, 2 skipped (PowerShell 7 and vim are not installed here) |
+| Full Release suite with Docker (inside `tools/release.ps1`) | 106/106, QtTest 1,983 passed, 0 failed, the same 2 skipped |
+| UI suites on the windows platform | 51/51, QtTest 976 passed, 0 failed, 0 skipped |
+| ASan: every suite touched, and the fuzz replays | 35/35, 661 passed, 0 reports |
+| Gallery, both themes, 100, 150 and 200 % | 86 entries, 0 problems. The sheets were compared with those of 1.1.0-rc1 by pixel difference; only the new one was looked at by eye |
+| UI Automation walk | 3,440 elements, 0 problems |
+| `tools/test-msi.ps1`, with upgrades from the real 1.0.0 and 1.1.0-rc1 installers | exit 0, 42 checks |
+| Defender (engine 1.1.26110.10, definitions 1.467.16.0) | no threats in the staged, packed and installed files |
+| [CI run 49733566650](https://github.com/AhmedMaher1992/secureterminal/actions/runs/49733566650) | green in 33 min 41 s |
+
+### Soak of the release build
+
+12 panes with 50 lines a second each, 98 minutes, judged from minute 40 (the histories are full then).
+
+| | Limit | Minutes 40 to 98, as the run judged it | Exactly 40 to 90 |
+|---|---|---|---|
+| S1 private bytes | 4 MB/h, 8 MB | 3.08 MB/h, 1.62 MB | 3.16 MB/h, 1.25 MB |
+| S2 kernel handles | 30/h, 30 | 1.20/h, 3 | -0.41/h, 1 |
+| S3 GDI objects | 10/h, 10 | 0, 0 | 0, 0 |
+| S4 USER objects | 10/h, 10 | -0.82/h, -1 | 0.18/h, -1 |
+| S5 loops and panes | 12 of 12, no loop problem | met | met |
+
+The second number is the highest value of the last ten minutes minus that of the first ten. S1 is met but not by much: 3.2 MB an hour is
+what to look at first in the next long run.
+
+Two things about the run: it lasted 98 minutes instead of 90, because the soak program asked the application to quit once, at a moment when its
+own snapshot loop had a third window open, and closing one of several windows does not end the application. It was ended by closing its
+windows. And between minutes 15 and 38, before the judged window, the next part was compiled on the same computer at a low priority.
+
+### Draft release
+
+[Draft "SecureTerminal 1.1.0"](https://github.com/AhmedMaher1992/secureterminal/releases), not a pre-release, for `cfd0583`. It is not published, no tag was created, and
+the older drafts are as they were. GitHub's SHA-256 of all five files is equal to the local one:
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| SecureTerminal-1.1.0-win64-portable.zip | 13,480,378 | `3f23936a0751e56d453a25f7be0f2c44de7287bfafd6b78a500f5778782c66d0` |
+| SecureTerminal-1.1.0-x64.msi | 10,907,648 | `ef80ac72114191158701f4e5b15a95721a083b5c895fee1b5426f975582589f5` |
+| SecureTerminal-1.1.0.cdx.json | 35,557 | `1929f041d81066ae70f4d59395a27b629b48a7b99b03d83bc0b6befc89621b79` |
+| SecureTerminal-1.1.0-third-party-sources.zip | 5,609,297 | `6e8269452819d26b5a504a9dbb467f2b6ccec961353197e3c0a2ab7a9b8d50b3` |
+| SHA256SUMS.txt | 408 | `0f36027c53ab045a23f0fd9da3b7adccfb282523597838e5ece702253cf684f5` |
