@@ -101,7 +101,7 @@ forgotten. All of them go through `askUnlessLocked()` or `whenUnlocked()` in `ui
 | Scratchpads: save, discard, overwrite | only after a command of the user, and those are refused; signing out asks nothing |
 | Notification area: sessions, snapshots, *New Window*, *Exit* | refused by the controller (tested with everything locked); *Exit* says that something is locked |
 | Crash record, edited files and scratchpads recovered from the last run | only at the start, when nothing is locked. They are modal for their window only, so a lock can start from another window: every dialog that is still open over a window that gets locked is cancelled (tested) |
-| Everything else (editors, options, imports, file choosers, "delete?") | opened by the user. They are modal for the application, so no lock can start while they are open |
+| Everything else (editors, options, imports, file choosers, the Command Manager's names and "delete?", the targets of a command) | opened by the user. They are modal for the application, so no lock can start while they are open |
 
 Residual: a question of a session that is **not** locked is modal as before, so it stands before the password field of a locked
 neighbour until somebody answers or cancels it.

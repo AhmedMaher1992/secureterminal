@@ -288,6 +288,20 @@ public:
     /// Sends a button's text to each target pane (refused while a file transfer runs there). Returns how many got it.
     int sendButtonText(const QString& text, bool appendEnter, const std::vector<st::workspace::PaneId>& targets,
                        QStringList* refused = nullptr);
+    /// Sends `text` (its line ends as Enter) into each pane's send queue. For commands and the command window.
+    struct SendReport {
+        int sent = 0;
+        QStringList refused;          // one line per pane that got nothing, with the reason
+        bool atSecretPrompt = false;  // a target asked for a password or code at that moment: never goes into a history
+    };
+    SendReport sendText(const QString& text, const QString& what, const std::vector<st::workspace::PaneId>& targets);
+    /// Connected, not locked, and no file transfer owns it.
+    [[nodiscard]] bool canSendTo(st::workspace::PaneId pane) const;
+    /// The panes of the tabs that are in front, in every window that is not minimised; only those canSendTo() allows.
+    [[nodiscard]] std::vector<st::workspace::PaneId> visiblePanes() const;
+    /// Keys for several panes at once, by the rules of broadcast input: while one of them asks for a password, only `front`
+    /// gets them.
+    void routeKeysTo(st::workspace::PaneId front, const std::vector<st::workspace::PaneId>& targets, const QByteArray& bytes);
     [[nodiscard]] MacroRunner* macroRunner(st::workspace::PaneId pane) const;
     void cancelMacro(st::workspace::PaneId pane, const QString& why = {});
     /// Connected panes in display order with a title for each (for the target choice).

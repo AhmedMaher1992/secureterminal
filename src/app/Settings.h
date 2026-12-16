@@ -4,6 +4,8 @@
 #include <QMap>
 #include <QSettings>
 #include <QString>
+#include <QStringList>
+#include <optional>
 
 #include "app/Options.h"
 #include "common/Logger.h"
@@ -38,6 +40,10 @@ public:
     void setConfirmMultilinePaste(bool on);
     void setWarnBeforeBroadcast(bool on);
     void setConnectBarVisible(bool visible);
+    void setStoreCommandHistory(bool on);
+    /// Folders of commands a new window shows as button bars (nullopt: never chosen).
+    [[nodiscard]] std::optional<QStringList> buttonBars() const;
+    void setButtonBars(const QStringList& folders);
     /// When the recent list was cleared (ms since the epoch): older uses of saved sessions are not listed.
     [[nodiscard]] qint64 recentClearedAt() const;
     void setRecentClearedAt(qint64 when);

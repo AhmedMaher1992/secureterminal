@@ -116,3 +116,27 @@ What the tests found on the way:
 
 A connection that is dropped within two seconds after text was sent counts as "the user left", as it did for pastes in 1.1, and is not
 reconnected automatically.
+
+## Part 4: commands (B1, B2)
+
+Design and security review: [commands](productivity/commands.md); for users: [Commands](user/commands.md). There is still one store: a button
+became a *command* with a folder and a target (schema 17), every folder can be a bar, and the Command Manager lists the folders and, in a last
+group, every macro. No command is made for a macro that had no button, so nothing exists twice.
+
+`test_commands` (25 tests), `test_migrations`, `test_macros`, and `test_lock::aLockedPaneReceivesNothing`, which now also tries commands, a queued text,
+the command window to every target, and its key-by-key mode.
+
+| | Target | Measured (Release) |
+|---|---|---|
+| C1 | 1,000 commands in 50 folders: 30 ms per letter in the filter | 3 to 9 ms |
+| C2 | a command to 40 panes: 10 ms until every queue has it | 0.5 to 0.6 ms |
+| C3 | a 1.1.0 database with 200 buttons and 200 macros: 200 ms | 31 to 32 ms |
+
+Decided on the way:
+
+* A command that goes beyond the active pane **always** shows its targets, also the second time. The broadcast warning of the command window, where
+  the number of targets is in the button itself, comes once per run.
+* An imported command for a window or for all windows becomes *Panes I choose each time*, with a note. The preview shows the full text of commands and the
+  steps of macros.
+* The history is for the whole program and in memory. Switched on, it is a file only the user can open, never the database. What was sent while one
+  of its targets asked for a password is not in it.

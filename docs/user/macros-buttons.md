@@ -29,4 +29,5 @@ saved password, stop. It types exactly what you could type yourself; it cannot r
 
 **Terminal > Macros > View: Button Bar** shows or hides it (also in **Tools > Options...**). Global buttons come first,
 then the buttons of the active pane's saved session. A button runs a macro or sends a fixed text. Right-click a button to
-edit, delete or run it on several panes; "+" adds one.
+edit, delete or run it on several panes; "+" adds one. Buttons are kept in folders, and every folder can be a bar of its own:
+see [Commands](commands.md).

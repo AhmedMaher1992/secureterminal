@@ -55,9 +55,41 @@ void ButtonBar::setWindow(st::workspace::WindowId window) {
     rebuild();
 }
 
+void ButtonBar::setFolder(const st::sessions::Id& folder) {
+    m_folder = folder;
+    reload();
+}
+
+bool ButtonBar::applies(const MacroButton& command) const {
+    const auto session = activeSessionId();
+    return !command.sessionId || (session && *command.sessionId == *session);
+}
+
+std::vector<PaneId> ButtonBar::panesFor(st::sessions::CommandTarget target) const {
+    using Target = st::sessions::CommandTarget;
+    if (target == Target::Active || target == Target::Choose) return {activePane()};
+    const auto window = m_window != st::workspace::kNoId ? m_window : m_controller.workspace().activeWindowId();
+    std::vector<PaneId> out;
+    for (const auto& [pane, title] : m_controller.livePanes()) {
+        if (target == Target::AllWindows || m_controller.workspace().windowOfPane(pane) == window) out.push_back(pane);
+    }
+    return out;
+}
+
 void ButtonBar::reload() {
     m_buttons.clear();
     m_macroList.clear();
+    if (m_manager != nullptr && !m_folder.empty()) {
+        if (const auto folders = m_manager->listCommandFolders(); folders.ok()) {
+            const auto it = std::find_if(folders.value().begin(), folders.value().end(), [this](const auto& f) { return f.id == m_folder; });
+            if (it == folders.value().end()) {
+                m_folder.clear();
+                QTimer::singleShot(0, this, &ButtonBar::folderGone);
+            } else {
+                setWindowTitle(tr("Button Bar: %1").arg(QString::fromStdString(it->name)));
+            }
+        }
+    }
     if (m_manager != nullptr) {
         if (auto b = m_manager->listButtons(); b.ok()) m_buttons = b.value();
         if (auto m = m_manager->listMacros(); m.ok()) m_macroList = m.value();
@@ -81,9 +113,8 @@ void ButtonBar::rebuild() {
     qDeleteAll(m_macroActions);
     m_macroActions.clear();
     m_visible.clear();
-    const auto session = activeSessionId();
     for (const auto& b : m_buttons) {
-        if (!b.sessionId || (session && *b.sessionId == *session)) m_visible.push_back(b);
+        if (b.folderId == m_folder && applies(b)) m_visible.push_back(b);
     }
     // Global buttons first, then this session's.
     std::stable_partition(m_visible.begin(), m_visible.end(), [](const MacroButton& b) { return !b.sessionId; });
@@ -93,12 +124,15 @@ void ButtonBar::rebuild() {
             addSeparator();
             separated = true;
         }
-        auto* a = new QAction(QString::fromStdString(b.label), this);
+        auto* a = new QAction(fontMetrics().elidedText(QString::fromStdString(b.label), Qt::ElideRight, 240).replace(QLatin1Char('&'), QStringLiteral("&&")), this);
+        const QString where = b.target == st::sessions::CommandTarget::Active ? tr("the active pane") : b.target == st::sessions::CommandTarget::Choose ? tr("panes you choose")
+                              : b.target == st::sessions::CommandTarget::Window                          ? tr("this window, after a question")
+                                                                                                  : tr("all windows, after a question");
         if (b.action == ButtonAction::RunMacro) {
             const auto it = std::find_if(m_macroList.begin(), m_macroList.end(), [&](const auto& m) { return b.macroId && m.id == *b.macroId; });
-            a->setToolTip(tr("Runs the macro \"%1\" in the active pane").arg(it != m_macroList.end() ? QString::fromStdString(it->name) : QString()));
+            a->setToolTip(tr("Runs the macro \"%1\" in %2").arg(it != m_macroList.end() ? QString::fromStdString(it->name) : QString(), where));
         } else {
-            a->setToolTip(tr("Sends \"%1\"%2 to the active pane").arg(QString::fromStdString(b.sendText), b.appendEnter ? tr(" and Enter") : QString()));
+            a->setToolTip(tr("Sends \"%1\"%2 to %3").arg(QString::fromStdString(b.sendText).left(400), b.appendEnter ? tr(" and Enter") : QString(), where));
         }
         a->setData(QString::fromStdString(b.id));
         connect(a, &QAction::triggered, this, [this, b] { trigger(b); });
@@ -124,6 +158,7 @@ void ButtonBar::rebuild() {
     m_addAction->setText(m_visible.empty() ? tr("+ Add Button") : tr("+"));
     if (!m_visible.empty()) addSeparator();
     addAction(m_addAction);
+    m_commandCount = m_macroActions.size();
     for (const auto& m : m_macroList) {
         auto* run = new QAction(tr("Macro: Run \"%1\"").arg(QString::fromStdString(m.name)), this);
         const std::string id = m.id;
@@ -135,21 +170,24 @@ void ButtonBar::rebuild() {
     }
 }
 
-QList<QAction*> ButtonBar::paletteActions() const { return m_macroActions; }
+QList<QAction*> ButtonBar::paletteActions(bool macros) const { return macros ? m_macroActions : m_macroActions.mid(0, m_commandCount); }
 
-std::optional<std::vector<PaneId>> ButtonBar::chooseTargets(const QString& what) {
+std::optional<std::vector<PaneId>> ButtonBar::chooseTargets(const QString& what, const std::vector<PaneId>& checked) {
     if (m_chooser) return m_chooser(what);
-    TargetDialog dialog(what, m_controller.livePanes(), activePane(), window());
+    TargetDialog dialog(what, m_controller.livePanes(), activePane(), window(), checked);
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
     return dialog.chosen();
 }
 
-void ButtonBar::trigger(const MacroButton& button) { act(button, {activePane()}); }
+void ButtonBar::trigger(const MacroButton& button) {
+    if (button.target == st::sessions::CommandTarget::Active) act(button, {activePane()});
+    else triggerOnSeveral(button);
+}
 
 void ButtonBar::triggerOnSeveral(const MacroButton& button) {
     const QString what = button.action == ButtonAction::RunMacro ? tr("the button \"%1\" (a macro)").arg(QString::fromStdString(button.label))
                                                                  : tr("the text of \"%1\"").arg(QString::fromStdString(button.label));
-    const auto targets = chooseTargets(what);
+    const auto targets = chooseTargets(what, panesFor(button.target));
     if (!targets || targets->empty()) return;
     act(button, *targets);
 }

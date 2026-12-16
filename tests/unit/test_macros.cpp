@@ -189,8 +189,10 @@ private slots:
         MacroButton b;
         b.label = "x";
         QVERIFY(hasError(validate(b), "empty"));
-        b.sendText = "ls\r";
+        b.sendText = "ls\x1b[A";
         QVERIFY(hasError(validate(b), "control characters"));
+        b.sendText = "conf t\nexit";  // several lines are fine since 1.2
+        QVERIFY(!hasError(validate(b), ""));
         b.sendText = "ls";
         b.macroId = newId();
         QVERIFY(hasError(validate(b), "runs no macro"));
@@ -198,7 +200,7 @@ private slots:
         QVERIFY(hasError(validate(b), "sends no text"));
         b.sendText.clear();
         QVERIFY(!hasErrors(validate(b)));
-        b.label = std::string(65, 'x');
+        b.label = std::string(256, 'x');
         QVERIFY(hasError(validate(b), "too long"));
     }
 
@@ -217,11 +219,13 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(st::storage::StorageError,
                                  db->exec("INSERT INTO macros(id, name, created_at, modified_at) VALUES ('" + newId() + "', 'm', 1, 1)"));  // NOCASE
         QVERIFY_THROWS_EXCEPTION(st::storage::StorageError,
-                                 db->exec("INSERT INTO macro_buttons(id, label, action, macro_id, send_text, created_at, modified_at) VALUES ('" +
-                                          newId() + "', 'b', 'macro', '" + m + "', 'ls', 1, 1)"));
+                                 db->exec("INSERT INTO commands(id, folder_id, label, action, macro_id, send_text, created_at, modified_at) VALUES ('" +
+                                          newId() + "', '" + kButtonBarFolderId + "', 'b', 'macro', '" + m + "', 'ls', 1, 1)"));
         QVERIFY_THROWS_EXCEPTION(st::storage::StorageError,
-                                 db->exec("INSERT INTO macro_buttons(id, label, action, created_at, modified_at) VALUES ('" + newId() +
+                                 db->exec("INSERT INTO commands(id, folder_id, label, action, created_at, modified_at) VALUES ('" + newId() + "', '" + kButtonBarFolderId +
                                           "', 'b', 'macro', 1, 1)"));
+        db->exec("INSERT INTO commands(id, folder_id, label, action, macro_id, created_at, modified_at) VALUES ('" + newId() + "', '" + kButtonBarFolderId + "', 'b', 'macro', '" + m +
+                 "', 1, 1)");  // and this is how it is right
         db->exec("DELETE FROM macros WHERE id = '" + m + "'");
         QCOMPARE(db->queryInt("SELECT count(*) FROM macro_steps").value_or(-1), std::int64_t(0));  // steps cascade
     }
@@ -245,7 +249,7 @@ private slots:
         QCOMPARE(r.fromVersion, 10);
         QCOMPARE(r.toVersion, static_cast<int>(sessionMigrations().size()));
         QCOMPARE(db->queryInt("SELECT count(*) FROM telnet_settings").value_or(-1), std::int64_t(1));
-        for (const char* table : {"macros", "macro_steps", "macro_buttons"}) {
+        for (const char* table : {"macros", "macro_steps", "commands", "command_folders"}) {
             QCOMPARE(db->queryInt(std::string("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='") + table + "'").value_or(0),
                      std::int64_t(1));
         }
@@ -285,7 +289,7 @@ private slots:
         QCOMPARE(parsed.bundle->macros.size(), std::size_t(1));
         QCOMPARE(parsed.bundle->buttons.size(), std::size_t(2));
         QVERIFY(std::any_of(parsed.bundle->notes.begin(), parsed.bundle->notes.end(),
-                            [](const std::string& n) { return n.find("review them") != std::string::npos; }));
+                            [](const std::string& n) { return n.find("Nothing runs now") != std::string::npos; }));
         const auto plan = planImport(*b.m, *parsed.bundle);
         const auto report = applyImport(*b.m, *parsed.bundle, plan);
         QVERIFY2(report.errors.empty(), report.errors.empty() ? "" : report.errors.front().c_str());

@@ -13,6 +13,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
@@ -257,12 +258,18 @@ bool MacroEditorDialog::save() {
 ButtonEditorDialog::ButtonEditorDialog(st::sessions::SessionManager& manager, MacroButton button,
                                        std::optional<std::pair<std::string, QString>> session, QWidget* parent)
     : QDialog(parent), m_manager(manager), m_button(std::move(button)), m_session(std::move(session)) {
-    setWindowTitle(m_button.id.empty() ? tr("New Button") : tr("Edit Button"));
+    setWindowTitle(m_button.id.empty() ? tr("New Command") : tr("Edit Command"));
     auto* layout = new QVBoxLayout(this);
     auto* form = new QFormLayout;
     m_label = new QLineEdit(QString::fromStdString(m_button.label), this);
-    m_label->setMaxLength(64);
-    form->addRow(tr("&Label:"), m_label);
+    m_label->setMaxLength(255);
+    form->addRow(tr("&Name:"), m_label);
+    m_folder = new QComboBox(this);
+    if (auto folders = m_manager.listCommandFolders(); folders.ok()) {
+        for (const auto& f : folders.value()) m_folder->addItem(QString::fromStdString(f.name), QString::fromStdString(f.id));
+    }
+    m_folder->setCurrentIndex(std::max(0, m_folder->findData(QString::fromStdString(m_button.folderId))));
+    form->addRow(tr("&Folder:"), m_folder);
     m_scope = new QComboBox(this);
     m_scope->addItem(tr("All sessions"), QString());
     if (m_button.sessionId && (!m_session || m_session->first != *m_button.sessionId)) {
@@ -282,15 +289,26 @@ ButtonEditorDialog::ButtonEditorDialog(st::sessions::SessionManager& manager, Ma
     if (m_button.macroId) m_macroBox->setCurrentIndex(m_macroBox->findData(QString::fromStdString(*m_button.macroId)));
     form->addRow(m_runMacro, m_macroBox);
     m_sendText = new QRadioButton(tr("Send &text:"), this);
-    m_text = new QLineEdit(QString::fromStdString(m_button.sendText), this);
+    m_text = new QPlainTextEdit(QString::fromStdString(m_button.sendText), this);
+    m_text->setTabChangesFocus(true);
+    m_text->setPlaceholderText(tr("One or more lines"));
+    m_text->setFixedHeight(4 * fontMetrics().lineSpacing() + 12);
     m_text->setAccessibleName(tr("Text to send"));  // Phase 12: its radio button is not a label
     form->addRow(m_sendText, m_text);
     m_enter = new QCheckBox(tr("Press &Enter after the text"), this);
     m_enter->setChecked(m_button.appendEnter);
     form->addRow(QString(), m_enter);
     (m_button.action == ButtonAction::RunMacro ? m_runMacro : m_sendText)->setChecked(true);
+    using st::sessions::CommandTarget;
+    m_target = new QComboBox(this);
+    m_target->addItem(tr("The active pane"), static_cast<int>(CommandTarget::Active));
+    m_target->addItem(tr("Panes I choose each time"), static_cast<int>(CommandTarget::Choose));
+    m_target->addItem(tr("This window (shows its panes first)"), static_cast<int>(CommandTarget::Window));
+    m_target->addItem(tr("All windows (shows the panes first)"), static_cast<int>(CommandTarget::AllWindows));
+    m_target->setCurrentIndex(m_target->findData(static_cast<int>(m_button.target)));
+    form->addRow(tr("&Goes to:"), m_target);
     layout->addLayout(form);
-    auto* hint = new QLabel(tr("A button acts on the active pane. To reach other panes, use \"Run on Several Panes...\" on the button."), this);
+    auto* hint = new QLabel(tr("A folder can be shown as a button bar. Before a command goes to more than the active pane, its targets are shown."), this);
     hint->setWordWrap(true);
     layout->addWidget(hint);
     auto* box = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
@@ -304,6 +322,8 @@ ButtonEditorDialog::ButtonEditorDialog(st::sessions::SessionManager& manager, Ma
 bool ButtonEditorDialog::save() {
     MacroButton b = m_button;
     b.label = m_label->text().trimmed().toStdString();
+    b.folderId = m_folder->currentData().toString().toStdString();
+    b.target = static_cast<st::sessions::CommandTarget>(m_target->currentData().toInt());
     const QString scope = m_scope->currentData().toString();
     b.sessionId = scope.isEmpty() ? std::nullopt : std::optional<std::string>(scope.toStdString());
     if (m_runMacro->isChecked()) {
@@ -315,13 +335,13 @@ bool ButtonEditorDialog::save() {
     } else {
         b.action = ButtonAction::SendText;
         b.macroId.reset();
-        b.sendText = m_text->text().toStdString();
+        b.sendText = m_text->toPlainText().toStdString();
         b.appendEnter = m_enter->isChecked();
     }
     auto result = b.id.empty() ? m_manager.createButton(b) : m_manager.updateButton(b);
     if (!result.ok()) {
         m_error = errorText(result.error());
-        if (!m_quiet) QMessageBox::warning(this, tr("Button not saved"), m_error);
+        if (!m_quiet) QMessageBox::warning(this, tr("Command not saved"), m_error);
         return false;
     }
     m_button = result.value();
@@ -332,7 +352,7 @@ bool ButtonEditorDialog::save() {
 // ------------------------------------------------------------------------------------------------ targets
 
 TargetDialog::TargetDialog(const QString& what, const std::vector<std::pair<st::workspace::PaneId, QString>>& panes,
-                           std::optional<st::workspace::PaneId> active, QWidget* parent)
+                           std::optional<st::workspace::PaneId> active, QWidget* parent, const std::vector<st::workspace::PaneId>& checked)
     : QDialog(parent) {
     setWindowTitle(tr("Run on Several Panes"));
     auto* layout = new QVBoxLayout(this);
@@ -342,7 +362,8 @@ TargetDialog::TargetDialog(const QString& what, const std::vector<std::pair<st::
     for (const auto& [id, title] : panes) {
         auto* item = new QListWidgetItem(title, m_list);
         item->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
-        item->setCheckState(active && *active == id ? Qt::Checked : Qt::Unchecked);
+        const bool on = checked.empty() ? active && *active == id : std::find(checked.begin(), checked.end(), id) != checked.end();
+        item->setCheckState(on ? Qt::Checked : Qt::Unchecked);
         m_ids.push_back(id);
     }
     layout->addWidget(m_list, 1);

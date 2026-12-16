@@ -47,11 +47,13 @@ struct ImportBundle {
         MacroButton button;              // ids, session and macro references cleared
         std::optional<std::string> sessionKey;  // nullopt: global
         std::optional<std::string> macroName;   // RunMacro: the macro, by name (in the file or already present)
+        std::string folderName;                 // version 5; empty: the first folder here
     };
     std::vector<FolderEntry> folders;
     std::vector<TerminalProfile> profiles;
     std::vector<SessionEntry> sessions;
     std::vector<Macro> macros;           // ids and timestamps cleared
+    std::vector<std::string> commandFolders;  // version 5: names, in order
     std::vector<ButtonEntry> buttons;
     std::vector<std::string> notes;      // what the import changed on the way in (rules disabled, ...)
 };
@@ -80,6 +82,7 @@ struct ImportPlan {
         Status status = Status::New;
         Action action = Action::Import;
         std::string problem;             // Invalid: why; Conflict: what it collides with
+        std::string detail;              // Macro, Button: what would be sent, for the preview
     };
     std::vector<Item> items;
     [[nodiscard]] int count(Status s) const;

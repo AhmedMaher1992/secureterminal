@@ -27,6 +27,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QStatusBar>
@@ -51,6 +52,9 @@
 #include "conn/SerialTransport.h"
 #include "ui/AppStyle.h"
 #include "ui/ButtonBar.h"
+#include "ui/CommandHistory.h"
+#include "ui/CommandPanel.h"
+#include "ui/CommandWindow.h"
 #include "ui/ActiveSessionsPanel.h"
 #include "ui/AutoStartDialog.h"
 #include "ui/CredentialSetsDialog.h"
@@ -216,6 +220,7 @@ void MainWindow::build() {
     buildTransfersDock();
 #endif
     buildActiveSessionsDock();
+    buildCommandDocks();
 
     m_status = new QLabel(this);
     statusBar()->addPermanentWidget(m_status);
@@ -281,6 +286,98 @@ void MainWindow::buildActiveSessionsDock() {
     m_activeDock->hide();
     connect(m_activePanel, &ActiveSessionsPanel::showPane, this, &MainWindow::showPaneAnywhere);
     connect(m_activePanel, &ActiveSessionsPanel::lockRequested, this, [this](const std::vector<PaneId>& panes) { openLockDialog(LockScope::Pane, panes); });
+}
+
+// --------------------------------------------------- commands (docs/productivity/commands.md)
+
+void MainWindow::buildCommandDocks() {
+    m_commandDock = new QDockWidget(tr("Command Manager"), this);
+    m_commandDock->setObjectName(QStringLiteral("commandManagerDock"));
+    addDockWidget(Qt::RightDockWidgetArea, m_commandDock);
+    m_commandDock->hide();
+    m_commandWindow = new CommandWindow(*m_controller, m_app->commandHistory(), m_window, this);
+    m_commandWindow->selectedPanes = [this] { return m_activePanel->selected(); };
+    m_commandWindow->confirmSeveral = [this](int) { return confirmBroadcast(); };
+    m_commandWindowDock = new QDockWidget(tr("Command Window"), this);
+    m_commandWindowDock->setObjectName(QStringLiteral("commandWindowDock"));
+    m_commandWindowDock->setWidget(m_commandWindow);
+    m_commandWindow->setFocusProxy(m_commandWindow->editor());
+    addDockWidget(Qt::BottomDockWidgetArea, m_commandWindowDock);
+    tabifyDockWidget(m_activeDock, m_commandWindowDock);
+    m_commandWindowDock->hide();
+    connect(m_commandWindow, &CommandWindow::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
+    connect(m_commandWindow, &CommandWindow::storeHistoryRequested, this, [this](bool on) {
+        m_settings.setStoreCommandHistory(on);
+        m_settings.sync();
+        m_app->applyCommandHistoryOption();
+    });
+    connect(m_activePanel->view()->selectionModel(), &QItemSelectionModel::selectionChanged, m_commandWindow, &CommandWindow::refresh);
+}
+
+ButtonBar* MainWindow::makeButtonBar(const std::string& folder) {
+    auto* bar = new ButtonBar(m_manager, *m_controller, this);
+    if (!folder.empty()) bar->setObjectName(QStringLiteral("buttonBar-") + QString::fromStdString(folder));
+    bar->setWindow(m_window);
+    bar->setFolder(folder);
+    connect(bar, &ButtonBar::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
+    connect(bar, &ButtonBar::editRequested, this, [this](const st::sessions::MacroButton& b) { editButton(b); });
+    connect(bar, &ButtonBar::manageRequested, this, &MainWindow::openMacroManager);
+    connect(bar, &ButtonBar::folderGone, this, [this] { setButtonBars(buttonBars()); });
+    return bar;
+}
+
+std::vector<std::string> MainWindow::buttonBars() const {
+    std::vector<std::string> out;
+    if (m_buttonBar != nullptr && !m_buttonBar->folder().empty()) out.push_back(m_buttonBar->folder());
+    for (const ButtonBar* bar : m_moreBars) {
+        if (!bar->folder().empty()) out.push_back(bar->folder());
+    }
+    return out;
+}
+
+void MainWindow::setButtonBars(const std::vector<std::string>& folders) {
+    if (m_buttonBar == nullptr) return;
+    const bool visible = !m_buttonBar->isHidden() || std::any_of(m_moreBars.begin(), m_moreBars.end(), [](const ButtonBar* b) { return !b->isHidden(); });
+    for (ButtonBar* bar : std::exchange(m_moreBars, {})) {
+        removeToolBar(bar);
+        bar->deleteLater();
+    }
+    m_buttonBar->setFolder(folders.empty() ? std::string() : folders.front());
+    for (std::size_t i = 1; i < folders.size(); ++i) {
+        ButtonBar* bar = makeButtonBar(folders[i]);
+        connect(bar, &ButtonBar::newButtonRequested, this, [this, bar] {
+            st::sessions::MacroButton b;
+            b.folderId = bar->folder();
+            editButton(b);
+        });
+        addToolBar(Qt::TopToolBarArea, bar);
+        m_moreBars.push_back(bar);
+    }
+    showButtonBars(visible);
+}
+
+void MainWindow::showButtonBars(bool visible) {
+    if (m_buttonBar == nullptr) return;
+    m_buttonBar->setVisible(visible && !m_buttonBar->folder().empty());
+    for (ButtonBar* bar : m_moreBars) bar->setVisible(visible && !bar->folder().empty());
+}
+
+void MainWindow::chooseButtonBar(const std::string& folder, bool show) {
+    auto bars = buttonBars();
+    const auto at = std::find(bars.begin(), bars.end(), folder);
+    if (show == (at != bars.end())) return;
+    if (show) bars.push_back(folder);
+    else bars.erase(at);
+    setButtonBars(bars);
+    if (show) {
+        showButtonBars(true);
+        m_settings.setButtonBarVisible(true);
+    }
+    QStringList remembered;
+    for (const auto& id : bars) remembered << QString::fromStdString(id);
+    m_settings.setButtonBars(remembered);
+    m_controller->saveWorkspace();
+    updateActions();
 }
 
 // ---------------------------------------------------------------- locks
@@ -600,6 +697,20 @@ void MainWindow::buildActions() {
         toggle->setCheckable(true);
         connect(m_activeDock, &QDockWidget::visibilityChanged, toggle, [toggle, dock = m_activeDock] { toggle->setChecked(!dock->isHidden()); });
     }
+    const auto toggles = [this](ActionId id, QDockWidget* dock) {
+        addAction(id, [dock] {
+            dock->setVisible(dock->isHidden());
+            if (!dock->isHidden()) {
+                dock->raise();
+                if (dock->widget() != nullptr) dock->widget()->setFocus();
+            }
+        });
+        QAction* toggle = action(id);
+        toggle->setCheckable(true);
+        connect(dock, &QDockWidget::visibilityChanged, toggle, [toggle, dock] { toggle->setChecked(!dock->isHidden()); });
+    };
+    toggles(ActionId::ToggleCommandManager, m_commandDock);
+    toggles(ActionId::ToggleCommandWindow, m_commandWindowDock);
     action(ActionId::ToggleConnectBar)->setCheckable(true);
     action(ActionId::FullScreen)->setCheckable(true);
     action(ActionId::AlwaysOnTop)->setCheckable(true);
@@ -648,8 +759,10 @@ void MainWindow::buildActions() {
     addAction(ActionId::MacroManage, [this] { openMacroManager(); });
     addAction(ActionId::ToggleButtonBar, [this] {
         if (m_buttonBar == nullptr) return;
-        m_buttonBar->setVisible(!m_buttonBar->isVisible());
-        m_settings.setButtonBarVisible(m_buttonBar->isVisible());
+        const bool show = m_buttonBar->isHidden();
+        if (show && buttonBars().empty()) chooseButtonBar(st::sessions::kButtonBarFolderId, true);
+        showButtonBars(show);
+        m_settings.setButtonBarVisible(show);
         updateActions();
     });
     m_xferAutoDetect = new QAction(tr("Offer ZMODEM Transfers Automatically"), this);
@@ -672,6 +785,7 @@ QList<QAction*> MainWindow::paletteActions() const {
     }
     // Buttons and macros: the palette triggers the same actions as the bar (active pane, or an explicit choice).
     if (m_buttonBar != nullptr) out.append(m_buttonBar->paletteActions());
+    for (const ButtonBar* bar : m_moreBars) out.append(bar->paletteActions(false));
     return out;
 }
 
@@ -894,6 +1008,21 @@ void MainWindow::buildMenus() {
     viewMenu->addSeparator();
     viewMenu->addAction(action(ActionId::ToggleConnectBar));
     viewMenu->addAction(action(ActionId::ToggleActiveSessions));
+    viewMenu->addAction(action(ActionId::ToggleCommandManager));
+    viewMenu->addAction(action(ActionId::ToggleCommandWindow));
+    auto* bars = viewMenu->addMenu(tr("&Button Bars"));
+    connect(bars, &QMenu::aboutToShow, this, [this, bars] {
+        bars->clear();
+        if (m_manager == nullptr) return;
+        const auto folders = m_manager->listCommandFolders();
+        if (!folders.ok()) return;
+        const auto shown = buttonBars();
+        for (const auto& f : folders.value()) {
+            QAction* a = bars->addAction(QString::fromStdString(f.name).replace(QLatin1Char('&'), QStringLiteral("&&")), this, [this, id = f.id](bool on) { chooseButtonBar(id, on); });
+            a->setCheckable(true);
+            a->setChecked(std::find(shown.begin(), shown.end(), f.id) != shown.end());
+        }
+    });
 
     auto* tabMenu = menuBar()->addMenu(tr("&Tab"));
     tabMenu->addAction(action(ActionId::NextTab));
@@ -1117,7 +1246,7 @@ void MainWindow::optionsChanged(const OptionsDialog::Values& values) {
         const QSignalBlocker block(m_xferAutoDetect);
         m_xferAutoDetect->setChecked(values.ui.zmodemAutoDetect);
     }
-    if (m_buttonBar != nullptr && !m_beforeFullScreen) m_buttonBar->setVisible(values.ui.buttonBarVisible);
+    if (m_buttonBar != nullptr && !m_beforeFullScreen) showButtonBars(values.ui.buttonBarVisible);
     if (m_beforeFullScreen) m_beforeFullScreen->buttonBar = values.ui.buttonBarVisible;
     if (m_connectBar != nullptr) {
         m_connectBar->setRecentAllowed(values.ui.rememberRecent);
@@ -1365,23 +1494,27 @@ void MainWindow::stopLogging(st::terminal::TerminalSession* requestedSession) {
     updateActions();
 }
 
+bool MainWindow::confirmBroadcast() {
+    if (m_app->broadcastConfirmed || !m_settings.uiOptions().warnBeforeBroadcast) return true;
+    QMessageBox dialog(QMessageBox::Warning, tr("Broadcast keyboard input"),
+                       tr("Keyboard input and pasted text will be sent to multiple terminals. A mistaken command can affect every selected server. Password and verification prompts are detected heuristically and suppress broadcast; detection is not guaranteed."),
+                       QMessageBox::Ok | QMessageBox::Cancel, this);
+    auto* dontAsk = new QCheckBox(tr("Don't ask again"), &dialog);
+    dialog.setCheckBox(dontAsk);
+    if (dialog.exec() != QMessageBox::Ok) return false;
+    m_app->broadcastConfirmed = true;
+    if (dontAsk->isChecked()) m_settings.setWarnBeforeBroadcast(false);
+    return true;
+}
+
 void MainWindow::setBroadcastModeFromUi(BroadcastMode mode) {
     if (mode == BroadcastMode::Disabled) {
         m_controller->setBroadcastMode(mode);
         return;
     }
-    if (!m_app->broadcastConfirmed && m_settings.uiOptions().warnBeforeBroadcast) {
-        QMessageBox dialog(QMessageBox::Warning, tr("Broadcast keyboard input"),
-                           tr("Keyboard input and pasted text will be sent to multiple terminals. A mistaken command can affect every selected server. Password and verification prompts are detected heuristically and suppress broadcast; detection is not guaranteed."),
-                           QMessageBox::Ok | QMessageBox::Cancel, this);
-        auto* dontAsk = new QCheckBox(tr("Don't ask again"), &dialog);
-        dialog.setCheckBox(dontAsk);
-        if (dialog.exec() != QMessageBox::Ok) {
-            m_broadcastActions[static_cast<std::size_t>(m_controller->broadcastMode())]->setChecked(true);
-            return;
-        }
-        m_app->broadcastConfirmed = true;
-        if (dontAsk->isChecked()) m_settings.setWarnBeforeBroadcast(false);
+    if (!confirmBroadcast()) {
+        m_broadcastActions[static_cast<std::size_t>(m_controller->broadcastMode())]->setChecked(true);
+        return;
     }
     m_controller->setBroadcastMode(mode);
     m_broadcastActions[static_cast<std::size_t>(mode)]->setChecked(true);
@@ -1539,7 +1672,10 @@ void MainWindow::openLoopbackDemo() {
     }
 }
 
-void MainWindow::setDataDirectory(const QString& dir) { m_controller->setDataDirectory(dir); }
+void MainWindow::setDataDirectory(const QString& dir) {
+    m_controller->setDataDirectory(dir);
+    m_app->applyCommandHistoryOption();
+}
 
 #ifdef ST_HAVE_SSH
 void MainWindow::quickConnect(const QString& prefill) {
@@ -1637,7 +1773,9 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
         m_browserDock = nullptr;
         m_browser = nullptr;
     }
-    delete m_buttonBar;  // it observes the previous manager
+    delete std::exchange(m_commandPanel, nullptr);  // these observe the previous manager
+    for (ButtonBar* bar : std::exchange(m_moreBars, {})) delete bar;
+    delete m_buttonBar;
     m_buttonBar = nullptr;
     delete m_connectBar;
     m_connectBar = nullptr;
@@ -1683,14 +1821,41 @@ void MainWindow::setSessionManager(st::sessions::SessionManager* manager) {
     connect(m_connectBar, &ConnectBar::left, this, [this] {
         if (auto* v = currentView()) v->setFocus();
     });
-    m_buttonBar = new ButtonBar(manager, *m_controller, this);
-    m_buttonBar->setWindow(m_window);
+    m_buttonBar = makeButtonBar({});
     addToolBar(Qt::TopToolBarArea, m_buttonBar);
-    m_buttonBar->setVisible(m_settings.uiOptions().buttonBarVisible);
-    connect(m_buttonBar, &ButtonBar::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
-    connect(m_buttonBar, &ButtonBar::editRequested, this, [this](const st::sessions::MacroButton& b) { editButton(b); });
     connect(m_buttonBar, &ButtonBar::newButtonRequested, this, [this] { editButton(st::sessions::MacroButton{}); });
-    connect(m_buttonBar, &ButtonBar::manageRequested, this, &MainWindow::openMacroManager);
+    {
+        const auto chosen = m_settings.buttonBars();
+        std::vector<std::string> bars;
+        if (chosen) {
+            for (const QString& id : *chosen) bars.push_back(id.toStdString());
+        } else {
+            bars.emplace_back(st::sessions::kButtonBarFolderId);
+        }
+        setButtonBars(bars);
+    }
+    showButtonBars(m_settings.uiOptions().buttonBarVisible);
+    m_commandPanel = new CommandPanel(manager, *m_controller, *m_buttonBar, m_commandDock);
+    m_commandPanel->isBar = [this](const st::sessions::Id& folder) {
+        const auto shown = buttonBars();
+        return std::find(shown.begin(), shown.end(), folder) != shown.end();
+    };
+    m_commandDock->setWidget(m_commandPanel);
+    connect(m_commandPanel, &CommandPanel::message, this, [this](const QString& m) { statusBar()->showMessage(m, 10000); });
+    connect(m_commandPanel, &CommandPanel::editCommandRequested, this, [this](const st::sessions::MacroButton& b) { editButton(b); });
+    connect(m_commandPanel, &CommandPanel::barToggled, this, [this](const st::sessions::Id& folder, bool show) { chooseButtonBar(folder, show); });
+    connect(m_commandPanel, &CommandPanel::editMacroRequested, this, [this](const st::sessions::Id& id, bool create) {
+        st::sessions::Macro m;
+        if (create) {
+            m.steps.push_back(st::sessions::MacroStep{});
+        } else {
+            auto loaded = m_manager->getMacro(id);
+            if (!loaded.ok()) return;
+            m = loaded.value();
+        }
+        MacroEditorDialog dialog(*m_manager, m, QString(), this);
+        dialog.exec();
+    });
     restoreState(m_settings.windowState());
 
     auto* menu = new QMenu(tr("&Sessions"), this);
@@ -2314,7 +2479,7 @@ void MainWindow::setFullScreen(bool on) {
                                               m_connectBar != nullptr && m_connectBar->isVisible()};
         menuBar()->hide();
         m_mainToolBar->hide();
-        if (m_buttonBar != nullptr) m_buttonBar->hide();
+        if (m_buttonBar != nullptr) showButtonBars(false);
         if (m_connectBar != nullptr) m_connectBar->hide();
         showFullScreen();
         const QString key = action(ActionId::FullScreen)->shortcut().toString(QKeySequence::NativeText);
@@ -2328,7 +2493,7 @@ void MainWindow::setFullScreen(bool on) {
         else showNormal();
         menuBar()->show();
         m_mainToolBar->setVisible(before.mainToolBar);
-        if (m_buttonBar != nullptr) m_buttonBar->setVisible(before.buttonBar);
+        if (m_buttonBar != nullptr) showButtonBars(before.buttonBar);
         if (m_connectBar != nullptr) m_connectBar->setVisible(before.connectBar);
     }
     updateActions();
@@ -2362,7 +2527,7 @@ void MainWindow::changeEvent(QEvent* event) {
         if (!isFullScreen() && m_beforeFullScreen && !isMinimized()) {
             menuBar()->show();
             m_mainToolBar->setVisible(m_beforeFullScreen->mainToolBar);
-            if (m_buttonBar != nullptr) m_buttonBar->setVisible(m_beforeFullScreen->buttonBar);
+            if (m_buttonBar != nullptr) showButtonBars(m_beforeFullScreen->buttonBar);
             if (m_connectBar != nullptr) m_connectBar->setVisible(m_beforeFullScreen->connectBar);
             m_beforeFullScreen.reset();
         }

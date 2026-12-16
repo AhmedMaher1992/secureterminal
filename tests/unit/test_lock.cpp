@@ -1,6 +1,7 @@
 // Phase 15 part 5: locking (docs/security/locking.md). Every command that is refused is tried against a live connection
 // whose peer records what it receives: while a pane is locked, nothing may arrive. What is hidden must be in no picture, in
 // no accessible text and in no copy; the history and the log must be complete afterwards.
+#include <QPlainTextEdit>
 #include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
@@ -28,6 +29,9 @@
 #include "terminal/TerminalSession.h"
 #include "ui/ActiveSessionsPanel.h"
 #include "ui/ActiveTerminal.h"
+#include "ui/ButtonBar.h"
+#include "ui/CommandWindow.h"
+#include "ui/SendQueue.h"
 #include "ui/LockService.h"
 #include "ui/LockWidgets.h"
 #include "ui/MacroDialogs.h"
@@ -181,6 +185,31 @@ class LockTest : public QObject {
         macro.steps.resize(1);
         QCOMPARE(c().runMacro(macro, {p}, &refused), 0);
         QCOMPARE(refused.size(), 2);
+        // Phase 16: a command, a text with a delay, and the command window, to everything and key by key.
+        MacroButton command;
+        command.label = "c";
+        command.sendText = "command";
+        command.appendEnter = true;
+        command.target = CommandTarget::AllWindows;
+        m_window->buttonBar()->setTargetChooser([&](const QString&) { return std::optional(std::vector<PaneId>{p}); });
+        m_window->buttonBar()->trigger(command);
+        command.target = CommandTarget::Active;
+        c().focusPane(p);
+        m_window->buttonBar()->trigger(command);
+        QVERIFY(!c().canSendTo(p));
+        QVERIFY(!c().terminal(p)->sendQueue()->send({QStringLiteral("x"), QByteArray("queued\r")}));
+        CommandWindow* lines = m_window->commandWindow();
+        lines->confirmSeveral = [](int) { return true; };
+        lines->editor()->setPlainText(QStringLiteral("from the command window"));
+        for (const auto to : {CommandWindow::To::Active, CommandWindow::To::Visible, CommandWindow::To::All}) {
+            lines->setTo(to);
+            const auto targets = lines->targets();
+            QVERIFY(std::find(targets.begin(), targets.end(), p) == targets.end());
+            if (to == CommandWindow::To::Active) lines->send();
+            lines->setImmediate(true);
+            c().routeKeysTo(p, {p}, "k");
+            lines->setImmediate(false);
+        }
         QVERIFY(!c().startRecording(p));
         for (const auto& [live, title] : c().livePanes()) QVERIFY(live != p);
         const std::size_t windows = ws().windows().size();

@@ -1,7 +1,7 @@
 # SecureTerminal user guide
 
-SecureTerminal 1.1 is a terminal and SSH client for Windows 10 and 11: local shells, SSH with SFTP and port forwarding,
-Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros and a button bar.
+SecureTerminal 1.2 is a terminal and SSH client for Windows 10 and 11: local shells, SSH with SFTP and port forwarding,
+Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros, and commands in folders and on button bars.
 
 | Page | What it covers |
 |---|---|
@@ -17,6 +17,7 @@ Telnet, serial ports and raw TCP, X/Y/ZMODEM transfers in the terminal, macros a
 | [Telnet, serial and raw TCP](telnet-serial-raw.md) | Connections without SSH |
 | [File transfers in the terminal](file-transfers.md) | ZMODEM, YMODEM, XMODEM |
 | [Macros and buttons](macros-buttons.md) | Recording, editing and running macros; the button bar |
+| [Commands](commands.md) | The Command Manager, several button bars, the command window |
 | [Sending text to a session](sending.md) | Delays for slow devices, waiting for a prompt, what stops it |
 | [Logging](logging.md) | Terminal logs and the application log |
 | [Keyboard shortcuts](shortcuts.md) | Every default shortcut and how to change them |

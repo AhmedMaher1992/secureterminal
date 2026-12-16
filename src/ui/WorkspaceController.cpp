@@ -981,7 +981,7 @@ std::vector<std::pair<PaneId, QString>> WorkspaceController::livePanes() const {
             const ActiveTerminal* t = terminal(id);
             if (p == nullptr || t == nullptr || !isLive(p->status) || isLocked(id)) continue;
             QString title = tabTitle(tab->id);
-            if (panes.size() > 1) title += tr(" (pane %1: %2)").arg(n).arg(t->title());
+            if (panes.size() > 1) title = tr("%1 (pane %2 of \"%3\")").arg(paneName(id)).arg(n).arg(title);
             if (m_ws.windows().size() > 1) title += tr(" - window %1").arg(windowNumber(tab->window));
             out.emplace_back(id, title);
         }
@@ -1139,38 +1139,78 @@ int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::v
 }
 
 int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, const std::vector<PaneId>& targets, QStringList* refused) {
+    const SendReport report = sendText(appendEnter ? text + QLatin1Char('\r') : text, tr("a button's text"), targets);
+    if (refused != nullptr) *refused += report.refused;
+    return report.sent;
+}
+
+bool WorkspaceController::canSendTo(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    const ActiveTerminal* t = terminal(pane);
+    return p != nullptr && t != nullptr && isLive(p->status) && !isLocked(pane) && !t->session()->inputBlocked();
+}
+
+std::vector<PaneId> WorkspaceController::visiblePanes() const {
+    std::vector<PaneId> out;
+    for (const auto& w : m_ws.windows()) {
+        const TabId tab = m_ws.activeTabId(w.id);
+        if (tab == kNoId || m_hiddenWindows.count(w.id) != 0) continue;
+        for (const PaneId pane : m_ws.paneOrder(tab)) {
+            if (canSendTo(pane)) out.push_back(pane);
+        }
+    }
+    return out;
+}
+
+WorkspaceController::SendReport WorkspaceController::sendText(const QString& text, const QString& what, const std::vector<PaneId>& targets) {
+    SendReport report;
     const std::string encoded = st::term::encodePaste(text.toStdString(), false);
-    QByteArray bytes(encoded.data(), static_cast<qsizetype>(encoded.size()));
-    if (appendEnter) bytes.append('\r');
-    int sent = 0;
-    for (PaneId pane : targets) {
+    const QByteArray bytes(encoded.data(), static_cast<qsizetype>(encoded.size()));
+    for (const PaneId pane : targets) {
         const Pane* p = m_ws.pane(pane);
         ActiveTerminal* t = terminal(pane);
+        const auto refuse = [&](const QString& why) { report.refused.push_back(QStringLiteral("%1: %2").arg(p != nullptr ? tabTitle(p->tab) : tr("pane"), why)); };
         if (p != nullptr && isLocked(pane)) {
-            if (refused != nullptr) refused->push_back(tr("%1: locked").arg(tabTitle(p->tab)));
+            refuse(tr("locked"));
             continue;
         }
         if (p == nullptr || t == nullptr || !isLive(p->status)) {
-            if (refused != nullptr) refused->push_back(tr("%1: not connected").arg(p != nullptr ? tabTitle(p->tab) : tr("pane")));
+            refuse(tr("not connected"));
             continue;
         }
         if (t->session()->inputBlocked()) {
-            if (refused != nullptr) refused->push_back(tr("%1: a file transfer is running").arg(tabTitle(p->tab)));
+            refuse(tr("a file transfer is running"));
             continue;
         }
+        report.atSecretPrompt = t->atSecretPrompt() || report.atSecretPrompt;
         SendQueue::Job job;
-        job.what = tr("a button's text");
+        job.what = what;
         job.bytes = bytes;
         job.pacing = sendPacing(pane);
         job.answersPrompt = targets.size() == 1;  // sent to several, it is nobody's answer to a password prompt
         QString why;
         if (!t->sendQueue()->send(std::move(job), &why)) {
-            if (refused != nullptr) refused->push_back(QStringLiteral("%1: %2").arg(tabTitle(p->tab), why));
+            refuse(why);
             continue;
         }
-        ++sent;
+        ++report.sent;
     }
-    return sent;
+    return report;
+}
+
+void WorkspaceController::routeKeysTo(PaneId front, const std::vector<PaneId>& targets, const QByteArray& bytes) {
+    std::vector<ActiveTerminal*> to;
+    bool secret = false;
+    for (const PaneId id : targets) {
+        if (!canSendTo(id)) continue;
+        to.push_back(terminal(id));
+        secret = to.back()->atSecretPrompt() || secret;
+    }
+    if (secret && to.size() > 1) {
+        emit broadcastInputSuppressed(tr("Keys go to one session only: a pane appears to be asking for a password or verification code."));
+        std::erase_if(to, [front](const ActiveTerminal* t) { return t->paneId() != front; });
+    }
+    for (ActiveTerminal* t : to) t->sendTyped(bytes);
 }
 
 bool WorkspaceController::startRecording(PaneId pane) {

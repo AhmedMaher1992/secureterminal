@@ -28,6 +28,7 @@ class ForwardingController;
 class MainWindow;
 class SftpController;
 class TrayController;
+class CommandHistory;
 class WorkspaceController;
 
 /// What exists once for the application, however many windows are open (docs/workspace/windows.md): the workspace
@@ -76,6 +77,11 @@ public:
     /// Windows is ending the session: the next window that closes takes all of them with it.
     [[nodiscard]] bool sessionEnding() const noexcept { return m_sessionEnding; }
 
+    /// What the command windows have sent, for all of them.
+    [[nodiscard]] CommandHistory& commandHistory() const noexcept { return *m_history; }
+    /// Where it is stored follows the option and the data folder.
+    void applyCommandHistoryOption();
+
     /// The broadcast warning is shown once per run, not once per window.
     bool broadcastConfirmed = false;
 
@@ -91,6 +97,7 @@ private:
     st::sessions::SessionManager* m_manager = nullptr;
     WorkspaceController* m_controller = nullptr;
     TrayController* m_tray = nullptr;
+    CommandHistory* m_history = nullptr;
 #ifdef ST_HAVE_SSH
     SftpController* m_sftp = nullptr;
     ForwardingController* m_forwarding = nullptr;

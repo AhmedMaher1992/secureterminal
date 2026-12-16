@@ -495,6 +495,46 @@ ALTER TABLE sessions ADD COLUMN send_prompt_timeout_ms INTEGER NOT NULL DEFAULT 
 )sql");
 }
 
+// Version 17: buttons become commands in folders (Phase 16). Every button keeps its id, name, session, text, macro and place;
+// all of them go into the folder "Button Bar". The macros are not touched.
+void applyV17(storage::Database& db) {
+    db.exec(R"sql(
+CREATE TABLE command_folders (
+    id          TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    modified_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX uq_command_folders_name ON command_folders(name COLLATE NOCASE);
+INSERT INTO command_folders(id, name, sort_order, created_at, modified_at)
+    VALUES ('00000000-0000-4000-8000-000000000002', 'Button Bar', 0, 0, 0);
+
+CREATE TABLE commands (
+    id           TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+    label        TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 255),
+    folder_id    TEXT NOT NULL REFERENCES command_folders(id) ON DELETE CASCADE,
+    session_id   TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    action       TEXT NOT NULL CHECK (action IN ('macro', 'text')),
+    macro_id     TEXT REFERENCES macros(id) ON DELETE CASCADE,
+    send_text    TEXT NOT NULL DEFAULT '' CHECK (length(send_text) <= 4096),
+    append_enter INTEGER NOT NULL DEFAULT 0 CHECK (append_enter IN (0, 1)),
+    target       TEXT NOT NULL DEFAULT 'active' CHECK (target IN ('active', 'choose', 'window', 'all')),
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    modified_at  INTEGER NOT NULL,
+    CHECK ((action = 'macro' AND macro_id IS NOT NULL AND send_text = '') OR (action = 'text' AND macro_id IS NULL))
+) WITHOUT ROWID;
+INSERT INTO commands(id, label, folder_id, session_id, action, macro_id, send_text, append_enter, sort_order, created_at, modified_at)
+    SELECT id, label, '00000000-0000-4000-8000-000000000002', session_id, action, macro_id, send_text, append_enter, sort_order, created_at, modified_at
+    FROM macro_buttons;
+DROP TABLE macro_buttons;
+CREATE INDEX idx_commands_folder ON commands(folder_id);
+CREATE INDEX idx_commands_session ON commands(session_id);
+CREATE INDEX idx_commands_macro ON commands(macro_id);
+)sql");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -515,6 +555,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {14, "credential sets and the default session", applyV14},
         {15, "an id for this database's secrets", applyV15},
         {16, "how fast generated input is sent, per session", applyV16},
+        {17, "commands in folders", applyV17},
     };
     return migrations;
 }

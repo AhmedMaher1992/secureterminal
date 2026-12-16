@@ -47,7 +47,8 @@ active tab is one of its own, or none when it has no tab; tab order is per windo
 |---|---|
 | Opening a session | in the window it was opened from |
 | Shortcuts, command palette, menus | act on the window they are used in: its active tab and pane |
-| Button bar, session buttons | per window, for that window's active pane |
+| Button bars, session buttons | every window chooses the folders of commands it shows as bars; they act on its active pane and are stored with it ([commands](../productivity/commands.md)) |
+| Command Manager, command window | one per window, the same store and history; *All* in the command window means every window |
 | **Broadcast input** | one state for the application, shown as the red banner in **every** window. **Active Pane** and **Selected Panes** as before (the selection lists the panes of all windows). **Entire Workspace** becomes **This Window**: the panes of the window in which you type. Reaching all windows needs the separate mode **All Windows**. A window that is hidden behind another never receives input by surprise. |
 | Sessions dock | one per window, the same tree; changes show up everywhere |
 | SFTP and Port Forwarding docks | a browser or forwarding appears in the window that opened it. When that window closes while others are open, it **moves** to another window: transfers, rules and unsaved edits go on |

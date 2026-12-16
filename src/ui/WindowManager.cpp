@@ -3,6 +3,7 @@
 #include <QAbstractNativeEventFilter>
 #include <QApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QMessageBox>
 #include <QScreen>
 #include <QStyleHints>
@@ -16,6 +17,7 @@
 #include "common/Logger.h"
 #include "sessions/SessionManager.h"
 #include "ui/ActiveTerminal.h"
+#include "ui/CommandHistory.h"
 #include "ui/MainWindow.h"
 #include "ui/Preferences.h"
 #include "ui/TerminalTransfer.h"
@@ -64,6 +66,7 @@ WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_set
     m_controller->setTransferAutoDetect(options.zmodemAutoDetect);
     m_controller->setIdleMinutes(options.idleMinutes);
     m_controller->setRememberRecent(options.rememberRecent);
+    m_history = new CommandHistory(this);
     m_tray = new TrayController(*this);
     m_tray->setParent(this);
     m_tray->configure(options.minimizeToTray, options.closeToTray);
@@ -71,6 +74,7 @@ WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_set
         if (const MainWindow* w = window(id)) {
             state.geometry = w->saveGeometry().toBase64().toStdString();
             state.alwaysOnTop = w->alwaysOnTop();
+            state.buttonBars = w->buttonBars();
         }
     });
     connect(m_controller, &WorkspaceController::windowOpened, this, &WindowManager::onWindowOpened);
@@ -81,6 +85,7 @@ WindowManager::WindowManager(app::Settings& settings, MainWindow* first) : m_set
         // restoreGeometry() itself moves a window whose screen is gone onto one that exists.
         if (!state.geometry.empty()) w->restoreGeometry(QByteArray::fromBase64(QByteArray::fromStdString(state.geometry)));
         w->setAlwaysOnTop(state.alwaysOnTop);
+        if (state.buttonBars) w->setButtonBars(*state.buttonBars);
     });
     connect(m_controller, &WorkspaceController::activeWindowChanged, this, [this](WindowId id) {
         // A tab or pane moved there, or a session was opened there: that window comes to the front.
@@ -241,6 +246,10 @@ void WindowManager::onWindowClosed(WindowId id) {
     emit windowsChanged();
 }
 
+void WindowManager::applyCommandHistoryOption() {
+    m_history->setStored(m_settings.uiOptions().storeCommandHistory, QDir(m_controller->dataDirectory()).filePath(QStringLiteral("command-history.json")));
+}
+
 void WindowManager::clearRecent() {
     m_settings.setRecentClearedAt(QDateTime::currentMSecsSinceEpoch());
     m_settings.sync();
@@ -264,6 +273,7 @@ void WindowManager::applyOptions(const OptionsDialog::Values& values) {
     m_controller->setRememberRecent(values.ui.rememberRecent);
     if (!values.ui.rememberRecent) clearRecent();  // switched off: what was recorded goes, too
     m_tray->configure(values.ui.minimizeToTray, values.ui.closeToTray);
+    applyCommandHistoryOption();
     Preferences::instance().setDownloadFolder(values.ui.downloadFolder);
     Preferences::instance().setConfirmMultilinePaste(values.ui.confirmMultilinePaste);
     Preferences::instance().setTerminalPadding(values.ui.terminalPadding);

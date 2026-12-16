@@ -25,6 +25,7 @@ struct UiOptions {
     bool rememberRecent = true;       // File > Recent Connections; off: nothing is recorded and the list is empty
     bool minimizeToTray = false;      // minimised windows go to the notification area
     bool closeToTray = false;         // closing the last window hides it there; Exit ends the application
+    bool storeCommandHistory = false; // the command window's history is kept after exit, in a file only this user can open (Phase 16)
     QString remoteEditor;             // program for "Edit" in the SFTP browser (Phase 12); empty: the default text editor
 
     friend bool operator==(const UiOptions&, const UiOptions&) = default;

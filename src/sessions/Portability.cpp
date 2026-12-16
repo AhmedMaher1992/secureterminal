@@ -24,6 +24,9 @@ constexpr std::size_t kMaxMacros = 1000;
 
 QString q(const std::string& s) { return QString::fromStdString(s); }
 std::string u8(const QString& s) { return s.toStdString(); }
+bool hasControl(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
 
 std::string lowerAscii(std::string s) {
     for (char& c : s) {
@@ -475,6 +478,23 @@ Macro parseMacro(const QJsonObject& o) {
     return m;
 }
 
+// What a macro sends, step by step, for the preview of an import.
+std::string describeMacro(const Macro& m) {
+    std::string out;
+    for (const MacroStep& s : m.steps) {
+        switch (s.kind) {
+            case MacroStepKind::SendText: out += "Send" + std::string(s.appendEnter ? " (and Enter): " : ": ") + s.text; break;
+            case MacroStepKind::SendKey: out += "Key: " + s.text; break;
+            case MacroStepKind::WaitFor: out += "Wait for" + std::string(s.regex ? " (regular expression): " : ": ") + s.text; break;
+            case MacroStepKind::Pause: out += "Pause " + std::to_string(s.timeoutMs) + " ms"; break;
+            case MacroStepKind::SendCredential: out += "Send the saved password of the session"; break;
+            case MacroStepKind::Stop: out += "Stop"; break;
+        }
+        out += '\n';
+    }
+    return out;
+}
+
 QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessionIds) {
     const auto sessions = manager.listSessions();
     const auto folders = manager.listFolders();
@@ -534,6 +554,12 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
         for (const auto& m : macros.value()) macroById[m.id] = &m;
     }
     std::set<Id> usedMacros;
+    QJsonArray commandFolderArray;
+    std::map<Id, std::string> commandFolderById;
+    if (const auto list = manager.listCommandFolders(); list.ok()) {
+        for (const auto& f : list.value()) commandFolderById[f.id] = f.name;
+    }
+    std::set<Id> usedCommandFolders;
     QJsonArray buttonArray;
     if (buttons.ok()) {
         for (const auto& b : buttons.value()) {
@@ -548,7 +574,15 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
                 o["text"] = q(b.sendText);
                 o["appendEnter"] = b.appendEnter;
             }
+            o["target"] = toDb(b.target);  // format 5
+            o["folder"] = q(commandFolderById[b.folderId]);
+            usedCommandFolders.insert(b.folderId);
             buttonArray.append(o);
+        }
+    }
+    if (const auto list = manager.listCommandFolders(); list.ok()) {
+        for (const auto& f : list.value()) {
+            if (wanted.empty() || usedCommandFolders.count(f.id)) commandFolderArray.append(q(f.name));
         }
     }
     QJsonArray macroArray;
@@ -566,6 +600,7 @@ QByteArray exportSessions(SessionManager& manager, const std::vector<Id>& sessio
                            {"profiles", profileArray},
                            {"sessions", sessionArray},
                            {"macros", macroArray},
+                           {"commandFolders", commandFolderArray},
                            {"buttons", buttonArray}};
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
@@ -714,11 +749,26 @@ ParseResult parseExport(const QByteArray& json) {
             if (!macroNames.insert(lowerAscii(m.name)).second) throw Bad("duplicate macro name: " + m.name);
             b.macros.push_back(std::move(m));
         }
+        for (const QJsonValue& v : array(root, "commandFolders", kMaxCommandFolders)) {
+            if (!v.isString()) throw Bad("a command folder is not a text");
+            const std::string name = trimmed(u8(v.toString()));
+            if (name.empty() || name.size() > kMaxCommandName || hasControl(name)) throw Bad("a command folder has no usable name");
+            b.commandFolders.push_back(name);
+        }
+        int reduced = 0;
         for (const QJsonValue& v : array(root, "buttons", kMaxButtons)) {
             QJsonObject storage;
             const QJsonObject& o = object(v, "a button", storage);
             ImportBundle::ButtonEntry e;
-            e.button.label = str(o, "label", 64, true);
+            e.button.label = str(o, "label", kMaxCommandName, true);
+            e.folderName = trimmed(str(o, "folder", kMaxCommandName));
+            if (hasControl(e.folderName)) throw Bad("button \"" + e.button.label + "\": its folder has no usable name");
+            // An imported command never reaches several panes with one click: the user picks them the first time.
+            e.button.target = enumValue<CommandTarget>(o, "target", commandTargetFromDb, CommandTarget::Active);
+            if (e.button.target == CommandTarget::Window || e.button.target == CommandTarget::AllWindows) {
+                e.button.target = CommandTarget::Choose;
+                ++reduced;
+            }
             e.button.action = enumValue<ButtonAction>(o, "action", buttonActionFromDb, ButtonAction::SendText);
             if (const auto k = str(o, "session", 64); !k.empty()) {
                 if (!sessionKeys.count(k)) throw Bad("button \"" + e.button.label + "\" refers to a missing session");
@@ -733,8 +783,9 @@ ParseResult parseExport(const QByteArray& json) {
             b.buttons.push_back(std::move(e));
         }
         if (!b.macros.empty() || !b.buttons.empty()) {
-            b.notes.push_back("Macros and buttons send text to a terminal when you run them; review them before use.");
+            b.notes.push_back("Macros and commands send text to a terminal when you run them. Nothing runs now; select one below to see what it sends.");
         }
+        if (reduced > 0) b.notes.push_back(std::to_string(reduced) + " command(s) went to a whole window or to all windows. Here they ask for the panes.");
         out.bundle = std::move(b);
     } catch (const Bad& e) {
         out.error = e.what();
@@ -886,6 +937,7 @@ ImportPlan planImport(SessionManager& manager, const ImportBundle& bundle) {
         item.kind = ImportPlan::Kind::Macro;
         item.index = i;
         item.displayName = m.name;
+        item.detail = describeMacro(m);
         const auto issues = validate(m);
         const auto error = std::find_if(issues.begin(), issues.end(), [](const Issue& x) { return x.severity == Issue::Severity::Error; });
         if (error != issues.end()) {
@@ -923,7 +975,14 @@ ImportPlan planImport(SessionManager& manager, const ImportBundle& bundle) {
         ImportPlan::Item item;
         item.kind = ImportPlan::Kind::Button;
         item.index = i;
-        item.displayName = e.button.label + (e.sessionKey ? " (session button)" : " (global button)");
+        item.displayName = (e.folderName.empty() ? std::string() : e.folderName + "/") + e.button.label + (e.sessionKey ? " (session button)" : " (global button)");
+        if (e.macroName) {
+            const auto it = std::find_if(bundle.macros.begin(), bundle.macros.end(), [&](const Macro& m) { return lowerAscii(m.name) == lowerAscii(*e.macroName); });
+            item.detail = "Runs the macro \"" + *e.macroName + "\"" + (it != bundle.macros.end() ? ":\n" + describeMacro(*it) : " that is already here.");
+        } else {
+            item.detail = "Sends" + std::string(e.button.appendEnter ? " (and Enter)" : "") + ":\n" + e.button.sendText;
+        }
+        item.detail += e.button.target == CommandTarget::Active ? "\nTo the active pane." : "\nTo panes you choose each time.";
         MacroButton probe = e.button;
         if (e.macroName) probe.macroId = newId();  // a placeholder: the reference is resolved by name when applied
         const auto issues = validate(probe);
@@ -1098,6 +1157,11 @@ ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, co
         macroIdByName[lowerAscii(m.name)] = created.value().id;
         importedMacro[fileName] = created.value().id;
     }
+    // Folders of commands: by name; one that exists is used, a missing one is created when a command needs it.
+    std::map<std::string, Id> commandFolderByName;
+    if (const auto list = manager.listCommandFolders(); list.ok()) {
+        for (const auto& f : list.value()) commandFolderByName[lowerAscii(f.name)] = f.id;
+    }
     // Buttons: a session button only comes with its session (imported now); a macro button needs its macro.
     for (std::size_t i = 0; i < bundle.buttons.size(); ++i) {
         const auto* item = actionFor(ImportPlan::Kind::Button, i);
@@ -1108,6 +1172,14 @@ ImportReport applyImport(SessionManager& manager, const ImportBundle& bundle, co
         const auto& e = bundle.buttons[i];
         MacroButton b = e.button;
         b.id.clear();
+        b.folderId.clear();
+        if (!e.folderName.empty()) {
+            const std::string key = lowerAscii(e.folderName);
+            if (!commandFolderByName.count(key)) {
+                if (auto made = manager.createCommandFolder(e.folderName); made.ok()) commandFolderByName[key] = made.value().id;
+            }
+            if (commandFolderByName.count(key)) b.folderId = commandFolderByName[key];
+        }
         if (e.sessionKey) {
             if (!sessionIdByKey.count(*e.sessionKey)) {
                 ++report.skipped;  // its session was skipped (or failed): the button stays with the file

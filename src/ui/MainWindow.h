@@ -54,6 +54,8 @@ class SessionBrowser;
 class SftpBrowser;
 class SftpController;
 class ButtonBar;
+class CommandPanel;
+class CommandWindow;
 class ConnectBar;
 class ActiveSessionsPanel;
 class LockPanel;
@@ -106,7 +108,15 @@ public:
     [[nodiscard]] QAction* zmodemAutoDetectAction() const noexcept { return m_xferAutoDetect; }
     [[nodiscard]] QAction* action(ActionId id) const;
     /// The button bar (exists once a session manager is set).
+    /// The first button bar; it also runs commands for the Command Manager and is there when no bar is shown.
     [[nodiscard]] ButtonBar* buttonBar() const noexcept { return m_buttonBar; }
+    /// Folders of commands this window shows as bars, in order.
+    [[nodiscard]] std::vector<std::string> buttonBars() const;
+    void setButtonBars(const std::vector<std::string>& folders);
+    [[nodiscard]] CommandPanel* commandPanel() const noexcept { return m_commandPanel; }
+    [[nodiscard]] CommandWindow* commandWindow() const noexcept { return m_commandWindow; }
+    [[nodiscard]] QDockWidget* commandManagerDock() const noexcept { return m_commandDock; }
+    [[nodiscard]] QDockWidget* commandWindowDock() const noexcept { return m_commandWindowDock; }
     /// The main tool bar (Phase 12): New Tab, Quick Connect, SFTP, splits, Find.
     [[nodiscard]] QToolBar* mainToolBar() const noexcept { return m_mainToolBar; }
     [[nodiscard]] SessionBrowser* sessionBrowser() const noexcept { return m_browser; }
@@ -305,6 +315,17 @@ private:
 #endif
     QAction* m_xferAutoDetect = nullptr;
     ButtonBar* m_buttonBar = nullptr;
+    std::vector<ButtonBar*> m_moreBars;
+    [[nodiscard]] ButtonBar* makeButtonBar(const std::string& folder);
+    void showButtonBars(bool visible);
+    void chooseButtonBar(const std::string& folder, bool show);  // by the user: remembered for new windows
+    void buildCommandDocks();
+    /// The warning before something goes to several sessions, once a run. False: the user said no.
+    bool confirmBroadcast();
+    CommandPanel* m_commandPanel = nullptr;
+    QDockWidget* m_commandDock = nullptr;
+    CommandWindow* m_commandWindow = nullptr;
+    QDockWidget* m_commandWindowDock = nullptr;
     ConnectBar* m_connectBar = nullptr;
     ActiveSessionsPanel* m_activePanel = nullptr;
     QDockWidget* m_activeDock = nullptr;

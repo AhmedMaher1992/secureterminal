@@ -744,6 +744,10 @@ Result<std::vector<MacroButton>> SessionManager::listButtons() {
 }
 
 namespace {
+bool hasFolder(const std::vector<CommandFolder>& folders, const Id& id) {
+    return std::any_of(folders.begin(), folders.end(), [&](const CommandFolder& f) { return f.id == id; });
+}
+
 // The references of a button must exist (the foreign keys would refuse it too, with a less helpful message).
 std::optional<Error> missingButtonTarget(SessionRepository& sessions, MacroRepository& macros, const MacroButton& b) {
     if (b.sessionId && !sessions.get(*b.sessionId)) return makeError(ErrorCode::NotFound, "The session of this button no longer exists.");
@@ -758,7 +762,9 @@ Result<MacroButton> SessionManager::createButton(MacroButton b) {
     auto result = guarded([&]() -> Result<MacroButton> {
         Transaction tx(*m_db);
         if (auto missing = missingButtonTarget(*m_sessions, *m_macros, b)) return std::move(*missing);
-        if (m_buttons->count() >= static_cast<std::int64_t>(kMaxButtons)) return makeError(ErrorCode::Validation, "There can be at most 200 buttons.");
+        if (m_buttons->count() >= static_cast<std::int64_t>(kMaxButtons)) return makeError(ErrorCode::Validation, "There can be at most 2000 commands.");
+        if (b.folderId.empty()) b.folderId = defaultCommandFolder();
+        else if (!hasFolder(m_buttons->folders(), b.folderId)) return makeError(ErrorCode::NotFound, "The folder of this command no longer exists.");
         b.id = newId();
         b.sortOrder = m_buttons->nextSortOrder();
         b.createdAt = b.modifiedAt = m_clock();
@@ -779,6 +785,8 @@ Result<MacroButton> SessionManager::updateButton(MacroButton b) {
         const auto old = m_buttons->get(b.id);
         if (!old) return makeError(ErrorCode::NotFound, "The button no longer exists.");
         if (auto missing = missingButtonTarget(*m_sessions, *m_macros, b)) return std::move(*missing);
+        if (b.folderId.empty()) b.folderId = old->folderId;
+        else if (!hasFolder(m_buttons->folders(), b.folderId)) return makeError(ErrorCode::NotFound, "The folder of this command no longer exists.");
         b.createdAt = old->createdAt;
         b.modifiedAt = m_clock();
         m_buttons->update(b);
@@ -787,6 +795,141 @@ Result<MacroButton> SessionManager::updateButton(MacroButton b) {
     });
     if (result.ok()) notify(Change::Kind::Buttons);
     return result;
+}
+
+Id SessionManager::defaultCommandFolder() {
+    const auto folders = m_buttons->folders();
+    if (!folders.empty()) return folders.front().id;
+    CommandFolder f;
+    f.id = newId();
+    f.name = "Commands";
+    f.createdAt = f.modifiedAt = m_clock();
+    m_buttons->insertFolder(f);
+    return f.id;
+}
+
+Result<std::vector<CommandFolder>> SessionManager::listCommandFolders() {
+    return guarded([&]() -> Result<std::vector<CommandFolder>> { return m_buttons->folders(); });
+}
+
+namespace {
+std::string lowerAscii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+std::optional<Error> folderNameProblem(const std::vector<CommandFolder>& folders, const std::string& name, const std::optional<Id>& self) {
+    if (name.empty()) return makeError(ErrorCode::Validation, "A folder needs a name.");
+    if (name.size() > kMaxCommandName) return makeError(ErrorCode::Validation, "The name is too long (255 bytes at most).");
+    if (std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return makeError(ErrorCode::Validation, "The name contains control characters.");
+    const auto same = [&](const CommandFolder& f) { return lowerAscii(f.name) == lowerAscii(name) && (!self || f.id != *self); };
+    if (std::any_of(folders.begin(), folders.end(), same)) return makeError(ErrorCode::Duplicate, "A folder with this name exists already.");
+    return std::nullopt;
+}
+}  // namespace
+
+Result<CommandFolder> SessionManager::createCommandFolder(const std::string& rawName) {
+    auto result = guarded([&]() -> Result<CommandFolder> {
+        Transaction tx(*m_db);
+        const auto folders = m_buttons->folders();
+        CommandFolder f;
+        f.name = trimmed(rawName);
+        if (auto problem = folderNameProblem(folders, f.name, std::nullopt)) return std::move(*problem);
+        if (folders.size() >= kMaxCommandFolders) return makeError(ErrorCode::Validation, "There can be at most 100 folders.");
+        f.id = newId();
+        f.sortOrder = folders.empty() ? 0 : folders.back().sortOrder + 1;
+        f.createdAt = f.modifiedAt = m_clock();
+        m_buttons->insertFolder(f);
+        tx.commit();
+        return f;
+    });
+    if (result.ok()) notify(Change::Kind::Buttons);
+    return result;
+}
+
+Status SessionManager::renameCommandFolder(const Id& id, const std::string& rawName) {
+    auto status = guarded([&]() -> Status {
+        Transaction tx(*m_db);
+        const auto folders = m_buttons->folders();
+        const auto it = std::find_if(folders.begin(), folders.end(), [&](const CommandFolder& f) { return f.id == id; });
+        if (it == folders.end()) return makeError(ErrorCode::NotFound, "The folder no longer exists.");
+        CommandFolder f = *it;
+        f.name = trimmed(rawName);
+        if (auto problem = folderNameProblem(folders, f.name, id)) return std::move(*problem);
+        f.modifiedAt = m_clock();
+        (void)m_buttons->updateFolder(f);
+        tx.commit();
+        return Status();
+    });
+    if (status.ok()) notify(Change::Kind::Buttons);
+    return status;
+}
+
+Status SessionManager::deleteCommandFolder(const Id& id, const std::optional<Id>& keepIn) {
+    auto status = guarded([&]() -> Status {
+        Transaction tx(*m_db);
+        const auto folders = m_buttons->folders();
+        if (!hasFolder(folders, id)) return makeError(ErrorCode::NotFound, "The folder no longer exists.");
+        if (keepIn) {
+            if (*keepIn == id || !hasFolder(folders, *keepIn)) return makeError(ErrorCode::NotFound, "The folder for its commands no longer exists.");
+            std::int64_t next = m_buttons->nextSortOrder();
+            for (const MacroButton& b : m_buttons->loadAll()) {
+                if (b.folderId == id) m_buttons->place(b.id, *keepIn, next++);
+            }
+        }
+        (void)m_buttons->removeFolder(id);
+        tx.commit();
+        ST_INFO(kLog, "deleted command folder {}", id);
+        return Status();
+    });
+    if (status.ok()) notify(Change::Kind::Buttons);
+    return status;
+}
+
+Status SessionManager::orderCommandFolders(const std::vector<Id>& ids) {
+    auto status = guarded([&]() -> Status {
+        Transaction tx(*m_db);
+        auto folders = m_buttons->folders();
+        if (ids.size() != folders.size()) return makeError(ErrorCode::Validation, "The order must name every folder once.");
+        for (CommandFolder& f : folders) {
+            const auto at = std::find(ids.begin(), ids.end(), f.id);
+            if (at == ids.end()) return makeError(ErrorCode::Validation, "The order must name every folder once.");
+            f.sortOrder = at - ids.begin();
+            (void)m_buttons->updateFolder(f);
+        }
+        tx.commit();
+        return Status();
+    });
+    if (status.ok()) notify(Change::Kind::Buttons);
+    return status;
+}
+
+Status SessionManager::placeCommands(const std::vector<Id>& commands, const Id& folder, int index) {
+    auto status = guarded([&]() -> Status {
+        Transaction tx(*m_db);
+        if (!hasFolder(m_buttons->folders(), folder)) return makeError(ErrorCode::NotFound, "The folder no longer exists.");
+        const auto all = m_buttons->loadAll();
+        for (const Id& id : commands) {
+            if (std::none_of(all.begin(), all.end(), [&](const MacroButton& b) { return b.id == id; })) return makeError(ErrorCode::NotFound, "The command no longer exists.");
+        }
+        const auto moves = [&](const Id& id) { return std::find(commands.begin(), commands.end(), id) != commands.end(); };
+        std::vector<Id> order;
+        std::size_t at = std::size_t(-1);
+        int position = 0;
+        for (const MacroButton& b : all) {
+            if (b.folderId != folder) continue;
+            if (position++ == index) at = order.size();
+            if (!moves(b.id)) order.push_back(b.id);
+        }
+        order.insert(at == std::size_t(-1) ? order.end() : order.begin() + static_cast<std::ptrdiff_t>(at), commands.begin(), commands.end());
+        for (std::size_t i = 0; i < order.size(); ++i) m_buttons->place(order[i], folder, static_cast<std::int64_t>(i));
+        tx.commit();
+        return Status();
+    });
+    if (status.ok()) notify(Change::Kind::Buttons);
+    return status;
 }
 
 Status SessionManager::deleteButton(const Id& id) {

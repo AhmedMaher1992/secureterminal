@@ -452,6 +452,10 @@ set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLA
 st_add_test(test_send_queue st_ui st_sessions st_app st_conn st_xfer)
 set_tests_properties(test_send_queue PROPERTIES TIMEOUT 600)
 set_property(TEST test_send_queue APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+# Phase 16 part 4: commands.
+st_add_test(test_commands st_ui st_sessions st_app st_conn st_xfer st_storage st_platform_windows)
+set_tests_properties(test_commands PROPERTIES TIMEOUT 600)
+set_property(TEST test_commands APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 st_add_test(test_scratchpad st_ui st_sessions st_app st_platform_windows)
 set_tests_properties(test_scratchpad PROPERTIES TIMEOUT 600)
 set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
@@ -471,6 +475,7 @@ if(ST_HAVE_SSH)
     set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_send_queue APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_commands APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     # Phase 16: questions that open on their own while something is locked (SSH, SFTP, forwarding, transfers, logon).
     st_add_test(test_lock_questions st_ui st_sessions st_app st_conn st_xfer st_ssh st_sftp st_forwarding)
     target_compile_definitions(test_lock_questions PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")

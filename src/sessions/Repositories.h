@@ -159,6 +159,13 @@ public:
     bool remove(const Id& id);
     [[nodiscard]] std::int64_t nextSortOrder();
     [[nodiscard]] std::int64_t count();
+    /// Puts a command into a folder at a place; nothing else of it changes.
+    void place(const Id& command, const Id& folder, std::int64_t sortOrder);
+
+    [[nodiscard]] std::vector<CommandFolder> folders();  // ordered
+    void insertFolder(const CommandFolder& folder);
+    bool updateFolder(const CommandFolder& folder);
+    bool removeFolder(const Id& id);  // with its commands (CASCADE)
 
 private:
     storage::Database& m_db;

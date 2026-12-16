@@ -345,12 +345,31 @@ struct Macro {
     Timestamp modifiedAt = 0;
 };
 
-/// A button of the button bar. Global (no session) or shown only for panes of one saved session. It either runs a
-/// macro or sends a fixed string, always to the active pane; other panes only through an explicit target choice.
+/// Where a command goes (Phase 16, docs/productivity/commands.md). Anything beyond the active pane shows its targets first.
+enum class CommandTarget { Active, Choose, Window, AllWindows };
+[[nodiscard]] const char* toDb(CommandTarget v) noexcept;
+[[nodiscard]] std::optional<CommandTarget> commandTargetFromDb(const std::string& s) noexcept;
+
+/// A named group of commands; a folder can be shown as a button bar.
+struct CommandFolder {
+    Id id;
+    std::string name;
+    std::int64_t sortOrder = 0;
+    Timestamp createdAt = 0;
+    Timestamp modifiedAt = 0;
+};
+inline constexpr std::size_t kMaxCommandFolders = 100;
+/// The folder that holds what was the button bar until 1.1. It can be renamed and deleted like any other.
+inline constexpr const char* kButtonBarFolderId = "00000000-0000-4000-8000-000000000002";
+
+/// A command: a button of the button bar and an entry of the Command Manager (the same thing since Phase 16). Global (no
+/// session) or only for panes of one saved session. It either runs a macro or sends a text of one or more lines.
 enum class ButtonAction { RunMacro, SendText };
 struct MacroButton {
     Id id;
     std::string label;
+    Id folderId;                                     // empty when creating: the first folder
+    CommandTarget target = CommandTarget::Active;
     std::optional<Id> sessionId;  // nullopt: global
     ButtonAction action = ButtonAction::SendText;
     std::optional<Id> macroId;    // RunMacro only
@@ -360,7 +379,9 @@ struct MacroButton {
     Timestamp createdAt = 0;
     Timestamp modifiedAt = 0;
 };
-inline constexpr std::size_t kMaxButtons = 200;
+using Command = MacroButton;
+inline constexpr std::size_t kMaxButtons = 2000;
+inline constexpr std::size_t kMaxCommandName = 255;
 
 /// Key names a SendKey step accepts ("Enter", "Tab", "Escape", "Backspace", "Up", "Down", "Left", "Right", "Home",
 /// "End", "PageUp", "PageDown", "Insert", "Delete", "F1".."F12", "Ctrl+A".."Ctrl+Z", "Ctrl+[", "Ctrl+\\", "Ctrl+]").

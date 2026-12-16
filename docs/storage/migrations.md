@@ -26,7 +26,8 @@ never exposed.
 | `logon_actions` | Since v10 also used by Telnet, raw TCP and serial sessions (it keys on the session, not on `ssh_settings`) |
 | `macros` (v11) | Name (unique, NOCASE), description; configuration only |
 | `macro_steps` (v11) | Ordered steps (CASCADE with the macro); `kind` in text/key/wait/pause/credential/stop; credential, pause and stop rows hold no text (CHECK) |
-| `macro_buttons` (v11) | Label, optional `session_id` (CASCADE), action `macro` (with `macro_id`, CASCADE) or `text` (with `send_text`), CHECK that exactly one applies; sort order |
+| `command_folders` (v17) | Name (unique, NOCASE), order. The folder *Button Bar* has a fixed id |
+| `commands` (v17; `macro_buttons` in v11 to v16) | Folder (CASCADE), target `active`, `choose`, `window` or `all`, label, optional `session_id` (CASCADE), action `macro` (with `macro_id`, CASCADE) or `text` (with `send_text`), CHECK that exactly one applies; sort order |
 
 Indexes: `folders(parent_id)`, `sessions(folder_id)`, `sessions(modified_at)`, `sessions(last_used_at)`,
 `sessions(credential_ref)`, `sessions(profile_id)`, plus unique name indexes for folders, sessions and profiles. `loadAll` is four batched queries, never one per node.

@@ -142,6 +142,17 @@ public:
     [[nodiscard]] Result<MacroButton> updateButton(MacroButton edited);
     [[nodiscard]] Status deleteButton(const Id& id);
 
+    // ---- folders of commands (Phase 16, docs/productivity/commands.md). A command without a folder goes into the first one.
+    [[nodiscard]] Result<std::vector<CommandFolder>> listCommandFolders();
+    [[nodiscard]] Result<CommandFolder> createCommandFolder(const std::string& name);
+    [[nodiscard]] Status renameCommandFolder(const Id& id, const std::string& name);
+    /// `keepIn`: its commands move there first; without it they are deleted with the folder.
+    [[nodiscard]] Status deleteCommandFolder(const Id& id, const std::optional<Id>& keepIn);
+    /// Every folder, in the order they are to be shown.
+    [[nodiscard]] Status orderCommandFolders(const std::vector<Id>& ids);
+    /// Puts the commands into the folder, in this order, before the one at `index` (-1: at the end).
+    [[nodiscard]] Status placeCommands(const std::vector<Id>& commands, const Id& folder, int index = -1);
+
     // --- application settings
     [[nodiscard]] Result<ApplicationSettings> applicationSettings();
     [[nodiscard]] Status updateApplicationSettings(const ApplicationSettings& settings);
@@ -208,6 +219,8 @@ private:
     std::vector<Undo> m_undo;
     std::vector<std::string> m_heldRefs;  // secrets only the undo still needs
     void dropUndo();
+    /// The first folder; a new one when there is none (inside a transaction).
+    [[nodiscard]] Id defaultCommandFolder();
     /// Checks of a session against the database, inside a transaction: folder, profile, credential set, name.
     [[nodiscard]] std::optional<Error> checkReferences(const SavedSession& session, const std::optional<Id>& self);
     /// An SSH session without a user name of its own gets that of its credential set. A connection asks the set anyway

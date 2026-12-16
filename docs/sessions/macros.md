@@ -90,6 +90,9 @@ recognised keys become key steps; keys without a name (Alt+key, Ctrl+arrows) are
 
 ## Button bar
 
+Since 1.2 a button is a *command* in a folder, every folder can be a bar, and the Command Manager shows all of them:
+[commands](../productivity/commands.md). What follows holds for each bar.
+
 A tool bar (View toggle: Terminal > Macros > View: Button Bar) with the global buttons, then a separator and the
 buttons of the active pane's saved session. A button runs a macro or sends a fixed text (optionally with Enter) to the
 active pane. Right-click: Run on Several Panes..., Edit..., Delete. "+" adds a button or opens Manage Macros and

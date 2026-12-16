@@ -430,17 +430,17 @@ private slots:
         // Every row of every table of 1.0.0, read with the columns 1.0.0 had.
         std::map<std::string, std::string> columns;
         const auto rows = [&](Database& db, bool learn) {
-            QStringList out;
-            for (int t = 0;; ++t) {
-                const auto table = db.queryText("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN "
-                                                "('schema_version', 'workspace_snapshots', 'auto_start', 'recent_targets', 'credential_sets', "
-                                                "'session_defaults', 'database_identity') ORDER BY name LIMIT 1 OFFSET " + std::to_string(t));
+            for (int t = 0; learn; ++t) {
+                const auto table = db.queryText("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version' "
+                                                "ORDER BY name LIMIT 1 OFFSET " + std::to_string(t));
                 if (!table) break;
-                if (learn) {
-                    columns[*table] = db.queryText("SELECT group_concat('quote(' || name || ')', '||''|''||') FROM pragma_table_info('" + *table + "')").value_or("");
-                }
-                out << QString::fromStdString(*table + ": " + db.queryText("SELECT coalesce(group_concat(r, char(10)), '') FROM (SELECT " + columns[*table] +
-                                                                           " AS r FROM " + *table + " ORDER BY 1)").value_or("?"));
+                columns[*table] = db.queryText("SELECT group_concat('quote(' || name || ')', '||''|''||') FROM pragma_table_info('" + *table + "')").value_or("");
+            }
+            QStringList out;
+            for (const auto& [table, list] : columns) {
+                // Buttons are commands since schema 17.
+                const std::string now = !learn && table == "macro_buttons" ? "commands" : table;
+                out << QString::fromStdString(table + ": " + db.queryText("SELECT coalesce(group_concat(r, char(10)), '') FROM (SELECT " + list + " AS r FROM " + now + " ORDER BY 1)").value_or("?"));
             }
             return out;
         };
@@ -491,12 +491,13 @@ private slots:
         const auto rows = [&](Database& db, bool learn) {
             QStringList out;
             for (const char* table : {"sessions", "ssh_settings", "folders", "terminal_profiles", "credential_sets", "session_defaults", "database_identity",
-                                      "application_settings", "logon_actions", "macros", "macro_steps"}) {
+                                      "application_settings", "logon_actions", "macros", "macro_steps", "macro_buttons"}) {
+                const std::string now = !learn && std::string(table) == "macro_buttons" ? "commands" : table;  // since schema 17
                 if (learn) {
                     columns[table] = db.queryText(std::string("SELECT group_concat('quote(' || name || ')', '||''|''||') FROM pragma_table_info('") + table + "')").value_or("");
                 }
                 out << QString::fromStdString(std::string(table) + ": " + db.queryText("SELECT coalesce(group_concat(r, char(10)), '') FROM (SELECT " + columns[table] +
-                                                                                     " AS r FROM " + table + " ORDER BY 1)").value_or("?"));
+                                                                                     " AS r FROM " + now + " ORDER BY 1)").value_or("?"));
             }
             return out;
         };
@@ -504,6 +505,7 @@ private slots:
         {
             auto db = Database::open(path);
             QCOMPARE(migrate(*db, old).toVersion, 15);
+            db->exec("INSERT INTO macro_buttons(id, label, action, send_text, append_enter, sort_order, created_at, modified_at) VALUES ('" + st::sessions::newId() + "', 'uptime', 'text', 'uptime', 1, 3, 8, 9)");
             db->exec("INSERT INTO credential_sets(id, name, username, kind, always_ask, created_at, modified_at) VALUES ('" + set + "', 'ops', 'ops', 'password', 1, 1, 1)");
             db->exec("INSERT INTO sessions(id, name, protocol, tab_color, credential_set_id, created_at, modified_at) VALUES ('" + ssh + "', 'web', 'ssh', 'red', '" + set + "', 3, 4)");
             db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, "
@@ -519,6 +521,9 @@ private slots:
         QCOMPARE(r.toVersion, latestVersion());
         QCOMPARE(rows(*db, false), before);
         QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+        // Schema 17: the button is a command in the one folder there is, for the active pane.
+        QCOMPARE(db->queryInt("SELECT count(*) FROM commands c JOIN command_folders f ON f.id = c.folder_id WHERE f.name = 'Button Bar' AND c.target = 'active'").value_or(-1), std::int64_t(1));
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sqlite_master WHERE name = 'macro_buttons'").value_or(-1), std::int64_t(0));
         // Schema 16: no delay, and nothing to wait for.
         QCOMPARE(db->queryInt("SELECT count(*) FROM sessions WHERE send_char_delay_ms = 0 AND send_line_delay_ms = 0 AND send_prompt = '' AND "
                               "send_prompt_regex = 0 AND send_prompt_timeout_ms = 10000").value_or(-1), std::int64_t(2));

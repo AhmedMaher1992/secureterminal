@@ -56,7 +56,8 @@ private slots:
     void everyDialogWasDecided() {
         const QMap<QString, int> decided = {
             {QStringLiteral("app/main.cpp"), 2},          {QStringLiteral("ui/AboutDialog.cpp"), 2},       {QStringLiteral("ui/ButtonBar.cpp"), 1},         {QStringLiteral("ui/CredentialSetsDialog.cpp"), 4},
-            {QStringLiteral("ui/ForwardingView.cpp"), 3}, {QStringLiteral("ui/KeyGenDialog.cpp"), 3},      {QStringLiteral("ui/MacroDialogs.cpp"), 5},      {QStringLiteral("ui/MainWindow.cpp"), 47},
+            {QStringLiteral("ui/CommandPanel.cpp"), 3},
+            {QStringLiteral("ui/ForwardingView.cpp"), 3}, {QStringLiteral("ui/KeyGenDialog.cpp"), 3},      {QStringLiteral("ui/MacroDialogs.cpp"), 5},      {QStringLiteral("ui/MainWindow.cpp"), 48},
             {QStringLiteral("ui/OptionsDialog.cpp"), 2},  {QStringLiteral("ui/OpenSshImportDialog.cpp"), 2}, {QStringLiteral("ui/ProfilesDialog.cpp"), 4},  {QStringLiteral("ui/Question.cpp"), 3},
             {QStringLiteral("ui/RemoteEditor.cpp"), 2},   {QStringLiteral("ui/Scratchpad.cpp"), 4},        {QStringLiteral("ui/SessionBrowser.cpp"), 11},   {QStringLiteral("ui/SessionEditorDialog.cpp"), 4},
             {QStringLiteral("ui/SftpBrowser.cpp"), 10},   {QStringLiteral("ui/SnapshotDialogs.cpp"), 3},   {QStringLiteral("ui/SshDialogs.cpp"), 8},        {QStringLiteral("ui/TerminalTransfer.cpp"), 5},

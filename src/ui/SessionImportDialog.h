@@ -5,6 +5,7 @@
 #include "sessions/Portability.h"
 
 class QLabel;
+class QPlainTextEdit;
 class QTableWidget;
 
 namespace st::sessions {
@@ -22,6 +23,7 @@ public:
     SessionImportDialog(st::sessions::SessionManager& manager, st::sessions::ImportBundle bundle, QWidget* parent = nullptr);
 
     [[nodiscard]] QTableWidget* table() const noexcept { return m_table; }
+    [[nodiscard]] QPlainTextEdit* detail() const noexcept { return m_detail; }
     [[nodiscard]] const st::sessions::ImportPlan& plan() const noexcept { return m_plan; }
     /// Applies the plan as currently chosen (also bound to the Import button).
     st::sessions::ImportReport importNow();
@@ -33,6 +35,7 @@ private:
     st::sessions::ImportPlan m_plan;
     st::sessions::ImportReport m_report;
     QTableWidget* m_table = nullptr;
+    QPlainTextEdit* m_detail = nullptr;
     QLabel* m_summary = nullptr;
 };
 

@@ -1,7 +1,8 @@
 # Session export and import (Phase 9)
 
-File → Export Sessions writes a versioned JSON file (`"format": "securet-sessions", "version": 3`; version 2 adds Telnet, serial and raw TCP sessions, version 3 macros and
-buttons (see macros.md) and a file-local key per session; version 1 and 2 files are still read) with folders,
+File → Export Sessions writes a versioned JSON file (`"format": "securet-sessions", "version": 5`; version 2 adds Telnet, serial and raw TCP sessions, version 3 macros and
+buttons (see macros.md) and a file-local key per session, version 4 tab colours and credential sets by name, version 5 send delays and
+the folders and targets of [commands](../productivity/commands.md); older files are still read) with folders,
 sessions (including environment, startup command, logon actions, forwarding rules and jump chains) and terminal profiles
 (including highlighting rules). File → Import Sessions reads one, shows a preview, and writes only after **Import**.
 

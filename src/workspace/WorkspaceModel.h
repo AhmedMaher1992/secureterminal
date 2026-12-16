@@ -109,6 +109,7 @@ struct WindowSnapshot {
     std::vector<TabSnapshot> tabs;
     std::string geometry;      // opaque to the model: the window system's position data (base64); may be empty
     bool alwaysOnTop = false;
+    std::optional<std::vector<std::string>> buttonBars;  // ids of the command folders shown as bars; nullopt: not chosen
 
     WindowSnapshot() = default;
     // Move-only, like the tab trees in it, and says so (std::vector would claim to be copyable).

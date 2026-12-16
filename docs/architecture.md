@@ -166,6 +166,14 @@ controller's keyboard and paste routing), `ui/ButtonBar` (a tool bar of `MainWin
 button and macro commands) and `ui/MacroDialogs`. A runner writes only to its own pane; other panes are reached only
 through `TargetDialog`. Details and the security review: [sessions/macros.md](sessions/macros.md).
 
+## Commands and sending (Phase 16)
+
+`ui/SendQueue`, one per `ActiveTerminal`, is the only way for text that nobody types: paste, buttons, macros, commands, the command window.
+It paces, waits at password prompts and behind slow connections, and drops the rest when the pane is locked, its connection ends or a file
+transfer starts; callers cannot forget those rules because the queue asks before every write ([send queue](terminal/send-queue.md)).
+Buttons became commands in folders (schema v17): `ui/CommandPanel` (dock), one `ui/ButtonBar` per folder that a window shows,
+`ui/CommandWindow` with `ui/CommandHistory` ([commands](productivity/commands.md)).
+
 ## Several windows (Phase 15)
 
 `ui/WindowManager` owns what exists once (the workspace, SFTP and forwarding controllers, the list of terminal transfers)

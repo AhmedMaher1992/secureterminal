@@ -77,6 +77,8 @@ const char* stableKey(ActionId id) {
         case ActionId::SaveSnapshot: return "workspace.save-snapshot";
         case ActionId::ManageSnapshots: return "workspace.manage-snapshots";
         case ActionId::ToggleActiveSessions: return "view.active-sessions";
+        case ActionId::ToggleCommandManager: return "view.command-manager";
+        case ActionId::ToggleCommandWindow: return "view.command-window";
         case ActionId::LockSession: return "lock.session";
         case ActionId::LockWindow: return "lock.window";
         case ActionId::LockAll: return "lock.all";
@@ -149,6 +151,8 @@ std::vector<ActionDef> build() {
         {ActionId::SaveSnapshot, App, "Save Snapshot...", {}},
         {ActionId::ManageSnapshots, App, "Manage Snapshots...", {}},
         {ActionId::ToggleActiveSessions, App, "Active Sessions", {}},
+        {ActionId::ToggleCommandManager, App, "Command Manager", {}},
+        {ActionId::ToggleCommandWindow, App, "Command Window", {}},
         {ActionId::LockSession, App, "Lock Session...", {}},
         {ActionId::LockWindow, App, "Lock Window...", {}},
         {ActionId::LockAll, App, "Lock All Windows...", {}},

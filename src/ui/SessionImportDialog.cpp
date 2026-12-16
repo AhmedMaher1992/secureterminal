@@ -4,9 +4,11 @@
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 
 #include "sessions/SessionManager.h"
 
@@ -68,7 +70,19 @@ SessionImportDialog::SessionImportDialog(st::sessions::SessionManager& manager, 
             m_table->setItem(r, 3, new QTableWidgetItem(item.action == ImportPlan::Action::Import ? tr("Import") : tr("Skip")));
         }
     }
-    layout->addWidget(m_table, 1);
+    layout->addWidget(m_table, 3);
+    // Macros and commands are shown in full before they are accepted.
+    m_detail = new QPlainTextEdit(this);
+    m_detail->setObjectName(QStringLiteral("importDetail"));
+    m_detail->setAccessibleName(tr("What the selected macro or command sends"));
+    m_detail->setReadOnly(true);
+    m_detail->setTabChangesFocus(true);
+    m_detail->setPlaceholderText(tr("Select a macro or a command to see what it sends."));
+    m_detail->setVisible(std::any_of(m_plan.items.begin(), m_plan.items.end(), [](const ImportPlan::Item& i) { return !i.detail.empty(); }));
+    layout->addWidget(m_detail, 1);
+    connect(m_table, &QTableWidget::currentCellChanged, this, [this](int row) {
+        m_detail->setPlainText(row >= 0 ? QString::fromStdString(m_plan.items[static_cast<std::size_t>(row)].detail) : QString());
+    });
     QStringList notes;
     for (const auto& n : m_bundle.notes) notes << QString::fromStdString(n);
     m_summary->setText(tr("%1 new, %2 already there, %3 conflicts (skipped unless you choose \"Import as copy\"), %4 invalid. "

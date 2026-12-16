@@ -174,6 +174,11 @@ std::string toJson(const WorkspaceSnapshot& snapshot) {
         wo["tabs"] = tabs;
         if (!w.geometry.empty()) wo["geometry"] = QString::fromStdString(w.geometry);
         if (w.alwaysOnTop) wo["alwaysOnTop"] = true;
+        if (w.buttonBars) {
+            QJsonArray bars;
+            for (const auto& id : *w.buttonBars) bars.append(QString::fromStdString(id));
+            wo["buttonBars"] = bars;
+        }
         windows.append(wo);
     }
     o["windows"] = windows;
@@ -225,6 +230,13 @@ std::optional<WorkspaceSnapshot> workspaceFromJson(std::string_view text, std::s
         const QString geometry = wo.value("geometry").toString();
         if (geometry.size() <= kMaxGeometryChars) w.geometry = geometry.toStdString();
         w.alwaysOnTop = wo.value("alwaysOnTop").toBool(false);
+        if (const QJsonValue bars = wo.value("buttonBars"); bars.isArray() && bars.toArray().size() <= 100) {
+            std::vector<std::string> ids;
+            for (const QJsonValue& b : bars.toArray()) {
+                if (b.isString() && b.toString().size() == 36) ids.push_back(b.toString().toStdString());
+            }
+            w.buttonBars = std::move(ids);
+        }
         out.windows.push_back(std::move(w));
         return std::nullopt;
     };

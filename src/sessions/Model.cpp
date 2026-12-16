@@ -475,6 +475,23 @@ std::optional<MacroStepKind> macroStepFromDb(const std::string& s) noexcept {
     return std::nullopt;
 }
 
+const char* toDb(CommandTarget v) noexcept {
+    switch (v) {
+        case CommandTarget::Active: return "active";
+        case CommandTarget::Choose: return "choose";
+        case CommandTarget::Window: return "window";
+        case CommandTarget::AllWindows: return "all";
+    }
+    return "active";
+}
+
+std::optional<CommandTarget> commandTargetFromDb(const std::string& s) noexcept {
+    for (const CommandTarget t : {CommandTarget::Active, CommandTarget::Choose, CommandTarget::Window, CommandTarget::AllWindows}) {
+        if (s == toDb(t)) return t;
+    }
+    return std::nullopt;
+}
+
 const char* toDb(ButtonAction v) noexcept { return v == ButtonAction::RunMacro ? "macro" : "text"; }
 
 std::optional<ButtonAction> buttonActionFromDb(const std::string& s) noexcept {

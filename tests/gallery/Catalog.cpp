@@ -40,6 +40,8 @@
 #include "ui/CredentialSetsDialog.h"
 #include "ui/DelimitedImportDialog.h"
 #include "ui/ButtonBar.h"
+#include "ui/CommandPanel.h"
+#include "ui/CommandWindow.h"
 #include "ui/ConnectBar.h"
 #include "ui/ForwardingController.h"
 #include "ui/ForwardingView.h"
@@ -892,6 +894,84 @@ std::vector<Entry> entries() {
         env.window().action(st::ui::ActionId::ToggleActiveSessions)->trigger();
         settle(100);
     };
+    // Phase 16 part 4: commands.
+    const auto commandFolder = [](Env& env) {
+        for (const auto& f : env.manager().listCommandFolders().value()) {
+            if (f.name == "Network") return f.id;
+        }
+        const auto folder = env.manager().createCommandFolder("Network").value();
+        for (const auto& [label, text, target] :
+             {std::tuple{"show version", "show version", CommandTarget::Active}, {"save configuration", "copy running-config startup-config", CommandTarget::Choose},
+              {"uplink, two lines", "interface Gi0/1\nno shutdown", CommandTarget::Window}}) {
+            MacroButton b;
+            b.label = label;
+            b.sendText = text;
+            b.appendEnter = true;
+            b.folderId = folder.id;
+            b.target = target;
+            (void)env.manager().createButton(b);
+        }
+        return folder.id;
+    };
+    add(QStringLiteral("command-manager"), QStringLiteral("Command Manager dock: folders, commands and macros"), false, [commandFolder](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        (void)commandFolder(env);
+        if (env.window().commandManagerDock()->isHidden()) env.window().action(st::ui::ActionId::ToggleCommandManager)->trigger();
+        settle(500);
+        return env.window().commandManagerDock();
+    });
+    out.back().close = [](Env& env) {
+        env.window().action(st::ui::ActionId::ToggleCommandManager)->trigger();
+        settle(100);
+    };
+    add(QStringLiteral("two-button-bars"), QStringLiteral("Two folders of commands shown as button bars"), false, [commandFolder](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        env.window().setButtonBars({kButtonBarFolderId, commandFolder(env)});
+        settle(300);
+        return &env.window();
+    });
+    out.back().close = [](Env& env) {
+        env.window().setButtonBars({kButtonBarFolderId});
+        settle(100);
+    };
+    const auto openCommandWindow = [](Env& env) {
+        env.prepareWorkspace();
+        if (env.window().commandWindowDock()->isHidden()) env.window().action(st::ui::ActionId::ToggleCommandWindow)->trigger();
+        env.window().commandWindowDock()->raise();
+        auto* w = env.window().commandWindow();
+        w->editor()->setPlainText(QStringLiteral("interface GigabitEthernet0/1\ndescription uplink\nno shutdown"));
+        w->setTo(st::ui::CommandWindow::To::All);
+        settle(400);
+        return w;
+    };
+    const auto closeCommandWindow = [](Env& env) {
+        env.window().commandWindow()->setImmediate(false);
+        env.window().commandWindow()->setTo(st::ui::CommandWindow::To::Active);
+        env.window().action(st::ui::ActionId::ToggleCommandWindow)->trigger();
+        settle(100);
+    };
+    add(QStringLiteral("command-window"), QStringLiteral("Command Window: three lines for every session"), false, [openCommandWindow](Env& env) -> QWidget* {
+        (void)openCommandWindow(env);
+        return env.window().commandWindowDock();
+    });
+    out.back().close = closeCommandWindow;
+    add(QStringLiteral("command-window-keys"), QStringLiteral("Command Window: every key goes out at once"), false, [openCommandWindow](Env& env) -> QWidget* {
+        auto* w = openCommandWindow(env);
+        w->confirmSeveral = [](int) { return true; };
+        env.window().activateWindow();
+        w->setImmediate(true);
+        settle(200);
+        return &env.window();
+    });
+    out.back().close = closeCommandWindow;
+    add(QStringLiteral("command-targets"), QStringLiteral("A command for this window: its targets and the broadcast warning"), true, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        MacroButton b;
+        b.label = "uplink";
+        b.sendText = "show interfaces status";
+        b.target = CommandTarget::AllWindows;
+        return modal([&env, b] { env.window().buttonBar()->trigger(b); });
+    });
     const auto credentialSet = [](Env& env) {
         if (const auto sets = env.manager().listCredentialSets(); sets.ok() && !sets.value().empty()) return sets.value().front();
         st::sessions::CredentialSet set;

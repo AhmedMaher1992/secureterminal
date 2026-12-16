@@ -21,6 +21,8 @@ constexpr auto kRecent = "recent/enabled";
 constexpr auto kRecentCleared = "recent/clearedAt";
 constexpr auto kTrayMinimize = "window/minimizeToTray";
 constexpr auto kTrayClose = "window/closeToTray";
+constexpr auto kStoreCommands = "ui/storeCommandHistory";
+constexpr auto kButtonBars = "ui/buttonBars";
 constexpr auto kIdleMinutes = "tabs/idleMinutes";
 }  // namespace
 
@@ -64,6 +66,7 @@ UiOptions Settings::uiOptions() const {
     o.rememberRecent = m_settings.value(kRecent, o.rememberRecent).toBool();
     o.minimizeToTray = m_settings.value(kTrayMinimize, o.minimizeToTray).toBool();
     o.closeToTray = m_settings.value(kTrayClose, o.closeToTray).toBool();
+    o.storeCommandHistory = m_settings.value(kStoreCommands, o.storeCommandHistory).toBool();
     const int idle = m_settings.value(kIdleMinutes, o.idleMinutes).toInt(&ok);
     if (ok && idle >= 0 && idle <= 24 * 60) o.idleMinutes = idle;
     return o;
@@ -84,10 +87,16 @@ void Settings::setUiOptions(const UiOptions& o) {
     m_settings.setValue(kRecent, o.rememberRecent);
     m_settings.setValue(kTrayMinimize, o.minimizeToTray);
     m_settings.setValue(kTrayClose, o.closeToTray);
+    m_settings.setValue(kStoreCommands, o.storeCommandHistory);
     m_settings.setValue(kIdleMinutes, o.idleMinutes);
 }
 
 void Settings::setButtonBarVisible(bool visible) { m_settings.setValue(kButtonBar, visible); }
+void Settings::setStoreCommandHistory(bool on) { m_settings.setValue(kStoreCommands, on); }
+std::optional<QStringList> Settings::buttonBars() const {
+    return m_settings.contains(kButtonBars) ? std::optional(m_settings.value(kButtonBars).toStringList()) : std::nullopt;
+}
+void Settings::setButtonBars(const QStringList& folders) { m_settings.setValue(kButtonBars, folders); }
 void Settings::setConnectBarVisible(bool visible) { m_settings.setValue(kConnectBar, visible); }
 qint64 Settings::recentClearedAt() const { return m_settings.value(kRecentCleared, 0).toLongLong(); }
 void Settings::setRecentClearedAt(qint64 when) { m_settings.setValue(kRecentCleared, when); }

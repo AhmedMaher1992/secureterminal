@@ -10,8 +10,17 @@ copy of the old one next to it. Sessions exported by 1.2 cannot be imported by 1
 * **Delays for slow devices**: per session, a delay after every character or line, or wait for a prompt before the next line. They
   apply to everything that is sent for you (paste, buttons, macros), never to what you type. A bar shows the progress and has *Cancel*.
 
+* **Command Manager**: your buttons and macros in folders, in a panel with a filter. A command is a text of one or more lines, or a macro.
+* **Several button bars**: every folder can be a bar, and each window has its own choice.
+* **Targets**: a command can go to the pane in front, to panes you choose, to this window or to all windows. Beyond the pane in front, the list
+  of targets is always shown first.
+* **Command window**: write several lines, look at them, and send the selection, the line or everything to one or many sessions. With a
+  history (in memory only unless you choose otherwise) and a mode that sends every key at once, which is clearly marked.
+
 ### Changed
 
+* Buttons from 1.1 are commands now, in the folder *Button Bar*. Nothing about them changes.
+* Importing a file shows what every macro and command in it would send.
 * Text that is being sent stops at once when the session is locked, disconnected, or a file transfer starts in it. The rest is thrown away
   and reported, and never sent later. Keys typed meanwhile wait for the end of the line that is being sent. If the session asks for a password in
   the middle of a paste, the rest waits until it has been answered.

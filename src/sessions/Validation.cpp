@@ -363,6 +363,11 @@ static bool hasControlExceptTab(const std::string& s) {
     return std::any_of(s.begin(), s.end(), [](unsigned char c) { return (c < 0x20 && c != 0x09) || c == 0x7f; });
 }
 
+// The text of a command may have several lines; each line end is sent as Enter.
+static bool hasControlExceptTabAndLineEnd(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return (c < 0x20 && c != 0x09 && c != 0x0a && c != 0x0d) || c == 0x7f; });
+}
+
 std::vector<Issue> validate(const Macro& m) {
     std::vector<Issue> out;
     checkName(out, "name", m.name, "Macro");
@@ -412,9 +417,10 @@ std::vector<Issue> validate(const Macro& m) {
 std::vector<Issue> validate(const MacroButton& b) {
     std::vector<Issue> out;
     const std::string label = trimmed(b.label);
-    if (label.empty()) error(out, "label", "A button needs a label");
-    else if (label.size() > 64) error(out, "label", "The label is too long (64 bytes at most)");
-    else if (hasControl(label)) error(out, "label", "The label contains control characters");
+    if (label.empty()) error(out, "label", "A command needs a name");
+    else if (label.size() > kMaxCommandName) error(out, "label", "The name is too long (255 bytes at most)");
+    else if (hasControl(label)) error(out, "label", "The name contains control characters");
+    if (!b.folderId.empty() && !isValidId(b.folderId)) error(out, "folderId", "The command refers to an invalid folder");
     if (b.sessionId && !isValidId(*b.sessionId)) error(out, "sessionId", "The button refers to an invalid session");
     if (b.action == ButtonAction::RunMacro) {
         if (!b.macroId || !isValidId(*b.macroId)) error(out, "macroId", "Choose the macro the button runs");
@@ -423,7 +429,7 @@ std::vector<Issue> validate(const MacroButton& b) {
         if (b.macroId) error(out, "macroId", "A text button runs no macro");
         if (b.sendText.empty()) error(out, "sendText", "The text to send is empty");
         else if (b.sendText.size() > kMaxMacroText) error(out, "sendText", "The text is too long (4096 bytes at most)");
-        else if (hasControlExceptTab(b.sendText)) error(out, "sendText", "The text contains control characters");
+        else if (hasControlExceptTabAndLineEnd(b.sendText)) error(out, "sendText", "The text contains control characters");
     }
     return out;
 }
