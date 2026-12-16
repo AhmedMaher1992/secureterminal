@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
+#include <functional>
 #include <memory>
 
 #include "security/SecureString.h"
@@ -38,6 +40,8 @@ class StreamTransport;
 
 namespace st::ui {
 
+class OutputCapture;
+
 class TerminalView;
 class TerminalTransfer;
 
@@ -70,6 +74,15 @@ public:
     /// The same question without consequences, for what looks again and again (the send queue). Asking must not count as the
     /// beginning of an answer: right after an answer was sent the prompt is still on the line of the cursor.
     [[nodiscard]] bool showsSecretPrompt() const;
+    /// "Receive into File" (docs/terminal/text-files.md): what the remote side shows goes into a file until it is stopped.
+    void startCapture(const QString& path, bool plain);
+    void stopCapture(const QString& why = {});
+    [[nodiscard]] bool capturing() const noexcept { return m_capture != nullptr; }
+    /// For the bar: how much was written, or how it ended until dismissCapture(); empty: nothing to show.
+    [[nodiscard]] QString captureText() const;
+    void dismissCapture();
+    /// What is sent when nothing was sent for a while (docs/terminal/anti-idle.md). `held`: a macro or logon actions run.
+    void setAntiIdle(const st::sessions::AntiIdle& settings, std::function<bool()> held);
     /// Keys of the user: in the middle of a line that is being sent they wait for its end.
     void sendTyped(const QByteArray& bytes);
     /// File transfers (X/Y/ZMODEM) over the current connection.
@@ -118,6 +131,7 @@ signals:
     void statusChanged(st::workspace::PaneStatus status);
     void titleChanged(const QString& title);  // from the terminal (OSC 0/2), only when it really changed
     void focused();                            // the view received keyboard focus
+    void captureChanged();
     void cleanExit();                          // a local shell exited with code 0
     void loggingStarted(const QString& path);  // the profile's automatic logging started
     void loggingFailed(const QString& message);
@@ -143,6 +157,13 @@ private:
     std::unique_ptr<st::terminal::TerminalSession> m_session;
     std::unique_ptr<TerminalTransfer> m_transfer;  // X/Y/ZMODEM over this terminal's connection
     std::unique_ptr<SendQueue> m_send;
+    OutputCapture* m_capture = nullptr;  // owned by the application: it finishes its file even when the pane is gone
+    QString m_captureNotice;
+    QTimer m_captureTick;
+    QTimer m_idle;
+    QByteArray m_idleText;
+    std::function<bool()> m_idleHeld;
+    void sendAgainstIdle();
     std::function<std::optional<QString>()> m_sendRefusal;
     std::unique_ptr<st::terminal::TerminalTransport> m_transport;
     QPointer<TerminalView> m_view;  // normally parented to the workspace view; deleted by us first

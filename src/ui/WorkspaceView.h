@@ -99,6 +99,10 @@ public:
     /// The pane's macro: progress with Cancel while it runs, the reason when it stopped early (hidden after success).
     void setMacroRunner(MacroRunner* runner);
     void setSendQueue(SendQueue* queue);
+    /// "Receiving into ..." with Stop, and how it ended (docs/terminal/text-files.md).
+    void setCapture(ActiveTerminal* terminal);
+    [[nodiscard]] QWidget* captureBar() const noexcept { return m_captureBar; }
+    [[nodiscard]] QPushButton* captureStop() const noexcept { return m_captureStop; }
     [[nodiscard]] QWidget* macroBar() const noexcept { return m_macroBar; }
     [[nodiscard]] QLabel* macroText() const noexcept { return m_macroText; }
     [[nodiscard]] QPushButton* macroCancel() const noexcept { return m_macroCancel; }
@@ -150,6 +154,11 @@ private:
     QLabel* m_macroText = nullptr;
     QPushButton* m_macroCancel = nullptr;
     QPointer<MacroRunner> m_macroRunner;
+    QWidget* m_captureBar = nullptr;
+    QLabel* m_captureText = nullptr;
+    QPushButton* m_captureStop = nullptr;
+    QPointer<ActiveTerminal> m_captureOf;
+    void refreshCapture();
     QWidget* m_sendBar = nullptr;
     QLabel* m_sendText = nullptr;
     QPushButton* m_sendCancel = nullptr;

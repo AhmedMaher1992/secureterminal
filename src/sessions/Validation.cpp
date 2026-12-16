@@ -1,3 +1,4 @@
+#include "sessions/Escapes.h"
 #include "sessions/Validation.h"
 
 #include <algorithm>
@@ -190,6 +191,15 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
         error(out, "profileId", "Invalid terminal profile reference");
     }
 
+    if (const AntiIdle& a = s.antiIdle; a.seconds < AntiIdle::kMinSeconds || a.seconds > AntiIdle::kMaxSeconds) {
+        error(out, "antiIdle", "The time without input must be 10-86400 s");
+    } else if (a.text.size() > AntiIdle::kMaxTextBytes) {
+        error(out, "antiIdle", "The text against being logged out is too long (255 bytes at most)");
+    } else if (const auto r = unescape(a.text); !r.bytes) {
+        error(out, "antiIdle", "Text against being logged out: " + r.error);
+    } else if (a.enabled && r.bytes->empty()) {
+        error(out, "antiIdle", "There is no text to send against being logged out");
+    }
     if (const SendPacing& p = s.sendPacing; p.charDelayMs < 0 || p.charDelayMs > SendPacing::kMaxCharDelayMs || p.lineDelayMs < 0 ||
                                             p.lineDelayMs > SendPacing::kMaxLineDelayMs) {
         error(out, "sendPacing", "The delay per character must be 0-1000 ms, per line 0-60000 ms");

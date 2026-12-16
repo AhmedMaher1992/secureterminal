@@ -57,6 +57,10 @@ const char* stableKey(ActionId id) {
         case ActionId::TransferReceiveXmodem: return "transfer.receive-xmodem";
         case ActionId::TransferSendXmodem: return "transfer.send-xmodem";
         case ActionId::TransferCancel: return "transfer.cancel";
+        case ActionId::SendTextFile: return "transfer.send-text";
+        case ActionId::SendBinaryFile: return "transfer.send-binary";
+        case ActionId::ReceiveIntoFile: return "transfer.receive-text";
+        case ActionId::StopReceivingIntoFile: return "transfer.stop-receive-text";
         case ActionId::MacroRecord: return "macro.record";
         case ActionId::MacroStopRecording: return "macro.stop-recording";
         case ActionId::MacroCancel: return "macro.cancel";
@@ -131,6 +135,10 @@ std::vector<ActionDef> build() {
         {ActionId::TransferReceiveXmodem, Ses, "Transfer: Receive a File with XMODEM...", {}},
         {ActionId::TransferSendXmodem, Ses, "Transfer: Send a File with XMODEM...", {}},
         {ActionId::TransferCancel, Ses, "Transfer: Cancel", {}},
+        {ActionId::SendTextFile, Ses, "Transfer: Send Text File...", {}},
+        {ActionId::SendBinaryFile, Ses, "Transfer: Send Binary File...", {}},
+        {ActionId::ReceiveIntoFile, Ses, "Transfer: Receive into File...", {}},
+        {ActionId::StopReceivingIntoFile, Ses, "Transfer: Stop Receiving into File", {}},
         {ActionId::MacroRecord, Ses, "Macros: Start Recording", {}},
         {ActionId::MacroStopRecording, Ses, "Macros: Stop Recording and Review...", {}},
         {ActionId::MacroCancel, Ses, "Macros: Cancel the Running Macro", {}},

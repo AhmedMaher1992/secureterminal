@@ -140,3 +140,19 @@ Decided on the way:
   steps of macros.
 * The history is for the whole program and in memory. Switched on, it is a file only the user can open, never the database. What was sent while one
   of its targets asked for a password is not in it.
+
+## Part 5: files in and out (B4), anti-idle (B8)
+
+Design: [text files](terminal/text-files.md), [anti-idle](terminal/anti-idle.md); for users: [Sending text to a session](user/sending.md). Files go through the send
+queue, so every rule of Part 3 holds for them. Receiving takes the output behind the transfer filter and before the terminal, so neither transfers nor the
+program's own messages are in the file. `test_text_files` (34 tests), and the fuzz target `fuzz_escapes` for the text with escapes.
+
+| | Target | Measured (Release) |
+|---|---|---|
+| F1 | a text file of 100 MB: no gap of the event loop above 50 ms, at most 2 MB in memory | gap 5 to 11 ms, 320 KB, 6.1 s |
+| F2 | 20 MB with all 256 values over raw TCP and Telnet: every byte arrives | equal SHA-256 for both |
+| F3 | receiving 100 MB: complete, no gap above 50 ms | equal SHA-256, 17 to 19 ms |
+| A1 | anti-idle: sent N to N + 1 seconds after the last input, never earlier | met: 1 s in the test, and 10 s through a session's setting |
+
+Found on the way: a line end the user had chosen (CR LF) was changed back by the connection's own setting for Enter. Chosen line ends arrive exactly now;
+*Enter* still follows that setting.

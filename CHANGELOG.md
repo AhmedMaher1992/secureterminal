@@ -17,6 +17,11 @@ copy of the old one next to it. Sessions exported by 1.2 cannot be imported by 1
 * **Command window**: write several lines, look at them, and send the selection, the line or everything to one or many sessions. With a
   history (in memory only unless you choose otherwise) and a mode that sends every key at once, which is clearly marked.
 
+* **Text files**: type a text file into a session, with a preview, a choice of line ends and the delays of the session; send a binary file byte
+  for byte; write everything a session shows into a file until you stop it.
+* **Against being logged out**: per session, send a text of your choice when nothing was sent for a while. Off by default, never at a
+  password prompt, and switched off in imported sessions.
+
 ### Changed
 
 * Buttons from 1.1 are commands now, in the folder *Button Bar*. Nothing about them changes.

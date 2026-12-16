@@ -22,6 +22,7 @@ class SessionManager;
 namespace st::ui {
 
 class SendPacingEditor;
+class AntiIdleEditor;
 
 /// Sessions > Edit Several Sessions...: the same setting for many saved sessions (docs/sessions/session-manager.md). Only
 /// checked settings are written; every change is listed before anything is stored, and all of it is one step that can be
@@ -79,6 +80,7 @@ private:
     QLineEdit* m_sftpStart = nullptr;
     QComboBox* m_baud = nullptr;
     SendPacingEditor* m_sending = nullptr;
+    AntiIdleEditor* m_antiIdle = nullptr;
     QTableWidget* m_preview = nullptr;
     QLabel* m_summary = nullptr;
     QLabel* m_problem = nullptr;

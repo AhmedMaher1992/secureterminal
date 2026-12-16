@@ -72,6 +72,8 @@ add_library(st_platform_windows STATIC
     platform/windows/EditorLauncher.cpp
     platform/windows/EditorLauncher.h
     platform/windows/PrivateFile.cpp
+    platform/windows/BlockingIo.cpp
+    platform/windows/BlockingIo.h
     platform/windows/PrivateFile.h
     platform/windows/PuttyRegistry.cpp
     platform/windows/PuttyRegistry.h
@@ -304,6 +306,8 @@ st_apply_compiler_settings(st_storage)
 add_library(st_sessions STATIC
     sessions/Model.cpp
     sessions/MacroRepository.cpp
+    sessions/Escapes.cpp
+    sessions/Escapes.h
     sessions/Model.h
     sessions/Portability.cpp
     sessions/Portability.h
@@ -396,6 +400,12 @@ add_library(st_ui STATIC
     ui/SendQueue.cpp
     ui/SendQueue.h
     ui/SendPacingEditor.cpp
+    ui/AntiIdleEditor.cpp
+    ui/AntiIdleEditor.h
+    ui/TextFileIo.cpp
+    ui/TextFileIo.h
+    ui/TextFileDialogs.cpp
+    ui/TextFileDialogs.h
     ui/SendPacingEditor.h
     ui/Question.cpp
     ui/Question.h

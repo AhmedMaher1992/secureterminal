@@ -24,7 +24,7 @@ enum class ActionId {
     Copy, Paste, SelectAll, Find, CommandPalette, StartLogging, PauseLogging, StopLogging, ToggleBroadcast,
     SerialToggleDtr, SerialToggleRts, SerialSendBreak,
     TransferReceiveZmodem, TransferSendZmodem, TransferReceiveYmodem, TransferSendYmodem, TransferReceiveXmodem, TransferSendXmodem,
-    TransferCancel,
+    TransferCancel, SendTextFile, SendBinaryFile, ReceiveIntoFile, StopReceivingIntoFile,
     MacroRecord, MacroStopRecording, MacroCancel, MacroManage, ToggleButtonBar,
     NewWindow, CloseWindow, MoveTabToNewWindow, MovePaneToNewTab, MovePaneToNewWindow, CloneTab, CloneSplit, CloneWindow,
     FullScreen, AlwaysOnTop, FocusConnectBar, ToggleConnectBar, SaveSnapshot, ManageSnapshots, ToggleActiveSessions, ToggleCommandManager, ToggleCommandWindow,

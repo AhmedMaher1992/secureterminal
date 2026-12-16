@@ -46,6 +46,7 @@ namespace st::ui {
 class ActiveTerminal;
 class Scratchpad;
 class ReconnectScheduler;
+struct FileSendOptions;
 class LogonRunner;
 class MacroRunner;
 class MacroRecorder;
@@ -295,6 +296,11 @@ public:
         bool atSecretPrompt = false;  // a target asked for a password or code at that moment: never goes into a history
     };
     SendReport sendText(const QString& text, const QString& what, const std::vector<st::workspace::PaneId>& targets);
+    /// A text or binary file into one pane, through its send queue (docs/terminal/text-files.md). False: refused, with a message.
+    bool sendFile(st::workspace::PaneId pane, const QString& path, const FileSendOptions& options);
+    /// What the pane shows goes into a file until stopCapture(), the end of the connection or of the pane.
+    bool startCapture(st::workspace::PaneId pane, const QString& path, bool plain);
+    void stopCapture(st::workspace::PaneId pane);
     /// Connected, not locked, and no file transfer owns it.
     [[nodiscard]] bool canSendTo(st::workspace::PaneId pane) const;
     /// The panes of the tabs that are in front, in every window that is not minimised; only those canSendTo() allows.
@@ -441,6 +447,7 @@ private:
     void launchNow(st::workspace::PaneId pane);
     std::optional<st::workspace::PaneId> openUnsaved(std::string title, Origin origin, Placement placement);
     /// Through the pane's send queue. `answersPrompt`: the user pasted into this very pane.
+    [[nodiscard]] st::sessions::AntiIdle antiIdle(st::workspace::PaneId pane) const;
     void pasteInto(st::workspace::PaneId pane, const QString& text, bool answersPrompt);
     CleartextSecretConfirmation m_confirmCleartextSecret;
     TerminalTransferDialogs m_transferDialogs;

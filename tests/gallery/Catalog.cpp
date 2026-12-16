@@ -42,6 +42,7 @@
 #include "ui/ButtonBar.h"
 #include "ui/CommandPanel.h"
 #include "ui/CommandWindow.h"
+#include "ui/TextFileDialogs.h"
 #include "ui/ConnectBar.h"
 #include "ui/ForwardingController.h"
 #include "ui/ForwardingView.h"
@@ -972,6 +973,37 @@ std::vector<Entry> entries() {
         b.target = CommandTarget::AllWindows;
         return modal([&env, b] { env.window().buttonBar()->trigger(b); });
     });
+    // Phase 16 part 5: text files.
+    add(QStringLiteral("send-text-file"), QStringLiteral("File Transfer > Send Text File...: what is about to be typed"), true, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        const QString path = env.dir() + QStringLiteral("/switch-config.txt");
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly)) f.write("configure terminal\ninterface GigabitEthernet0/1\n description uplink\n no shutdown\nend\nwrite memory\n");
+        f.close();
+        return modal([&env, path] {
+            st::ui::SendFileDialog d(path, QStringLiteral("core-switch-1"), {}, &env.window());
+            d.exec();
+        });
+    });
+    add(QStringLiteral("receive-into-file"), QStringLiteral("File Transfer > Receive into File..."), true, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        return modal([&env] {
+            st::ui::ReceiveFileDialog d(env.dir() + QStringLiteral("/core-switch-1.txt"), QStringLiteral("core-switch-1"), &env.window());
+            d.exec();
+        });
+    });
+    add(QStringLiteral("receiving-bar"), QStringLiteral("A pane whose output goes into a file"), false, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        auto& c = env.window().controller();
+        if (!c.startCapture(c.workspace().activePane(), env.dir() + QStringLiteral("/output.txt"), true)) return nullptr;
+        settle(700);
+        return &env.window();
+    });
+    out.back().close = [](Env& env) {
+        auto& c = env.window().controller();
+        c.stopCapture(c.workspace().activePane());
+        settle(300);
+    };
     const auto credentialSet = [](Env& env) {
         if (const auto sets = env.manager().listCredentialSets(); sets.ok() && !sets.value().empty()) return sets.value().front();
         st::sessions::CredentialSet set;

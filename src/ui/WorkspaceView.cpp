@@ -210,6 +210,24 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     connect(&m_sendDelay, &QTimer::timeout, this, &PaneFrame::refreshSend);
     m_sendBar->hide();
     layout->addWidget(m_sendBar);
+    m_captureBar = new QWidget(this);
+    m_captureBar->setObjectName(QStringLiteral("captureBar"));
+    auto* captureLayout = new QHBoxLayout(m_captureBar);
+    captureLayout->setContentsMargins(6, 2, 6, 2);
+    m_captureText = new QLabel(m_captureBar);
+    m_captureText->setTextFormat(Qt::PlainText);
+    m_captureText->setWordWrap(true);
+    m_captureStop = new QPushButton(tr("Stop"), m_captureBar);
+    m_captureStop->setObjectName(QStringLiteral("captureStop"));
+    captureLayout->addWidget(m_captureText, 1);
+    captureLayout->addWidget(m_captureStop);
+    connect(m_captureStop, &QPushButton::clicked, this, [this] {
+        if (!m_captureOf) return;
+        if (m_captureOf->capturing()) m_captureOf->stopCapture();
+        else m_captureOf->dismissCapture();
+    });
+    m_captureBar->hide();
+    layout->addWidget(m_captureBar);
     m_recordBar = new QWidget(this);
     m_recordBar->setObjectName(QStringLiteral("recordBar"));
     m_recordBar->setAutoFillBackground(true);
@@ -366,6 +384,23 @@ void PaneFrame::setSendQueue(SendQueue* queue) {
     refreshSend();
 }
 
+void PaneFrame::setCapture(ActiveTerminal* terminal) {
+    if (m_captureOf != terminal) {
+        if (m_captureOf) disconnect(m_captureOf, &ActiveTerminal::captureChanged, this, &PaneFrame::refreshCapture);
+        m_captureOf = terminal;
+        if (terminal != nullptr) connect(terminal, &ActiveTerminal::captureChanged, this, &PaneFrame::refreshCapture);
+    }
+    refreshCapture();
+}
+
+void PaneFrame::refreshCapture() {
+    const QString text = m_captureOf ? m_captureOf->captureText() : QString();
+    m_captureBar->setVisible(!text.isEmpty());
+    if (text.isEmpty()) return;
+    m_captureText->setText(text);
+    m_captureStop->setText(m_captureOf->capturing() ? tr("Stop") : tr("Close"));
+}
+
 void PaneFrame::refreshSend() {
     const QString text = m_sendQueue ? m_sendQueue->statusText() : QString();
     if (text.isEmpty()) {
@@ -456,7 +491,7 @@ void PaneFrame::setActive(bool active, bool showBorder) {
 }
 
 void PaneFrame::setLock(WorkspaceController& controller, bool locked, bool panel, bool hidden, const QString& name) {
-    for (QWidget* bar : {static_cast<QWidget*>(m_reconnectBar), m_logonBar, m_macroBar, m_sendBar, m_recordBar, m_shellBar}) bar->setEnabled(!locked);
+    for (QWidget* bar : {static_cast<QWidget*>(m_reconnectBar), m_logonBar, m_macroBar, m_sendBar, m_captureBar, m_recordBar, m_shellBar}) bar->setEnabled(!locked);
     if (m_lockPanel != nullptr && (!panel || hidden != m_lockHidden)) {
         m_lockPanel->hide();
         m_lockPanel->deleteLater();
@@ -735,7 +770,10 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
         frame->setLogonRunner(m_controller.logonRunner(node.pane));
         frame->setMacroRunner(m_controller.macroRunner(node.pane));
-        if (const ActiveTerminal* t = m_controller.terminal(node.pane)) frame->setSendQueue(t->sendQueue());
+        if (ActiveTerminal* t = m_controller.terminal(node.pane)) {
+            frame->setSendQueue(t->sendQueue());
+            frame->setCapture(t);
+        }
         frame->setRecording(m_controller.recordingPane() == node.pane);
         frame->setShellChoices(m_controller.shellChoices(), m_controller.offersShellChoice(node.pane));
         connect(frame, &PaneFrame::stopRecordingRequested, this, &WorkspaceView::stopRecordingRequested, Qt::UniqueConnection);

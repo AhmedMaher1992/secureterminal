@@ -29,6 +29,7 @@ class SessionManager;
 namespace st::ui {
 
 class SendPacingEditor;
+class AntiIdleEditor;
 
 /// Creates or edits one saved session. It works on a private copy: nothing is written until Save succeeds, Cancel
 /// leaves the saved session as it was (asking first when there are unsaved changes), and a connection that is
@@ -128,6 +129,7 @@ private:
     QComboBox* m_protocol = nullptr;
     QComboBox* m_profile = nullptr;
     SendPacingEditor* m_sending = nullptr;
+    AntiIdleEditor* m_antiIdle = nullptr;
     QComboBox* m_tabColor = nullptr;
     QCheckBox* m_enabled = nullptr;
     QPlainTextEdit* m_notes = nullptr;

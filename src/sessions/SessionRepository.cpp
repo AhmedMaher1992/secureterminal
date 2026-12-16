@@ -27,7 +27,9 @@ constexpr const char* kSelect =
     // 61..
     "s.tab_color, s.credential_set_id, "
     // 63..
-    "s.send_char_delay_ms, s.send_line_delay_ms, s.send_prompt, s.send_prompt_regex, s.send_prompt_timeout_ms "
+    "s.send_char_delay_ms, s.send_line_delay_ms, s.send_prompt, s.send_prompt_regex, s.send_prompt_timeout_ms, "
+    // 68..
+    "s.anti_idle_enabled, s.anti_idle_seconds, s.anti_idle_text "
     "FROM sessions s LEFT JOIN ssh_settings h ON h.session_id = s.id LEFT JOIN local_settings l ON l.session_id = s.id "
     "LEFT JOIN telnet_settings t ON t.session_id = s.id LEFT JOIN raw_settings r ON r.session_id = s.id "
     "LEFT JOIN serial_settings c ON c.session_id = s.id ";
@@ -96,6 +98,7 @@ std::vector<SavedSession> SessionRepository::query(const std::optional<Id>& only
             x.tabColor = required(tabColorFromDb(s.columnText(61)), "tab colour");
             x.credentialSetId = s.columnOptionalText(62);
             x.sendPacing = {s.columnInt(63), s.columnInt(64), s.columnText(65), s.columnBool(66), s.columnInt(67)};
+            x.antiIdle = {s.columnBool(68), s.columnInt(69), s.columnText(70)};
             if (x.protocol == Protocol::Ssh) {
                 x.ssh.host = s.columnText(12);
                 x.ssh.port = s.columnInt(13);
@@ -207,12 +210,14 @@ void SessionRepository::insert(const SavedSession& s) {
     {
         Statement st = m_db.prepare(
             "INSERT INTO sessions(id, name, folder_id, protocol, description, profile_id, enabled, sort_order, credential_ref, "
-            "created_at, modified_at, last_used_at, favorite, tab_color, credential_set_id, send_char_delay_ms, send_line_delay_ms, send_prompt, send_prompt_regex, send_prompt_timeout_ms) "
-            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)");
+            "created_at, modified_at, last_used_at, favorite, tab_color, credential_set_id, send_char_delay_ms, send_line_delay_ms, send_prompt, send_prompt_regex, send_prompt_timeout_ms, "
+            "anti_idle_enabled, anti_idle_seconds, anti_idle_text) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)");
         st.bind(1, s.id).bind(2, s.name).bind(3, s.folderId).bind(4, toDb(s.protocol)).bind(5, s.description).bind(6, s.profileId);
         st.bind(7, s.enabled).bind(8, s.sortOrder).bind(9, s.credentialRef).bind(10, s.createdAt).bind(11, s.modifiedAt).bind(12, s.lastUsedAt).bind(13, s.favorite).bind(14, toDb(s.tabColor)).bind(15, s.credentialSetId);
         const SendPacing& p = s.sendPacing;
         st.bind(16, p.charDelayMs).bind(17, p.lineDelayMs).bind(18, p.prompt).bind(19, p.promptRegex).bind(20, p.promptTimeoutMs);
+        st.bind(21, s.antiIdle.enabled).bind(22, s.antiIdle.seconds).bind(23, s.antiIdle.text);
         st.run();
     }
     insertProtocolRows(s);
@@ -223,11 +228,13 @@ void SessionRepository::update(const SavedSession& s) {
         Statement st = m_db.prepare(
             "UPDATE sessions SET name = ?2, folder_id = ?3, protocol = ?4, description = ?5, profile_id = ?6, enabled = ?7, "
             "sort_order = ?8, credential_ref = ?9, modified_at = ?10, last_used_at = ?11, favorite = ?12, tab_color = ?13, credential_set_id = ?14, "
-            "send_char_delay_ms = ?15, send_line_delay_ms = ?16, send_prompt = ?17, send_prompt_regex = ?18, send_prompt_timeout_ms = ?19 WHERE id = ?1");
+            "send_char_delay_ms = ?15, send_line_delay_ms = ?16, send_prompt = ?17, send_prompt_regex = ?18, send_prompt_timeout_ms = ?19, "
+            "anti_idle_enabled = ?20, anti_idle_seconds = ?21, anti_idle_text = ?22 WHERE id = ?1");
         st.bind(1, s.id).bind(2, s.name).bind(3, s.folderId).bind(4, toDb(s.protocol)).bind(5, s.description).bind(6, s.profileId);
         st.bind(7, s.enabled).bind(8, s.sortOrder).bind(9, s.credentialRef).bind(10, s.modifiedAt).bind(11, s.lastUsedAt).bind(12, s.favorite).bind(13, toDb(s.tabColor)).bind(14, s.credentialSetId);
         const SendPacing& p = s.sendPacing;
         st.bind(15, p.charDelayMs).bind(16, p.lineDelayMs).bind(17, p.prompt).bind(18, p.promptRegex).bind(19, p.promptTimeoutMs);
+        st.bind(20, s.antiIdle.enabled).bind(21, s.antiIdle.seconds).bind(22, s.antiIdle.text);
         st.run();
         if (m_db.changes() != 1) {
             throw StorageError(ErrorKind::Misuse, "the session to update does not exist");

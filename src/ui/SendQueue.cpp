@@ -228,7 +228,7 @@ void SendQueue::pump(bool direct) {
             m_gap.start();
         }
         const Active* before = m_current.get();
-        write(piece, a.job.binary);
+        write(piece, a.job.binary || a.job.verbatim);
         touch();
         if (m_current.get() != before) continue;  // stopped during the write
         if (!more) {

@@ -537,6 +537,15 @@ CREATE INDEX idx_commands_macro ON commands(macro_id);
 
 }  // namespace
 
+// Version 18: anti-idle (Phase 16). Off for every session there is.
+void applyV18(storage::Database& db) {
+    db.exec(R"sql(
+ALTER TABLE sessions ADD COLUMN anti_idle_enabled INTEGER NOT NULL DEFAULT 0 CHECK (anti_idle_enabled IN (0, 1));
+ALTER TABLE sessions ADD COLUMN anti_idle_seconds INTEGER NOT NULL DEFAULT 120 CHECK (anti_idle_seconds BETWEEN 10 AND 86400);
+ALTER TABLE sessions ADD COLUMN anti_idle_text TEXT NOT NULL DEFAULT '\x20\b' CHECK (length(anti_idle_text) <= 255);
+)sql");
+}
+
 const std::vector<storage::Migration>& sessionMigrations() {
     static const std::vector<storage::Migration> migrations = {
         {1, "initial schema: folders, sessions, profiles, credentials, settings", applyV1},
@@ -556,6 +565,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {15, "an id for this database's secrets", applyV15},
         {16, "how fast generated input is sent, per session", applyV16},
         {17, "commands in folders", applyV17},
+        {18, "a text against being logged out, per session", applyV18},
     };
     return migrations;
 }

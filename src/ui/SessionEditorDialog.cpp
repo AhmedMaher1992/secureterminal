@@ -1,5 +1,6 @@
 #include "ui/SessionEditorDialog.h"
 #include "ui/SendPacingEditor.h"
+#include "ui/AntiIdleEditor.h"
 
 #include "ui/TabMarks.h"
 
@@ -582,6 +583,13 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     connect(m_sending, &SendPacingEditor::changed, this, [this] { markDirty(); });
     sendingLayout->addWidget(sendingNote);
     sendingLayout->addWidget(m_sending);
+    auto* idleNote = new QLabel(tr("Against being logged out when nobody types (TMOUT, exec-timeout):"), sending);
+    idleNote->setWordWrap(true);
+    m_antiIdle = new AntiIdleEditor(sending);
+    connect(m_antiIdle, &AntiIdleEditor::changed, this, [this] { markDirty(); });
+    sendingLayout->addSpacing(12);
+    sendingLayout->addWidget(idleNote);
+    sendingLayout->addWidget(m_antiIdle);
     sendingLayout->addStretch(1);
     tabs->addTab(scrolled(sending), tr("Sending"));
 }
@@ -675,6 +683,7 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_enabled->setChecked(s.enabled);
     m_notes->setPlainText(q(s.description));
     m_sending->setPacing(s.sendPacing);
+    m_antiIdle->setValue(s.antiIdle);
 
     m_host->setText(q(s.ssh.host));
     m_port->setValue(s.ssh.port);
@@ -838,6 +847,7 @@ SavedSession SessionEditorDialog::collect() const {
     s.tabColor = static_cast<TabColor>(m_tabColor->currentData().toInt());
     s.enabled = m_enabled->isChecked();
     s.sendPacing = m_sending->pacing();
+    s.antiIdle = m_antiIdle->value();
     s.description = u8(m_notes->toPlainText());
     const QString set = m_credentialSet->currentData().toString();
     s.credentialSetId = set.isEmpty() || s.protocol == Protocol::LocalShell ? std::nullopt : std::optional<Id>(u8(set));

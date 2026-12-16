@@ -355,6 +355,7 @@ TargetDialog::TargetDialog(const QString& what, const std::vector<std::pair<st::
                            std::optional<st::workspace::PaneId> active, QWidget* parent, const std::vector<st::workspace::PaneId>& checked)
     : QDialog(parent) {
     setWindowTitle(tr("Run on Several Panes"));
+    resize(480, 360);  // the names of the sessions are what this dialog is about
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(new QLabel(tr("Send %1 to:").arg(what), this));
     m_list = new QListWidget(this);

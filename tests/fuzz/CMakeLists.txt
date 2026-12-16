@@ -56,6 +56,22 @@ foreach(f IN ITEMS xmodem zmodem)
     endif()
 endforeach()
 
+# Phase 16: what comes in from outside as text: escapes (anti-idle, key maps) and, from part 6, key maps.
+foreach(f IN ITEMS escapes)
+    add_executable(fuzz_${f}_replay fuzz_${f}.cpp)
+    target_compile_definitions(fuzz_${f}_replay PRIVATE ST_FUZZ_STANDALONE)
+    target_link_libraries(fuzz_${f}_replay PRIVATE st_sessions)
+    st_apply_compiler_settings(fuzz_${f}_replay)
+    st_add_wrapped_test(fuzz_${f}_replay fuzz_${f}_replay)
+    if(ST_ENABLE_MSVC_FUZZER)
+        add_executable(fuzz_${f} fuzz_${f}.cpp)
+        target_link_libraries(fuzz_${f} PRIVATE st_sessions)
+        st_apply_compiler_settings(fuzz_${f})
+        target_compile_options(fuzz_${f} PRIVATE /fsanitize=fuzzer)
+        target_link_options(fuzz_${f} PRIVATE /INCREMENTAL:NO)
+    endif()
+endforeach()
+
 # Phase 15: delimited text (CSV) for the session import, and what it becomes.
 add_executable(fuzz_csv_replay fuzz_csv.cpp)
 target_compile_definitions(fuzz_csv_replay PRIVATE ST_FUZZ_STANDALONE)

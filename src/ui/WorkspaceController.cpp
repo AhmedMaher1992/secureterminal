@@ -28,6 +28,8 @@
 #include "ui/MacroRecorder.h"
 #include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
+#include "ui/TextFileDialogs.h"
+#include "ui/TextFileIo.h"
 #include "terminal/TerminalTransport.h"
 #include "workspace/WorkspaceState.h"
 
@@ -390,12 +392,22 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
         a.since = -1;  // only a connected pane can be idle
         a.marks.idleMinutes = 0;
     }
-    if (ActiveTerminal* t = terminal(pane); t != nullptr && !isLive(status)) t->sendQueue()->stop(tr("the connection ended"));  // never for the next one
+    if (ActiveTerminal* t = terminal(pane); t != nullptr && !isLive(status)) {
+        t->sendQueue()->stop(tr("the connection ended"));  // never for the next one
+        if (!isConnecting(status)) t->stopCapture(tr("the connection ended"));
+    }
     if (status == PaneStatus::Running) {
         if (const auto it = m_reconnect.find(pane); it != m_reconnect.end()) {
             it->second->connected();
         }
         startLogonActions(pane);  // once per login (a reconnect is a new login)
+        if (ActiveTerminal* t = terminal(pane)) {
+            t->setAntiIdle(antiIdle(pane), [this, pane] {
+                const MacroRunner* macro = macroRunner(pane);
+                const LogonRunner* logon = logonRunner(pane);
+                return (macro != nullptr && macro->running()) || (logon != nullptr && logon->state() == LogonRunner::State::Running);
+            });
+        }
     } else if (status == PaneStatus::Failed || status == PaneStatus::Disconnected) {
         if (const auto it = m_logon.find(pane); it != m_logon.end() && it->second->state() == LogonRunner::State::Running) {
             // The device did not wait until somebody could answer: logged in again after unlocking.
@@ -1144,6 +1156,39 @@ int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, c
     return report.sent;
 }
 
+bool WorkspaceController::sendFile(PaneId pane, const QString& path, const FileSendOptions& options) {
+    ActiveTerminal* t = terminal(pane);
+    if (t == nullptr || refuse(pane)) return false;
+    if (options.binary && t->atSecretPrompt()) {  // a text file waits until it is answered; bytes have no lines to wait between
+        emit message(tr("Not sent: the session asks for a password or a code."));
+        return false;
+    }
+    SendQueue::Job job;
+    job.what = tr("\"%1\"").arg(QFileInfo(path).fileName());
+    job.source = std::make_unique<FileSource>(path, options.binary, options.lineEnd);
+    job.pacing = options.pacing;
+    job.binary = options.binary;
+    job.verbatim = options.lineEnd != FileLineEnd::Enter;  // chosen by the user; Enter is what the session sends for it
+    job.answersPrompt = false;
+    QString why;
+    if (t->sendQueue()->send(std::move(job), &why)) return true;
+    emit message(tr("Not sent: %1.").arg(why));
+    return false;
+}
+
+bool WorkspaceController::startCapture(PaneId pane, const QString& path, bool plain) {
+    const Pane* p = m_ws.pane(pane);
+    ActiveTerminal* t = terminal(pane);
+    if (p == nullptr || t == nullptr || refuse(pane) || !isLive(p->status) || t->capturing()) return false;
+    ST_INFO("workspace", "pane {}: receiving into a file", pane);
+    t->startCapture(path, plain);
+    return true;
+}
+
+void WorkspaceController::stopCapture(PaneId pane) {
+    if (ActiveTerminal* t = terminal(pane); t != nullptr && !refuse(pane)) t->stopCapture();
+}
+
 bool WorkspaceController::canSendTo(PaneId pane) const {
     const Pane* p = m_ws.pane(pane);
     const ActiveTerminal* t = terminal(pane);
@@ -1417,6 +1462,16 @@ st::sessions::SendPacing WorkspaceController::sendPacing(PaneId pane) const {
     }
     const auto defaults = m_manager->defaultSession();  // Quick Connect and local shells
     return defaults.ok() ? defaults.value().sendPacing : st::sessions::SendPacing{};
+}
+
+st::sessions::AntiIdle WorkspaceController::antiIdle(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr || m_manager == nullptr) return {};
+    if (p->kind == PaneKind::Saved) {
+        if (auto s = m_manager->getSession(p->savedSessionId); s.ok()) return s.value().antiIdle;
+    }
+    const auto defaults = m_manager->defaultSession();
+    return defaults.ok() ? defaults.value().antiIdle : st::sessions::AntiIdle{};
 }
 
 void WorkspaceController::pasteInto(PaneId pane, const QString& text, bool answersPrompt) {

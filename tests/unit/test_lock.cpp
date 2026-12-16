@@ -32,6 +32,7 @@
 #include "ui/ButtonBar.h"
 #include "ui/CommandWindow.h"
 #include "ui/SendQueue.h"
+#include "ui/TextFileDialogs.h"
 #include "ui/LockService.h"
 #include "ui/LockWidgets.h"
 #include "ui/MacroDialogs.h"
@@ -210,6 +211,18 @@ class LockTest : public QObject {
             c().routeKeysTo(p, {p}, "k");
             lines->setImmediate(false);
         }
+        // Phase 16 part 5: files.
+        const QString path = m_dir.filePath(QStringLiteral("to-send.txt"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("from a file\n") > 0);
+        }
+        FileSendOptions how;
+        QVERIFY(!c().sendFile(p, path, how));
+        how.binary = true;
+        QVERIFY(!c().sendFile(p, path, how));
+        QVERIFY(!c().startCapture(p, m_dir.filePath(QStringLiteral("captured.txt")), true));
+        QVERIFY(!m_window->action(ActionId::SendTextFile)->isEnabled() || ws().activePane() != p);
         QVERIFY(!c().startRecording(p));
         for (const auto& [live, title] : c().livePanes()) QVERIFY(live != p);
         const std::size_t windows = ws().windows().size();

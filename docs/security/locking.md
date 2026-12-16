@@ -47,8 +47,9 @@ changes it asks `isLocked(pane)` first. So a new menu entry or key cannot bypass
 
 * Answering a question of the connection: see *Questions* below
 
-What goes on: the connection, keepalive, automatic reconnect, logon actions, output into the history, file logging, running
-transfers and port forwardings.
+What goes on: the connection, keepalive, automatic reconnect, logon actions, output into the history, file logging, *Receive into File*,
+running transfers and port forwardings. The **text against being logged out** ([anti-idle](../terminal/anti-idle.md)) is sent, too: like
+the keepalive it was configured by the user beforehand, and nobody can change it or send anything else while the pane is locked.
 
 **Signing out or shutting down Windows is never held up**; the workspace is stored as always. Locks are not stored: after the
 next start nothing is locked, and nothing is connected either.

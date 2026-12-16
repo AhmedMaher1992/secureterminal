@@ -83,10 +83,14 @@ void TerminalSession::receiveFromTransport(const QByteArray& data) {
     if (m_filter) {
         const QByteArray shown = m_filter(data);
         m_receivedBytes += static_cast<quint64>(shown.size());
-        if (!shown.isEmpty()) enqueue(shown);
+        if (!shown.isEmpty()) {
+            emit received(shown);
+            enqueue(shown);
+        }
         return;
     }
     m_receivedBytes += static_cast<quint64>(data.size());
+    emit received(data);
     enqueue(data);
 }
 

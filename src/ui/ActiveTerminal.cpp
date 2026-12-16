@@ -3,6 +3,9 @@
 #include "conn/StreamTransport.h"
 #include "conn/TelnetTransport.h"
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QLocale>
 #include <QDir>
 #include <algorithm>
 #include <cwchar>
@@ -17,6 +20,8 @@
 #include "terminal/LogFileName.h"
 #include "terminal/LoopbackTransport.h"
 #include "terminal/TerminalSession.h"
+#include "sessions/Escapes.h"
+#include "ui/TextFileIo.h"
 #include "ui/TerminalTransfer.h"
 #include "ui/ShortcutRegistry.h"
 #include "ui/terminal/TerminalFont.h"
@@ -76,6 +81,13 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
         [this] { return m_transport ? m_transport->pendingWrite() : std::size_t(0); },
         [this] { return m_transport ? m_transport->discardPendingInput() : std::size_t(0); },
     });
+    connect(&m_captureTick, &QTimer::timeout, this, &ActiveTerminal::captureChanged);
+    m_idle.setTimerType(Qt::CoarseTimer);
+    m_idle.setSingleShot(true);
+    connect(&m_idle, &QTimer::timeout, this, &ActiveTerminal::sendAgainstIdle);
+    connect(m_session.get(), &TerminalSession::outputReady, this, [this] {
+        if (!m_idleText.isEmpty()) m_idle.start();
+    });
     connect(m_send.get(), &SendQueue::stopped, this, [this](const QString& text) { note(QStringLiteral("[%1]").arg(text), 33); });
 
     m_view = new TerminalView();
@@ -115,6 +127,8 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
 ActiveTerminal::~ActiveTerminal() {
     // Order matters: the view must stop reading the session before either goes away, and destroying the transport
     // kills the shell's process tree / joins the SSH worker. A running file transfer is cancelled first.
+    stopCapture(tr("the session was closed"));
+    m_idle.stop();
     m_send.reset();
     m_transfer.reset();
     if (m_view) {
@@ -185,6 +199,60 @@ bool ActiveTerminal::cursorLineAsks() const {
         if (!cell.isContinuation()) st::term::appendCellText(text, cell, terminal.clusters());
     }
     return st::terminal::looksLikeSecretPrompt(text);
+}
+
+// ------------------------------------------------------------------------------------- receiving into a file
+
+void ActiveTerminal::startCapture(const QString& path, bool plain) {
+    if (m_capture != nullptr) return;
+    m_captureNotice.clear();
+    m_capture = new OutputCapture(path, plain, QCoreApplication::instance());
+    OutputCapture* capture = m_capture;
+    connect(m_session.get(), &TerminalSession::received, capture, &OutputCapture::feed);
+    connect(capture, &OutputCapture::finished, capture, &QObject::deleteLater);
+    connect(capture, &OutputCapture::finished, this, [this, capture](const QString& problem, const QString& why) {
+        m_capture = nullptr;
+        m_captureTick.stop();
+        const QString name = QDir::toNativeSeparators(capture->path());
+        if (!problem.isEmpty()) m_captureNotice = tr("Receiving into %1 failed: %2.").arg(name, problem);
+        else if (!why.isEmpty()) m_captureNotice = tr("%1 was written (%2); it ended because %3.").arg(name, QLocale().formattedDataSize(capture->bytes()), why);
+        emit captureChanged();
+    });
+    emit captureChanged();
+    m_captureTick.start(500);
+}
+
+void ActiveTerminal::stopCapture(const QString& why) {
+    if (m_capture != nullptr) m_capture->stop(why);
+}
+
+QString ActiveTerminal::captureText() const {
+    if (m_capture == nullptr) return m_captureNotice;
+    return tr("Receiving into %1: %2").arg(QDir::toNativeSeparators(m_capture->path()), QLocale().formattedDataSize(m_capture->bytes()));
+}
+
+void ActiveTerminal::dismissCapture() {
+    m_captureNotice.clear();
+    emit captureChanged();
+}
+
+// ------------------------------------------------------------------------------------------------- anti-idle
+
+void ActiveTerminal::setAntiIdle(const st::sessions::AntiIdle& settings, std::function<bool()> held) {
+    m_idle.stop();
+    m_idleHeld = std::move(held);
+    const auto text = st::sessions::unescape(settings.text);
+    m_idleText = settings.enabled && text.bytes ? QByteArray::fromStdString(*text.bytes) : QByteArray();
+    if (!m_idleText.isEmpty()) m_idle.start(settings.seconds * 1000);
+}
+
+// Nothing was sent for the whole time. Whatever is in the way now, the time starts again.
+void ActiveTerminal::sendAgainstIdle() {
+    if (m_idleText.isEmpty()) return;
+    const bool may = m_status == PaneStatus::Running && !m_session->inputBlocked() && !m_send->busy() && !(m_idleHeld && m_idleHeld()) &&
+                     m_session->pendingBytes() == 0 && !showsSecretPrompt();
+    if (may) m_session->sendBytes(m_idleText);  // starts the time again, like everything that is sent
+    else m_idle.start();
 }
 
 void ActiveTerminal::sendTyped(const QByteArray& bytes) {

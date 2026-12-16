@@ -88,6 +88,9 @@ QJsonArray logonJson(const std::vector<LogonAction>& list) {
 QJsonObject sessionJson(const SavedSession& s) {
     QJsonObject o{{"name", q(s.name)}, {"protocol", toDb(s.protocol)}, {"description", q(s.description)}, {"favorite", s.favorite},
                   {"enabled", s.enabled}, {"tabColor", toDb(s.tabColor)}};
+    if (s.antiIdle != AntiIdle{}) {  // format 5
+        o["antiIdle"] = QJsonObject{{"enabled", s.antiIdle.enabled}, {"seconds", s.antiIdle.seconds}, {"text", q(s.antiIdle.text)}};
+    }
     if (const SendPacing& p = s.sendPacing; p != SendPacing{}) {  // format 5
         o["sending"] = QJsonObject{{"charDelayMs", p.charDelayMs}, {"lineDelayMs", p.lineDelayMs}, {"prompt", q(p.prompt)},
                                    {"promptRegex", p.promptRegex}, {"promptTimeoutMs", p.promptTimeoutMs}};
@@ -317,6 +320,16 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
     s.favorite = flag(o, "favorite", false);
     s.tabColor = enumValue<TabColor>(o, "tabColor", &tabColorFromDb, TabColor::None);  // format 4
     s.enabled = flag(o, "enabled", true);
+    if (o.contains(QLatin1String("antiIdle"))) {  // format 5
+        QJsonObject storage;
+        const QJsonObject& c = object(o.value(QLatin1String("antiIdle")), "antiIdle", storage);
+        s.antiIdle.seconds = static_cast<int>(integer(c, "seconds", AntiIdle::kMinSeconds, AntiIdle::kMaxSeconds, 120));
+        s.antiIdle.text = str(c, "text", AntiIdle::kMaxTextBytes);
+        // A file from elsewhere does not make a session type by itself.
+        if (flag(c, "enabled", false)) {
+            notes.push_back("\"" + s.name + "\": sending \"" + s.antiIdle.text + "\" against being logged out was switched off (enable it again in the session editor)");
+        }
+    }
     if (o.contains(QLatin1String("sending"))) {  // format 5
         QJsonObject storage;
         const QJsonObject& c = object(o.value(QLatin1String("sending")), "sending", storage);

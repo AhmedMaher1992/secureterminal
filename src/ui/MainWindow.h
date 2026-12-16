@@ -259,6 +259,8 @@ private:
     void promptRename(st::workspace::TabId tab);
     void openCommandPalette();
     void startLogging(st::terminal::TerminalSession* session = nullptr);
+    void sendFile(bool binary);
+    void receiveIntoFile();
     void toggleLoggingPause(st::terminal::TerminalSession* session = nullptr);
     void stopLogging(st::terminal::TerminalSession* session = nullptr);
     void setBroadcastModeFromUi(st::ui::BroadcastMode mode);

@@ -1,4 +1,5 @@
 #include "ui/MainWindow.h"
+#include "ui/TextFileDialogs.h"
 
 #include <QActionGroup>
 #include <algorithm>
@@ -753,6 +754,10 @@ void MainWindow::buildActions() {
     addAction(ActionId::TransferReceiveXmodem, [this] { if (auto* t = currentTransfer()) t->receive(Kind::Xmodem); });
     addAction(ActionId::TransferSendXmodem, [this] { if (auto* t = currentTransfer()) t->send(Kind::Xmodem); });
     addAction(ActionId::TransferCancel, [this] { if (auto* t = currentTransfer()) t->cancel(); });
+    addAction(ActionId::SendTextFile, [this] { sendFile(false); });
+    addAction(ActionId::SendBinaryFile, [this] { sendFile(true); });
+    addAction(ActionId::ReceiveIntoFile, [this] { receiveIntoFile(); });
+    addAction(ActionId::StopReceivingIntoFile, [this] { m_controller->stopCapture(activePane()); });
     addAction(ActionId::MacroRecord, [this] { startMacroRecording(); });
     addAction(ActionId::MacroStopRecording, [this] { stopMacroRecording(); });
     addAction(ActionId::MacroCancel, [this] { m_controller->cancelMacro(activePane()); });
@@ -1077,6 +1082,11 @@ void MainWindow::buildMenus() {
     transferMenu->addAction(action(ActionId::TransferReceiveXmodem));
     transferMenu->addAction(action(ActionId::TransferSendXmodem));
     transferMenu->addSeparator();
+    transferMenu->addAction(action(ActionId::SendTextFile));
+    transferMenu->addAction(action(ActionId::SendBinaryFile));
+    transferMenu->addAction(action(ActionId::ReceiveIntoFile));
+    transferMenu->addAction(action(ActionId::StopReceivingIntoFile));
+    transferMenu->addSeparator();
     transferMenu->addAction(action(ActionId::TransferCancel));
     transferMenu->addAction(m_xferAutoDetect);
 #ifdef ST_HAVE_SSH
@@ -1374,6 +1384,12 @@ void MainWindow::updateActions() {
             action(id)->setEnabled(canStart);
         }
         action(ActionId::TransferCancel)->setEnabled(t != nullptr && t->active());
+        const bool takes = m_controller->canSendTo(active);
+        const ActiveTerminal* here = currentTerminal();
+        action(ActionId::SendTextFile)->setEnabled(takes);
+        action(ActionId::SendBinaryFile)->setEnabled(takes);
+        action(ActionId::ReceiveIntoFile)->setEnabled(takes && !here->capturing());
+        action(ActionId::StopReceivingIntoFile)->setEnabled(here != nullptr && here->capturing());
     }
     {
         // Macros: recording needs a connected pane; one recording at a time; Cancel needs a running macro here.
@@ -1402,6 +1418,27 @@ void MainWindow::updateActions() {
             a->setEnabled(false);
         }
     }
+}
+
+void MainWindow::sendFile(bool binary) {
+    const PaneId pane = activePane();
+    if (!m_controller->canSendTo(pane)) return;
+    const QString path = QFileDialog::getOpenFileName(this, binary ? tr("Send Binary File") : tr("Send Text File"), QString(),
+                                                      binary ? tr("All files (*)") : tr("Text files (*.txt *.cfg *.conf *.cmd *.sh *.sql *.log);;All files (*)"));
+    if (path.isEmpty()) return;
+    FileSendOptions start;
+    start.binary = binary;
+    start.pacing = m_controller->sendPacing(pane);
+    SendFileDialog dialog(path, m_controller->paneName(pane), start, this);
+    if (dialog.exec() == QDialog::Accepted) m_controller->sendFile(pane, path, dialog.options());
+}
+
+void MainWindow::receiveIntoFile() {
+    const PaneId pane = activePane();
+    if (!m_controller->canSendTo(pane)) return;
+    const QString name = st::terminal::expandLogFileName(QStringLiteral("%S-%Y%M%D-%h%m%s.txt"), QString(), m_controller->paneName(pane), QDateTime::currentDateTime());
+    ReceiveFileDialog dialog(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QLatin1Char('/') + name, m_controller->paneName(pane), this);
+    if (dialog.exec() == QDialog::Accepted && m_controller->startCapture(pane, dialog.path(), dialog.plainText())) updateActions();
 }
 
 void MainWindow::startLogging(st::terminal::TerminalSession* requestedSession) {

@@ -106,6 +106,8 @@ signals:
     void updated();
     void titleChanged(const QString& title);
     void bell();
+    /// Output of the remote side on its way to the screen: without file transfers, and without what the program itself writes.
+    void received(const QByteArray& bytes);
     void outputReady(const QByteArray& bytes);
     void resized(int cols, int rows);
     void screenSwitched(bool alternate);

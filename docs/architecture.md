@@ -174,6 +174,10 @@ transfer starts; callers cannot forget those rules because the queue asks before
 Buttons became commands in folders (schema v17): `ui/CommandPanel` (dock), one `ui/ButtonBar` per folder that a window shows,
 `ui/CommandWindow` with `ui/CommandHistory` ([commands](productivity/commands.md)).
 
+`ui/TextFileIo` holds both directions of [text files](terminal/text-files.md), each with a thread of its own: `FileSource` feeds the queue,
+`OutputCapture` takes what `TerminalSession::received` reports (output behind the transfer filter, before the parser). Ending a read that hangs on a
+network drive cancels the call (`platform/windows/BlockingIo`). [Anti-idle](terminal/anti-idle.md) is a timer in `ActiveTerminal`.
+
 ## Several windows (Phase 15)
 
 `ui/WindowManager` owns what exists once (the workspace, SFTP and forwarding controllers, the list of terminal transfers)

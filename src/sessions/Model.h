@@ -158,6 +158,17 @@ struct LogonAction {
 };
 inline constexpr std::size_t kMaxLogonActions = 32;
 
+/// A text that is sent when nothing was sent for a while (docs/terminal/anti-idle.md): Phase 16.
+struct AntiIdle {
+    bool enabled = false;
+    int seconds = 120;
+    std::string text = "\\x20\\b";  // with escapes (sessions/Escapes.h)
+    static constexpr int kMinSeconds = 10;
+    static constexpr int kMaxSeconds = 86400;
+    static constexpr std::size_t kMaxTextBytes = 255;
+    friend bool operator==(const AntiIdle&, const AntiIdle&) = default;
+};
+
 /// How fast generated input (paste, buttons, macros, commands, files) is sent: Phase 16, docs/terminal/send-queue.md.
 struct SendPacing {
     int charDelayMs = 0;          // after every character
@@ -283,6 +294,7 @@ struct SavedSession {
     // A credential set instead of a secret of its own (Phase 15, migration 14); never both.
     std::optional<Id> credentialSetId;
     SendPacing sendPacing;  // migration 16; every protocol
+    AntiIdle antiIdle;      // migration 18; every protocol
     SshSettings ssh;      // meaningful when protocol == Ssh
     LocalSettings local;  // meaningful when protocol == LocalShell
     TelnetSettings telnet;  // Telnet

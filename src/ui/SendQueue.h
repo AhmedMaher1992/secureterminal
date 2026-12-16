@@ -63,6 +63,7 @@ public:
         /// The user sends this now into the pane in front: its first line may be the answer to a password prompt.
         bool answersPrompt = true;
         bool binary = false;  // a file byte for byte: no lines, no newline mapping by the connection
+        bool verbatim = false;  // text whose line ends stay as they are: no newline mapping by the connection, but paced by lines
         bool secret = false;  // wiped after use
         bool quiet = false;   // the sender reports for itself (a macro)
         const void* owner = nullptr;  // for cancel()
