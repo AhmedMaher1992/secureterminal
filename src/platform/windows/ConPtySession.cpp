@@ -606,6 +606,20 @@ bool ConPtySession::write(const char* data, std::size_t size) {
     return true;
 }
 
+std::size_t ConPtySession::pendingInput() const {
+    std::lock_guard lock(m_impl->inMutex);
+    return m_impl->inBytes;
+}
+
+std::size_t ConPtySession::discardPendingInput() {
+    std::lock_guard lock(m_impl->inMutex);
+    const std::size_t n = m_impl->inBytes;
+    for (auto& piece : m_impl->inQueue) ::SecureZeroMemory(piece.data(), piece.size());
+    m_impl->inQueue.clear();
+    m_impl->inBytes = 0;
+    return n;
+}
+
 std::optional<WinError> ConPtySession::resize(short columns, short rows) {
     Impl& i = *m_impl;
     if (columns < 1 || rows < 1) {

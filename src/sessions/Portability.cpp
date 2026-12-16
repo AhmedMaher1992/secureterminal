@@ -85,6 +85,10 @@ QJsonArray logonJson(const std::vector<LogonAction>& list) {
 QJsonObject sessionJson(const SavedSession& s) {
     QJsonObject o{{"name", q(s.name)}, {"protocol", toDb(s.protocol)}, {"description", q(s.description)}, {"favorite", s.favorite},
                   {"enabled", s.enabled}, {"tabColor", toDb(s.tabColor)}};
+    if (const SendPacing& p = s.sendPacing; p != SendPacing{}) {  // format 5
+        o["sending"] = QJsonObject{{"charDelayMs", p.charDelayMs}, {"lineDelayMs", p.lineDelayMs}, {"prompt", q(p.prompt)},
+                                   {"promptRegex", p.promptRegex}, {"promptTimeoutMs", p.promptTimeoutMs}};
+    }
     if (s.protocol == Protocol::Ssh) {
         const SshSettings& c = s.ssh;
         QJsonArray env;
@@ -310,6 +314,16 @@ SavedSession parseSession(const QJsonObject& o, std::vector<std::string>& notes)
     s.favorite = flag(o, "favorite", false);
     s.tabColor = enumValue<TabColor>(o, "tabColor", &tabColorFromDb, TabColor::None);  // format 4
     s.enabled = flag(o, "enabled", true);
+    if (o.contains(QLatin1String("sending"))) {  // format 5
+        QJsonObject storage;
+        const QJsonObject& c = object(o.value(QLatin1String("sending")), "sending", storage);
+        SendPacing& p = s.sendPacing;
+        p.charDelayMs = static_cast<int>(integer(c, "charDelayMs", 0, SendPacing::kMaxCharDelayMs, 0));
+        p.lineDelayMs = static_cast<int>(integer(c, "lineDelayMs", 0, SendPacing::kMaxLineDelayMs, 0));
+        p.prompt = str(c, "prompt", SendPacing::kMaxPromptBytes);
+        p.promptRegex = flag(c, "promptRegex", false);
+        p.promptTimeoutMs = static_cast<int>(integer(c, "promptTimeoutMs", SendPacing::kMinPromptTimeoutMs, SendPacing::kMaxPromptTimeoutMs, 10000));
+    }
     if (s.protocol == Protocol::Ssh) {
         QJsonObject storage;
         const QJsonObject& c = object(o.value(QLatin1String("ssh")), "ssh", storage);

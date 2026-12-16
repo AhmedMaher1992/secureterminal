@@ -104,6 +104,7 @@ private:
 
     mutable std::mutex m_inputMutex;
     std::string m_input;  // bounded by kInputCapacity; wiped after it is consumed
+    std::atomic<std::size_t> m_taken{0};  // of it, what the worker has taken and the channel has not accepted yet
     std::atomic<std::uint32_t> m_pendingSize{0};
     std::atomic<bool> m_resizeDirty{false};
     std::atomic<bool> m_accepting{false};

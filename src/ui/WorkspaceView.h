@@ -25,6 +25,7 @@ class ReconnectBar;
 class ReconnectScheduler;
 class LogonRunner;
 class MacroRunner;
+class SendQueue;
 
 /// The strip above a pane whose tab has several: state, marks and title. It is the handle for dragging the pane, and its
 /// context menu offers the pane's commands.
@@ -97,6 +98,7 @@ public:
     [[nodiscard]] QPushButton* logonCancel() const noexcept { return m_logonCancel; }
     /// The pane's macro: progress with Cancel while it runs, the reason when it stopped early (hidden after success).
     void setMacroRunner(MacroRunner* runner);
+    void setSendQueue(SendQueue* queue);
     [[nodiscard]] QWidget* macroBar() const noexcept { return m_macroBar; }
     [[nodiscard]] QLabel* macroText() const noexcept { return m_macroText; }
     [[nodiscard]] QPushButton* macroCancel() const noexcept { return m_macroCancel; }
@@ -148,6 +150,13 @@ private:
     QLabel* m_macroText = nullptr;
     QPushButton* m_macroCancel = nullptr;
     QPointer<MacroRunner> m_macroRunner;
+    QWidget* m_sendBar = nullptr;
+    QLabel* m_sendText = nullptr;
+    QPushButton* m_sendCancel = nullptr;
+    QPointer<SendQueue> m_sendQueue;
+    QMetaObject::Connection m_sendConnection;
+    QTimer m_sendDelay;  // nothing flashes up for what is over in a moment
+    void refreshSend();
     QMetaObject::Connection m_macroConnection;
     void refreshMacro();
     QWidget* m_recordBar = nullptr;

@@ -1,4 +1,5 @@
 #include "ui/BulkEditDialog.h"
+#include "ui/SendPacingEditor.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -133,11 +134,14 @@ BulkEditDialog::BulkEditDialog(SessionManager& manager, std::vector<SavedSession
     addRow(grid, BulkField::StartupCommand, m_startup);
     addRow(grid, BulkField::SftpStartPath, m_sftpStart);
     addRow(grid, BulkField::BaudRate, m_baud);
+    m_sending = new SendPacingEditor(page);
+    addRow(grid, BulkField::Sending, m_sending, m_sending->characterDelay());
     grid->setColumnStretch(1, 1);
     for (auto* w : page->findChildren<QComboBox*>()) connect(w, &QComboBox::currentTextChanged, this, &BulkEditDialog::refresh);
     for (auto* w : page->findChildren<QSpinBox*>()) connect(w, &QSpinBox::valueChanged, this, &BulkEditDialog::refresh);
     for (auto* w : {m_user, m_keyFile, m_termType, m_startup, m_sftpStart}) connect(w, &QLineEdit::textChanged, this, &BulkEditDialog::refresh);
     connect(m_keepalive, &QCheckBox::toggled, this, &BulkEditDialog::refresh);
+    connect(m_sending, &SendPacingEditor::changed, this, &BulkEditDialog::refresh);
 
     auto* area = new QScrollArea(this);
     area->setWidget(page);
@@ -209,6 +213,7 @@ void BulkEditDialog::addRow(QGridLayout* grid, BulkField field, QWidget* editor,
     // Tab goes row by row, in a row from left to right.
     m_stops << box;
     if (editor == first) m_stops << editor;
+    else if (auto* sending = qobject_cast<SendPacingEditor*>(editor)) m_stops << sending->characterDelay() << sending->lineDelay() << sending->prompt() << sending->regex() << sending->timeout();
     else for (int i = 0; i < editor->layout()->count(); ++i) m_stops << editor->layout()->itemAt(i)->widget();
     m_rows[field] = {box, first};
 }
@@ -243,6 +248,7 @@ BulkChange BulkEditDialog::change() const {
     v.ssh.startupCommand = u8(m_startup->text().trimmed());
     v.ssh.sftpStartPath = u8(m_sftpStart->text().trimmed());
     v.serial.baudRate = m_baud->currentText().trimmed().toInt();
+    v.sendPacing = m_sending->pacing();
     return c;
 }
 

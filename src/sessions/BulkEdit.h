@@ -28,7 +28,8 @@ enum class BulkField {
     AgentForwarding,
     StartupCommand,
     SftpStartPath,
-    BaudRate
+    BaudRate,
+    Sending            // delays and the prompt to wait for
 };
 [[nodiscard]] const std::vector<BulkField>& bulkFields();
 [[nodiscard]] const char* bulkFieldName(BulkField field) noexcept;

@@ -2,7 +2,19 @@
 
 ## 1.2.0 (in development)
 
-Commands and sending, the first half of group B of the [roadmap](docs/roadmap.md).
+Commands and sending. **A database that 1.2 has opened cannot be opened by 1.1 any more**: 1.1 says so and changes nothing, and 1.2 keeps a
+copy of the old one next to it. Sessions exported by 1.2 cannot be imported by 1.1.
+
+### New
+
+* **Delays for slow devices**: per session, a delay after every character or line, or wait for a prompt before the next line. They
+  apply to everything that is sent for you (paste, buttons, macros), never to what you type. A bar shows the progress and has *Cancel*.
+
+### Changed
+
+* Text that is being sent stops at once when the session is locked, disconnected, or a file transfer starts in it. The rest is thrown away
+  and reported, and never sent later. Keys typed meanwhile wait for the end of the line that is being sent. If the session asks for a password in
+  the middle of a paste, the rest waits until it has been answered.
 
 ## 1.1.0 (Phase 16)
 

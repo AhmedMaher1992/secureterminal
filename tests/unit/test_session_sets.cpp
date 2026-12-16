@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <tuple>
 #include <filesystem>
 
 #include "security/InMemoryCredentialStore.h"
@@ -439,6 +440,59 @@ private slots:
         QVERIFY(!r.m().setDefaultSession(v).ok());
         OK(r.m().clearDefaultSession());
         QCOMPARE(r.m().defaultSession().value().ssh.port, 22);
+    }
+
+    // Phase 16 part 3: delays and the prompt to wait for belong to a session like its other settings.
+    void sendDelaysTravelLikeEverySetting() {
+        Rig r;
+        SendPacing p;
+        p.charDelayMs = 5;
+        p.lineDelayMs = 250;
+        p.prompt = "router[#>] $";
+        p.promptRegex = true;
+        p.promptTimeoutMs = 30000;
+        auto a = r.ssh("a");
+        QVERIFY(a.sendPacing == SendPacing{} && a.sendPacing.immediate());
+        a.sendPacing = p;
+        OK(r.m().updateSession(a));
+        auto created = a;
+        created.id.clear();
+        created.name = "b";
+        OK(r.m().createSession(created));
+        r.reopen();
+        for (const auto& s : r.m().listSessions().value()) QVERIFY(s.sendPacing == p);
+        OK(r.m().duplicateSession(a.id));
+        // Several at once, with a text for the preview.
+        SavedSession shell;
+        shell.name = "shell";
+        shell.protocol = Protocol::LocalShell;
+        shell = r.m().createSession(shell).value();
+        BulkChange c;
+        c.fields = {BulkField::Sending};
+        c.values.sendPacing = p;
+        const auto rows = previewBulk({shell}, c, {});
+        QCOMPARE(S(rows[0].before), QStringLiteral("no delay"));
+        QCOMPARE(S(rows[0].after), QStringLiteral("5 ms per character, 250 ms per line, waits for \"router[#>] $\""));
+        QVERIFY(applyBulk(shell, c).sendPacing == p);
+        // The default session, and an export with everything read back.
+        SavedSession v;
+        v.sendPacing = p;
+        OK(r.m().setDefaultSession(v));
+        QVERIFY(r.m().defaultSession().value().sendPacing == p);
+        const auto parsed = parseExport(exportSessions(r.m()));
+        QVERIFY2(parsed.bundle.has_value(), parsed.error.c_str());
+        Rig other;
+        (void)applyImport(other.m(), *parsed.bundle, planImport(other.m(), *parsed.bundle));
+        int with = 0;
+        for (const auto& s : other.m().listSessions().value()) with += s.sendPacing == p ? 1 : 0;
+        QCOMPARE(with, 3);
+        // What makes no sense is refused, as everywhere.
+        for (const auto& [character, line, prompt, timeout] : std::vector<std::tuple<int, int, std::string, int>>{
+                 {-1, 0, "", 10000}, {1001, 0, "", 10000}, {0, 60001, "", 10000}, {0, 0, "(", 10000}, {0, 0, "#", 50}, {0, 0, std::string(256, 'x'), 10000}}) {
+            auto bad = a;
+            bad.sendPacing = {character, line, prompt, true, timeout};
+            QVERIFY(!r.m().updateSession(bad).ok());
+        }
     }
 
     void aDamagedDefaultSessionIsIgnored() {

@@ -158,6 +158,23 @@ struct LogonAction {
 };
 inline constexpr std::size_t kMaxLogonActions = 32;
 
+/// How fast generated input (paste, buttons, macros, commands, files) is sent: Phase 16, docs/terminal/send-queue.md.
+struct SendPacing {
+    int charDelayMs = 0;          // after every character
+    int lineDelayMs = 0;          // after every line end
+    std::string prompt;           // not empty: the next line waits until this appears in the output
+    bool promptRegex = false;
+    int promptTimeoutMs = 10000;  // then the rest is discarded
+    static constexpr int kMaxCharDelayMs = 1000;
+    static constexpr int kMaxLineDelayMs = 60000;
+    static constexpr int kMinPromptTimeoutMs = 100;
+    static constexpr int kMaxPromptTimeoutMs = 600000;
+    static constexpr std::size_t kMaxPromptBytes = 255;
+    /// Nothing to wait for: sent as fast as the connection takes it.
+    [[nodiscard]] bool immediate() const noexcept { return charDelayMs <= 0 && lineDelayMs <= 0 && prompt.empty(); }
+    friend bool operator==(const SendPacing&, const SendPacing&) = default;
+};
+
 struct SshSettings {
     std::string host;
     int port = 22;
@@ -265,6 +282,7 @@ struct SavedSession {
     std::optional<std::string> credentialRef;
     // A credential set instead of a secret of its own (Phase 15, migration 14); never both.
     std::optional<Id> credentialSetId;
+    SendPacing sendPacing;  // migration 16; every protocol
     SshSettings ssh;      // meaningful when protocol == Ssh
     LocalSettings local;  // meaningful when protocol == LocalShell
     TelnetSettings telnet;  // Telnet

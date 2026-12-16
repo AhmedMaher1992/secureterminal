@@ -387,6 +387,10 @@ add_library(st_ui STATIC
     ui/ScratchpadRecovery.cpp
     ui/ScratchpadRecovery.h
     ui/Scratchpad.h
+    ui/SendQueue.cpp
+    ui/SendQueue.h
+    ui/SendPacingEditor.cpp
+    ui/SendPacingEditor.h
     ui/Question.cpp
     ui/Question.h
     ui/DialogParent.h

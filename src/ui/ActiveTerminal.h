@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terminal/SecretPrompt.h"
+#include "ui/SendQueue.h"
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -59,6 +60,18 @@ public:
     [[nodiscard]] TerminalView* view() const noexcept { return m_view; }
     [[nodiscard]] st::terminal::TerminalSession* session() const noexcept { return m_session.get(); }
     [[nodiscard]] st::terminal::TerminalTransport* transport() const noexcept { return m_transport.get(); }
+    /// Everything that is sent here without being typed (docs/terminal/send-queue.md).
+    [[nodiscard]] SendQueue* sendQueue() const noexcept { return m_send.get(); }
+    /// The controller's part of the queue's rules: why nothing may be sent into this pane now (nullopt: it may).
+    void setSendRefusal(std::function<std::optional<QString>()> refusal) { m_sendRefusal = std::move(refusal); }
+    /// Whether the cursor line asks for a password or a code; stays true until the answer was sent (SecretInput).
+    /// For input that goes to the pane next.
+    [[nodiscard]] bool atSecretPrompt();
+    /// The same question without consequences, for what looks again and again (the send queue). Asking must not count as the
+    /// beginning of an answer: right after an answer was sent the prompt is still on the line of the cursor.
+    [[nodiscard]] bool showsSecretPrompt() const;
+    /// Keys of the user: in the middle of a line that is being sent they wait for its end.
+    void sendTyped(const QByteArray& bytes);
     /// File transfers (X/Y/ZMODEM) over the current connection.
     [[nodiscard]] TerminalTransfer* transfer() const noexcept { return m_transfer.get(); }
     [[nodiscard]] st::workspace::PaneStatus status() const noexcept { return m_status; }
@@ -129,6 +142,8 @@ private:
     st::workspace::PaneId m_pane;
     std::unique_ptr<st::terminal::TerminalSession> m_session;
     std::unique_ptr<TerminalTransfer> m_transfer;  // X/Y/ZMODEM over this terminal's connection
+    std::unique_ptr<SendQueue> m_send;
+    std::function<std::optional<QString>()> m_sendRefusal;
     std::unique_ptr<st::terminal::TerminalTransport> m_transport;
     QPointer<TerminalView> m_view;  // normally parented to the workspace view; deleted by us first
     QPointer<st::shell::LocalShellTransport> m_local;
@@ -140,6 +155,7 @@ private:
     st::terminal::SecretInput m_secretInput;
     QString m_securityNote;
     void setSecurity(bool unencrypted, const QString& description);
+    [[nodiscard]] bool cursorLineAsks() const;
 
 public:
     [[nodiscard]] const QString& securityNote() const noexcept { return m_securityNote; }

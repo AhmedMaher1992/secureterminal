@@ -51,6 +51,8 @@ public:
     /// Drops what was accepted but not sent yet (a cancelled file transfer: its remaining data must not reach the
     /// remote shell). Bytes already handed to the network or device cannot be recalled. Returns the bytes dropped.
     virtual std::size_t discardPendingWrite() { return 0; }
+    /// The same for everything that waits, typed text included: the pane was locked, or the user cancelled a long text.
+    virtual std::size_t discardPendingInput() { return discardPendingWrite(); }
     /// While a file transfer runs, received bytes must arrive exactly as sent: no line mapping (raw TCP and serial
     /// "received LF as CR LF"). Protocol decoding the connection needs (Telnet IAC) still applies. Default: no mapping.
     virtual void setBinaryMode(bool on) { Q_UNUSED(on); }

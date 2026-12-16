@@ -407,6 +407,10 @@ if(ST_HAVE_SSH)
     target_link_libraries(st_gallery PRIVATE st_gallery_catalog st_platform_windows)
     target_compile_definitions(st_gallery PRIVATE ST_UIA_WALK="$<TARGET_FILE:st_uia_walk>")
     add_dependencies(st_gallery st_uia_walk)
+    # About > Third-Party Notices reads the file next to the program (both are in the same folder here).
+    add_custom_command(TARGET st_gallery_catalog POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:st_gallery>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/THIRD-PARTY-NOTICES.txt" "$<TARGET_FILE_DIR:st_gallery>")
     st_apply_compiler_settings(st_gallery)
 
     get_target_property(_qt_core_p12 Qt6::Core IMPORTED_LOCATION_RELEASE)
@@ -444,6 +448,10 @@ set_property(TEST test_manager_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_Q
 st_add_test(test_lock st_ui st_sessions st_app st_conn st_xfer st_platform_windows)
 set_tests_properties(test_lock PROPERTIES TIMEOUT 600)
 set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
+# Phase 16: the send queue (alone, and in panes with real connections).
+st_add_test(test_send_queue st_ui st_sessions st_app st_conn st_xfer)
+set_tests_properties(test_send_queue PROPERTIES TIMEOUT 600)
+set_property(TEST test_send_queue APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
 st_add_test(test_scratchpad st_ui st_sessions st_app st_platform_windows)
 set_tests_properties(test_scratchpad PROPERTIES TIMEOUT 600)
 set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_QPA_PLATFORM=set:${ST_UI_TEST_QPA}")
@@ -462,6 +470,7 @@ if(ST_HAVE_SSH)
     set_property(TEST test_manager_ui APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_lock APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     set_property(TEST test_scratchpad APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
+    set_property(TEST test_send_queue APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ssh_bin_conn}")
     # Phase 16: questions that open on their own while something is locked (SSH, SFTP, forwarding, transfers, logon).
     st_add_test(test_lock_questions st_ui st_sessions st_app st_conn st_xfer st_ssh st_sftp st_forwarding)
     target_compile_definitions(test_lock_questions PRIVATE ST_SSH_TEST_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/ssh/test_server.py")

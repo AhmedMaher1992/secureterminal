@@ -182,6 +182,10 @@ void LocalShellTransport::write(const QByteArray& data) {
     }
 }
 
+std::size_t LocalShellTransport::pendingWrite() const { return m_session ? m_session->pendingInput() : 0; }
+
+std::size_t LocalShellTransport::discardPendingInput() { return m_session ? m_session->discardPendingInput() : 0; }
+
 void LocalShellTransport::resize(st::terminal::TerminalSize size) {
     if (size.columns == 0 || size.rows == 0) {
         return;

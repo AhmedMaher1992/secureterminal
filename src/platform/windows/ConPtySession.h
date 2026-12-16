@@ -65,6 +65,10 @@ public:
     // Queues input bytes for the child. Returns false when the session is not
     // accepting input or the queue limit (16 MB) would be exceeded.
     bool write(const char* data, std::size_t size);
+    /// Accepted by write() and not yet taken by the pseudoconsole.
+    [[nodiscard]] std::size_t pendingInput() const;
+    /// Drops it (returns the bytes dropped; they are wiped).
+    std::size_t discardPendingInput();
 
     // Resizes the pseudoconsole. Before it exists the size is remembered and
     // used at creation. Invalid sizes (< 1) are rejected; one row becomes kMinConsoleRows.

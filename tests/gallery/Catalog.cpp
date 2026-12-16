@@ -671,6 +671,32 @@ std::vector<Entry> entries() {
         }
         return nullptr;
     });
+    add(QStringLiteral("send-bar"), QStringLiteral("A paste that is sent line by line, waiting for the prompt"), false, [](Env& env) -> QWidget* {
+        env.prepareWorkspace();
+        static std::unique_ptr<conntest::MultiPeer> device;
+        device = std::make_unique<conntest::MultiPeer>([](int, conntest::net::SocketHandle s, conntest::MultiPeer& p) {
+            conntest::MultiPeer::sendAll(s, "core-switch-1#");
+            p.echo(s);
+        });
+        st::sessions::SavedSession s;
+        s.name = "switch, line by line";
+        s.protocol = st::sessions::Protocol::RawTcp;
+        s.raw.host = "127.0.0.1";
+        s.raw.port = device->port();
+        s.sendPacing.prompt = "core-switch-1(config)#";
+        s.sendPacing.promptTimeoutMs = 600000;
+        const auto created = env.manager().createSession(s);
+        if (!created.ok()) return nullptr;
+        env.window().openSavedSession(QString::fromStdString(created.value().id), st::ui::Placement::NewTab);
+        auto& c = env.window().controller();
+        const auto pane = c.workspace().activePane();
+        waitFor([&] { return c.terminal(pane)->status() == st::workspace::PaneStatus::Running; }, 10000);
+        c.routePasteInput(pane, QStringLiteral("interface GigabitEthernet0/1\ndescription uplink\nno shutdown\n"));
+        QWidget* bar = nullptr;
+        waitFor([&] { return (bar = findVisible(QStringLiteral("sendBar"), [](QWidget*) { return true; })) != nullptr; }, 5000);
+        return bar != nullptr ? &env.window() : nullptr;
+    });
+    out.back().close = [](Env& env) { env.window().controller().closeActivePane(); };
     add(QStringLiteral("reconnect-bar"), QStringLiteral("Pane whose connection dropped: automatic reconnect countdown"), false, [](Env& env) -> QWidget* {
         env.prepareWorkspace();
         static std::unique_ptr<conntest::MultiPeer> dropper;

@@ -85,10 +85,31 @@ void MacroRunner::start() {
     advance();
 }
 
+// With a queue the step ends when everything was sent, which is at once when there is no delay.
+void MacroRunner::emitBytes(const QByteArray& bytes, bool secret) {
+    if (!m_sink.queue) {
+        if (m_sink.send) m_sink.send(bytes);
+        return;
+    }
+    if (bytes.isEmpty()) return;
+    m_sending = true;
+    const QPointer<MacroRunner> self(this);
+    m_sink.queue(this, bytes, secret, [self](bool complete, const QString& why) {
+        if (!self) return;
+        self->m_sending = false;
+        if (self->m_state != State::Running) return;
+        if (!complete) {
+            self->complete(State::Failed, self->prefix() + tr("stopped while sending: %1.").arg(why));
+            return;
+        }
+        self->advance();  // does nothing while advance() is what called
+    });
+}
+
 void MacroRunner::advance() {
     if (m_advancing) return;  // a send that delivered output synchronously must not re-enter
     m_advancing = true;
-    while (m_state == State::Running && !m_waiting && !m_asking) {
+    while (m_state == State::Running && !m_waiting && !m_asking && !m_sending) {
         if (m_step >= steps()) {
             complete(State::Done, prefix() + tr("finished (%1 steps).").arg(steps()));
             break;
@@ -103,15 +124,16 @@ void MacroRunner::advance() {
             case MacroStepKind::SendText: {
                 QByteArray bytes = QByteArray::fromStdString(s.text);
                 if (s.appendEnter) bytes.append('\r');
-                if (m_sink.send) m_sink.send(bytes);
                 ++m_step;
+                emitBytes(bytes, false);
                 break;
             }
             case MacroStepKind::SendKey:
                 if (const auto c = controlByte(s.text)) {
-                    if (m_sink.send) m_sink.send(QByteArray(1, *c));
+                    emitBytes(QByteArray(1, *c), false);
                 } else if (const auto e = keyEvent(s.text)) {
-                    if (m_sink.key) m_sink.key(*e);
+                    if (m_sink.queue && m_sink.encode) emitBytes(m_sink.encode(*e), false);
+                    else if (m_sink.key) m_sink.key(*e);
                 } else {
                     complete(State::Failed, prefix() + tr("step %1 names an unknown key.").arg(m_step + 1));
                     break;
@@ -141,9 +163,9 @@ void MacroRunner::advance() {
                 QByteArray bytes = secretBytes(*secret, s.appendEnter);
                 secret.reset();  // wiped (SecureString): only `bytes` holds it now
                 ST_INFO("macro", "macro step {} sends the saved secret", m_step + 1);
-                if (m_sink.send) m_sink.send(bytes);
-                wipeSent(bytes);  // in place, also if a receiver kept a shared reference
                 ++m_step;
+                emitBytes(bytes, true);
+                wipeSent(bytes);  // in place, also if a receiver kept a shared reference
                 break;
             }
             case MacroStepKind::WaitFor:

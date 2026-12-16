@@ -190,6 +190,17 @@ std::vector<Issue> validate(const SavedSession& s, const ValidationContext& ctx)
         error(out, "profileId", "Invalid terminal profile reference");
     }
 
+    if (const SendPacing& p = s.sendPacing; p.charDelayMs < 0 || p.charDelayMs > SendPacing::kMaxCharDelayMs || p.lineDelayMs < 0 ||
+                                            p.lineDelayMs > SendPacing::kMaxLineDelayMs) {
+        error(out, "sendPacing", "The delay per character must be 0-1000 ms, per line 0-60000 ms");
+    } else if (!p.prompt.empty()) {
+        if (p.prompt.size() > SendPacing::kMaxPromptBytes) error(out, "sendPacing", "The prompt to wait for is too long (255 bytes at most)");
+        else if (const auto check = checkPattern(p.prompt, p.promptRegex, true); !check.ok) error(out, "sendPacing", "Prompt to wait for: " + check.error);
+        if (p.promptTimeoutMs < SendPacing::kMinPromptTimeoutMs || p.promptTimeoutMs > SendPacing::kMaxPromptTimeoutMs) {
+            error(out, "sendPacing", "The time to wait for a prompt must be 0.1-600 s");
+        }
+    }
+
     if (s.protocol == Protocol::Ssh) {
         const SshSettings& c = s.ssh;
         if (trimmed(c.host).empty()) {

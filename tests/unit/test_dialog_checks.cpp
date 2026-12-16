@@ -247,6 +247,7 @@ private slots:
             QWidget* focus = QApplication::focusWidget() != nullptr && QApplication::focusWidget()->window() == top ? QApplication::focusWidget() : top;
             // A question that Esc raises (for example "Discard changes?" after the checks typed into a field) is
             // reported and answered with Esc/reject so the run goes on.
+            const QPointer<QWidget> guard(top);
             QTimer nested;
             nested.setInterval(50);
             QObject::connect(&nested, &QTimer::timeout, [&] {
@@ -262,7 +263,7 @@ private slots:
             QTest::keyClick(focus, Qt::Key_Escape);
             QTest::qWait(150);
             nested.stop();
-            escClosed = !top->isVisible();
+            escClosed = guard.isNull() || !top->isVisible();  // some delete themselves when closed
             if (!escClosed) {
                 if (auto* d = qobject_cast<QDialog*>(top)) d->QDialog::reject();
             }

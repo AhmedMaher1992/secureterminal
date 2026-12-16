@@ -23,6 +23,7 @@
 #include "ui/LogonRunner.h"
 #include "ui/MacroRunner.h"
 #include "ui/ReconnectScheduler.h"
+#include "ui/SendQueue.h"
 #include "ui/TabMarks.h"
 #include "ui/TabTitle.h"
 #include "ui/WorkspaceController.h"
@@ -188,6 +189,27 @@ PaneFrame::PaneFrame(PaneId pane, TabId tab, QWidget* parent) : QFrame(parent), 
     });
     m_macroBar->hide();
     layout->addWidget(m_macroBar);
+    m_sendBar = new QWidget(this);
+    m_sendBar->setObjectName(QStringLiteral("sendBar"));
+    auto* sendLayout = new QHBoxLayout(m_sendBar);
+    sendLayout->setContentsMargins(6, 2, 6, 2);
+    m_sendText = new QLabel(m_sendBar);
+    m_sendText->setTextFormat(Qt::PlainText);
+    m_sendText->setWordWrap(true);
+    m_sendCancel = new QPushButton(tr("Cancel"), m_sendBar);
+    m_sendCancel->setObjectName(QStringLiteral("sendCancel"));
+    sendLayout->addWidget(m_sendText, 1);
+    sendLayout->addWidget(m_sendCancel);
+    connect(m_sendCancel, &QPushButton::clicked, this, [this] {
+        if (!m_sendQueue) return;
+        if (m_sendQueue->busy()) m_sendQueue->stop(tr("you cancelled it"));
+        else m_sendQueue->dismiss();
+    });
+    m_sendDelay.setSingleShot(true);
+    m_sendDelay.setInterval(200);
+    connect(&m_sendDelay, &QTimer::timeout, this, &PaneFrame::refreshSend);
+    m_sendBar->hide();
+    layout->addWidget(m_sendBar);
     m_recordBar = new QWidget(this);
     m_recordBar->setObjectName(QStringLiteral("recordBar"));
     m_recordBar->setAutoFillBackground(true);
@@ -335,6 +357,31 @@ void PaneFrame::setMacroRunner(MacroRunner* runner) {
     refreshMacro();
 }
 
+void PaneFrame::setSendQueue(SendQueue* queue) {
+    if (m_sendQueue != queue) {
+        disconnect(m_sendConnection);
+        m_sendQueue = queue;
+        if (queue != nullptr) m_sendConnection = connect(queue, &SendQueue::changed, this, &PaneFrame::refreshSend);
+    }
+    refreshSend();
+}
+
+void PaneFrame::refreshSend() {
+    const QString text = m_sendQueue ? m_sendQueue->statusText() : QString();
+    if (text.isEmpty()) {
+        m_sendDelay.stop();
+        m_sendBar->hide();
+        return;
+    }
+    if (m_sendQueue->busy() && m_sendBar->isHidden() && sender() != &m_sendDelay) {
+        if (!m_sendDelay.isActive()) m_sendDelay.start();
+        return;
+    }
+    m_sendText->setText(text);
+    m_sendCancel->setText(m_sendQueue->busy() ? tr("Cancel") : tr("Close"));
+    m_sendBar->show();
+}
+
 void PaneFrame::refreshMacro() {
     if (!m_macroRunner || m_macroRunner->state() == MacroRunner::State::Idle || m_macroRunner->state() == MacroRunner::State::Done) {
         m_macroBar->hide();
@@ -409,7 +456,7 @@ void PaneFrame::setActive(bool active, bool showBorder) {
 }
 
 void PaneFrame::setLock(WorkspaceController& controller, bool locked, bool panel, bool hidden, const QString& name) {
-    for (QWidget* bar : {static_cast<QWidget*>(m_reconnectBar), m_logonBar, m_macroBar, m_recordBar, m_shellBar}) bar->setEnabled(!locked);
+    for (QWidget* bar : {static_cast<QWidget*>(m_reconnectBar), m_logonBar, m_macroBar, m_sendBar, m_recordBar, m_shellBar}) bar->setEnabled(!locked);
     if (m_lockPanel != nullptr && (!panel || hidden != m_lockHidden)) {
         m_lockPanel->hide();
         m_lockPanel->deleteLater();
@@ -688,6 +735,7 @@ QWidget* WorkspaceView::build(const LayoutNode& node, TabId tab) {
         frame->setReconnectScheduler(m_controller.reconnectScheduler(node.pane));
         frame->setLogonRunner(m_controller.logonRunner(node.pane));
         frame->setMacroRunner(m_controller.macroRunner(node.pane));
+        if (const ActiveTerminal* t = m_controller.terminal(node.pane)) frame->setSendQueue(t->sendQueue());
         frame->setRecording(m_controller.recordingPane() == node.pane);
         frame->setShellChoices(m_controller.shellChoices(), m_controller.offersShellChoice(node.pane));
         connect(frame, &PaneFrame::stopRecordingRequested, this, &WorkspaceView::stopRecordingRequested, Qt::UniqueConnection);

@@ -83,3 +83,36 @@ the older drafts are as they were. GitHub's SHA-256 of all five files is equal t
 | SecureTerminal-1.1.0.cdx.json | 35,557 | `1929f041d81066ae70f4d59395a27b629b48a7b99b03d83bc0b6befc89621b79` |
 | SecureTerminal-1.1.0-third-party-sources.zip | 5,609,297 | `6e8269452819d26b5a504a9dbb467f2b6ccec961353197e3c0a2ab7a9b8d50b3` |
 | SHA256SUMS.txt | 408 | `0f36027c53ab045a23f0fd9da3b7adccfb282523597838e5ece702253cf684f5` |
+
+## Part 3: one send queue (B3)
+
+Design, rules and the security review: [send queue](terminal/send-queue.md); for users: [Sending text to a session](user/sending.md). Every way of
+sending text that nobody types goes through `ui/SendQueue`, one per pane. The queue asks before every write whether it may, so no caller can
+forget a rule. Schema 16 stores the delays per session; the default session holds them for new and unsaved connections.
+
+`test_send_queue` (30 tests) runs real raw TCP panes against a peer that records every byte with its time.
+
+| | Target | Measured (Release) |
+|---|---|---|
+| S1 | no delay: the same bytes as 1.1, written before the call returns | met: `test_send_queue`, and `test_workspace_ui`, `test_macro_ui`, `test_macro_runner` unchanged |
+| S2 | 10 ms per character: no gap at the peer below 9 ms, mean at most 13 ms | shortest 9.78 to 10.00 ms, mean 10.6 to 10.7 ms, 120 of 120 arrived on their own |
+| S3 | 100 ms per line: no gap below 99 ms, mean at most 110 ms | shortest 99.9 ms, mean 100.4 to 100.8 ms |
+| S4 | a lock in the middle of a line: nothing after it, the peer has a beginning of the text | met for pane, window and all |
+| S5 | 20 MB to a peer that reads 1 MB/s: at most 1 MB in the program's queues besides the text itself | 319 KB; the queue was busy for 18.6 s |
+| S6 | 10 panes, 1 MB each in 8 of them: no gap of the event loop above 50 ms | 10 to 12 ms |
+
+What the tests found on the way:
+
+* The queue looked at a target's password prompt a second time although broadcast had just done so. A pane whose output was still being read
+  got its paste 2 ms late, after the call had returned. The existing `test_workspace_ui::broadcastRoutesKeyboardAndPasteExactlyOnce` failed.
+* After a password was answered the queue went on looking at the prompt, which was still on the line of the cursor, and each look counted as a
+  new question: the rest of a paste waited until the next Enter. Found because a test failed under load; the test makes the moment certain now.
+* The connections did not count what their worker threads held as unsent (the local shell counted nothing), so the limit for slow connections had no
+  effect. And what a connection had accepted was still sent after a lock or *Cancel*. Both are corrected in the transports;
+  `whatTheConnectionStillHoldsIsDiscarded` fails in all four cases without it (40 KB within 0.8 s instead of at most 8 KB).
+* Two measuring errors, corrected in the instrument and not in the limits: the recording peer slept between reads, which joined neighbouring
+  bytes, and `QTRY_` sleeps 10 ms between its looks on the thread whose timer is being measured (S2 looked missed with a mean of 13.4 to 14.5 ms).
+* `test_dialog_checks` crashed in a fresh build tree, because it needed a file that another test had put there. The build copies it now.
+
+A connection that is dropped within two seconds after text was sent counts as "the user left", as it did for pastes in 1.1, and is not
+reconnected automatically.

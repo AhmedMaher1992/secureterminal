@@ -40,6 +40,8 @@ public:
     // Graceful stop: closes the pseudoconsole, force-kills the process tree after a grace period.
     void close() override;
     void write(const QByteArray& data) override;
+    [[nodiscard]] std::size_t pendingWrite() const override;
+    std::size_t discardPendingInput() override;
     void resize(st::terminal::TerminalSize size) override;
     [[nodiscard]] st::terminal::TransportState state() const override { return m_state; }
     void setOutputPaused(bool paused) override;

@@ -484,6 +484,17 @@ void applyV15(storage::Database& db) {
     s.run();
 }
 
+// Version 16: how fast generated input is sent to a session (Phase 16). The defaults change nothing.
+void applyV16(storage::Database& db) {
+    db.exec(R"sql(
+ALTER TABLE sessions ADD COLUMN send_char_delay_ms INTEGER NOT NULL DEFAULT 0 CHECK (send_char_delay_ms BETWEEN 0 AND 1000);
+ALTER TABLE sessions ADD COLUMN send_line_delay_ms INTEGER NOT NULL DEFAULT 0 CHECK (send_line_delay_ms BETWEEN 0 AND 60000);
+ALTER TABLE sessions ADD COLUMN send_prompt TEXT NOT NULL DEFAULT '' CHECK (length(send_prompt) <= 255);
+ALTER TABLE sessions ADD COLUMN send_prompt_regex INTEGER NOT NULL DEFAULT 0 CHECK (send_prompt_regex IN (0, 1));
+ALTER TABLE sessions ADD COLUMN send_prompt_timeout_ms INTEGER NOT NULL DEFAULT 10000 CHECK (send_prompt_timeout_ms BETWEEN 100 AND 600000);
+)sql");
+}
+
 }  // namespace
 
 const std::vector<storage::Migration>& sessionMigrations() {
@@ -503,6 +514,7 @@ const std::vector<storage::Migration>& sessionMigrations() {
         {13, "named snapshots, auto sessions and recent targets", applyV13},
         {14, "credential sets and the default session", applyV14},
         {15, "an id for this database's secrets", applyV15},
+        {16, "how fast generated input is sent, per session", applyV16},
     };
     return migrations;
 }

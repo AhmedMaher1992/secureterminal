@@ -21,12 +21,49 @@ constexpr int kReadsPerTurn = 4;  // bounded work per loop turn so input and res
 }  // namespace
 
 /// State shared by the GUI thread and one connection's worker. Everything is guarded by `mutex`.
+namespace {
+
+// Text that is taken from the front in pieces, without moving the rest every time. Wiped behind the reading position: typed
+// input can be a password.
+class Waiting {
+public:
+    void append(const char* data, std::size_t size) { m_text.append(data, size); }
+    [[nodiscard]] std::size_t size() const noexcept { return m_text.size() - m_at; }
+    void take(std::string& into, std::size_t most) {
+        const std::size_t n = std::min(most, size());
+        into.assign(m_text, m_at, n);
+        st::security::secureZero(m_text.data() + m_at, n);
+        m_at += n;
+        if (m_at == m_text.size()) {
+            m_text.clear();
+            m_at = 0;
+        } else if (m_at > 1024 * 1024) {
+            m_text.erase(0, m_at);
+            m_at = 0;
+        }
+    }
+    std::size_t clear() {
+        const std::size_t n = size();
+        st::security::secureZero(m_text.data(), m_text.size());
+        m_text.clear();
+        m_at = 0;
+        return n;
+    }
+
+private:
+    std::string m_text;
+    std::size_t m_at = 0;
+};
+
+}  // namespace
+
 struct StreamTransport::Shared {
     std::mutex mutex;
     std::string staging;  // peer -> terminal, waiting for the GUI thread
     bool drainPosted = false;
-    std::string input;    // terminal -> peer, not yet given to the codec
-    std::string binary;   // file-transfer bytes, not yet given to the codec (no newline mapping)
+    Waiting input;    // terminal -> peer, not yet given to the codec
+    Waiting binary;   // file-transfer bytes, not yet given to the codec (no newline mapping)
+    std::atomic<std::size_t> taken{0};  // what the worker holds and the device has not accepted yet
     bool inputOverflowReported = false;
     bool resizePending = false;
     int columns = 80;
@@ -98,6 +135,8 @@ void StreamTransport::open() {
             std::string toTerminal;
             std::string input;
             std::string binary;
+            Clock::time_point limitedSince{};  // setWriteLimitForTesting()
+            std::uint64_t limited = 0;
             std::vector<char> buffer(kReadChunk);
             codec->opened(toPeer);
             shared->localEcho = codec->wantsLocalEcho();
@@ -110,8 +149,9 @@ void StreamTransport::open() {
                 std::size_t staged = 0;
                 {
                     std::lock_guard lock(shared->mutex);
-                    input.swap(shared->input);
-                    if (toPeer.size() < kStagingHighWater) binary.swap(shared->binary);  // only while the device keeps up
+                    if (toPeer.size() < kTextSlice) shared->input.take(input, kTextSlice);  // only while the device keeps up
+                    if (toPeer.size() < kBinarySlice) shared->binary.take(binary, kBinarySlice);
+                    shared->taken = toPeer.size() + input.size() + binary.size();
                     resize = shared->resizePending || !sizeSent;
                     shared->resizePending = false;
                     columns = shared->columns;
@@ -138,7 +178,14 @@ void StreamTransport::open() {
                     break;
                 }
                 const bool wantRead = !paused && staged < kStagingHighWater;
-                const StreamDevice::Events ev = device->wait(wantRead, !toPeer.empty(), std::chrono::milliseconds(200));
+                std::size_t mayWrite = toPeer.size();
+                if (const int limit = m_writeLimit; limit > 0) {
+                    const auto now = Clock::now();
+                    if (limitedSince == Clock::time_point{}) limitedSince = now;
+                    const auto allowed = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now - limitedSince).count()) * static_cast<std::uint64_t>(limit) / 1000;
+                    mayWrite = allowed > limited ? std::min<std::size_t>(mayWrite, static_cast<std::size_t>(allowed - limited)) : 0;
+                }
+                const StreamDevice::Events ev = device->wait(wantRead, mayWrite > 0, std::chrono::milliseconds(mayWrite < toPeer.size() ? 5 : 200));
                 if (stop.stop_requested()) break;
                 bool ended = false;
                 if (wantRead && ev.readable) {
@@ -182,18 +229,20 @@ void StreamTransport::open() {
                     }
                 }
                 if (ended) break;
-                if (!toPeer.empty()) {
+                if (mayWrite > 0) {
                     StreamDevice::Io io = StreamDevice::Io::Ok;
                     ConnError writeError;
-                    const std::size_t n = device->write(toPeer.data(), toPeer.size(), io, writeError);
+                    const std::size_t n = device->write(toPeer.data(), mayWrite, io, writeError);
                     if (io == StreamDevice::Io::Error || io == StreamDevice::Io::Closed) {
                         error = io == StreamDevice::Io::Error ? writeError
                                                               : ConnError{ConnErrorKind::ConnectionLost, "The connection was closed while sending", {}};
                         break;
                     }
                     m_sent += n;
+                    limited += n;
                     st::security::secureZero(toPeer.data(), n);  // the sent part may hold a password
                     toPeer.erase(0, n);
+                    shared->taken = toPeer.size();
                 }
             }
         }
@@ -293,15 +342,19 @@ void StreamTransport::setBinaryMode(bool on) {
 std::size_t StreamTransport::discardPendingWrite() {
     if (!m_shared) return 0;
     std::lock_guard lock(m_shared->mutex);
-    const std::size_t n = m_shared->binary.size();
-    m_shared->binary.clear();  // file-transfer bytes only; typed input is not touched
-    return n;
+    return m_shared->binary.clear();  // file-transfer bytes only; typed input is not touched
+}
+
+std::size_t StreamTransport::discardPendingInput() {
+    if (!m_shared) return 0;
+    std::lock_guard lock(m_shared->mutex);
+    return m_shared->input.clear() + m_shared->binary.clear();
 }
 
 std::size_t StreamTransport::pendingWrite() const {
     if (!m_shared) return 0;
     std::lock_guard lock(m_shared->mutex);
-    return m_shared->input.size() + m_shared->binary.size();
+    return m_shared->input.size() + m_shared->binary.size() + m_shared->taken;
 }
 
 void StreamTransport::resize(st::terminal::TerminalSize size) {

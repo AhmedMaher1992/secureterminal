@@ -21,7 +21,7 @@ inline constexpr const char* kExportFormat = "securet-sessions";
 /// a reference, never a secret) and a file-local key per session; 4 (1.1) adds the tab colour and the NAME of a session's
 /// credential set (nothing else of the set). Older versions are still
 /// read; 1.0 refuses version 4 with "written by a newer version".
-inline constexpr int kExportVersion = 4;
+inline constexpr int kExportVersion = 5;
 inline constexpr int kOldestImportVersion = 1;
 inline constexpr std::size_t kMaxImportBytes = 16 * 1024 * 1024;
 

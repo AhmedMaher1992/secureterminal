@@ -480,6 +480,52 @@ private slots:
         QCOMPARE(db->queryInt("SELECT count(*) FROM auto_start").value_or(-1), std::int64_t(1));
     }
 
+    // Phase 16: a database of 1.1.0 (schema 15) opens with every row as it was. What 1.2 adds has the value that changes nothing.
+    void aDatabaseOf110KeepsEveryRow() {
+        QTemporaryDir dir;
+        const auto path = pathIn(dir, "v15.db");
+        const auto all = st::sessions::sessionMigrations();
+        const std::vector<st::storage::Migration> old(all.begin(), all.begin() + 15);
+        const std::string ssh = st::sessions::newId(), shell = st::sessions::newId(), set = st::sessions::newId();
+        std::map<std::string, std::string> columns;
+        const auto rows = [&](Database& db, bool learn) {
+            QStringList out;
+            for (const char* table : {"sessions", "ssh_settings", "folders", "terminal_profiles", "credential_sets", "session_defaults", "database_identity",
+                                      "application_settings", "logon_actions", "macros", "macro_steps"}) {
+                if (learn) {
+                    columns[table] = db.queryText(std::string("SELECT group_concat('quote(' || name || ')', '||''|''||') FROM pragma_table_info('") + table + "')").value_or("");
+                }
+                out << QString::fromStdString(std::string(table) + ": " + db.queryText("SELECT coalesce(group_concat(r, char(10)), '') FROM (SELECT " + columns[table] +
+                                                                                     " AS r FROM " + table + " ORDER BY 1)").value_or("?"));
+            }
+            return out;
+        };
+        QStringList before;
+        {
+            auto db = Database::open(path);
+            QCOMPARE(migrate(*db, old).toVersion, 15);
+            db->exec("INSERT INTO credential_sets(id, name, username, kind, always_ask, created_at, modified_at) VALUES ('" + set + "', 'ops', 'ops', 'password', 1, 1, 1)");
+            db->exec("INSERT INTO sessions(id, name, protocol, tab_color, credential_set_id, created_at, modified_at) VALUES ('" + ssh + "', 'web', 'ssh', 'red', '" + set + "', 3, 4)");
+            db->exec("INSERT INTO ssh_settings(session_id, host, port, username, auth_method, host_key_policy, terminal_type, connect_timeout_s, "
+                     "keepalive_enabled, keepalive_interval_s, keepalive_count_max) VALUES ('" + ssh + "', 'web.example', 22, 'ops', 'automatic', 'ask', 'xterm', 15, 1, 30, 3)");
+            db->exec("INSERT INTO sessions(id, name, protocol, created_at, modified_at) VALUES ('" + shell + "', 'shell', 'local', 5, 6)");
+            db->exec("INSERT INTO session_defaults(id, json, modified_at) VALUES (1, '{\"format\":\"securet-session-template\"}', 7)");
+            before = rows(*db, true);
+            QVERIFY(before.join(QLatin1Char('\n')).contains(QStringLiteral("web.example")));
+        }
+        auto db = Database::open(path);
+        const auto r = migrate(*db, all);
+        QCOMPARE(r.fromVersion, 15);
+        QCOMPARE(r.toVersion, latestVersion());
+        QCOMPARE(rows(*db, false), before);
+        QVERIFY(!db->queryText("PRAGMA foreign_key_check").has_value());
+        // Schema 16: no delay, and nothing to wait for.
+        QCOMPARE(db->queryInt("SELECT count(*) FROM sessions WHERE send_char_delay_ms = 0 AND send_line_delay_ms = 0 AND send_prompt = '' AND "
+                              "send_prompt_regex = 0 AND send_prompt_timeout_ms = 10000").value_or(-1), std::int64_t(2));
+        QCOMPARE(kindOf([&] { db->exec("UPDATE sessions SET send_char_delay_ms = 1001"); }), ErrorKind::Constraint);
+        QCOMPARE(kindOf([&] { db->exec("UPDATE sessions SET send_prompt_timeout_ms = 1"); }), ErrorKind::Constraint);
+    }
+
     void realSchemaBuildsAndHasItsIndexesAndDefaults() {
         QTemporaryDir dir;
         auto db = Database::open(pathIn(dir, "a.db"));

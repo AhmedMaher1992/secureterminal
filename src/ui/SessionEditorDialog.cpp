@@ -1,4 +1,5 @@
 #include "ui/SessionEditorDialog.h"
+#include "ui/SendPacingEditor.h"
 
 #include "ui/TabMarks.h"
 
@@ -571,6 +572,18 @@ void SessionEditorDialog::buildAuthTab(QTabWidget* tabs) {
     connect(m_logon, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
     connect(m_sshEnv, &QTableWidget::itemChanged, this, &SessionEditorDialog::markDirty);
     tabs->addTab(scrolled(m_logonTab), tr("Logon"));
+
+    auto* sending = new QWidget(this);
+    auto* sendingLayout = new QVBoxLayout(sending);
+    auto* sendingNote = new QLabel(tr("For devices that lose characters when text arrives too fast. Applies to what is sent for you: paste, buttons, "
+                                      "macros, commands and text files. What you type is never delayed."), sending);
+    sendingNote->setWordWrap(true);
+    m_sending = new SendPacingEditor(sending);
+    connect(m_sending, &SendPacingEditor::changed, this, [this] { markDirty(); });
+    sendingLayout->addWidget(sendingNote);
+    sendingLayout->addWidget(m_sending);
+    sendingLayout->addStretch(1);
+    tabs->addTab(scrolled(sending), tr("Sending"));
 }
 
 SessionEditorDialog::ReconnectRow SessionEditorDialog::addReconnectRow(QWidget* page, QFormLayout* form) {
@@ -661,6 +674,7 @@ void SessionEditorDialog::load(const SavedSession& s) {
     m_credentialSet->setCurrentIndex(std::max(0, m_credentialSet->findData(s.credentialSetId ? q(*s.credentialSetId) : QString())));
     m_enabled->setChecked(s.enabled);
     m_notes->setPlainText(q(s.description));
+    m_sending->setPacing(s.sendPacing);
 
     m_host->setText(q(s.ssh.host));
     m_port->setValue(s.ssh.port);
@@ -823,6 +837,7 @@ SavedSession SessionEditorDialog::collect() const {
     s.profileId = profile.isEmpty() ? std::nullopt : std::optional<Id>(u8(profile));
     s.tabColor = static_cast<TabColor>(m_tabColor->currentData().toInt());
     s.enabled = m_enabled->isChecked();
+    s.sendPacing = m_sending->pacing();
     s.description = u8(m_notes->toPlainText());
     const QString set = m_credentialSet->currentData().toString();
     s.credentialSetId = set.isEmpty() || s.protocol == Protocol::LocalShell ? std::nullopt : std::optional<Id>(u8(set));

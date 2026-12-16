@@ -55,6 +55,28 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
     engine.scrollbackLines = static_cast<std::size_t>(profile.scrollbackLines);
     m_session = std::make_unique<TerminalSession>(engine);
     m_transfer = std::make_unique<TerminalTransfer>(m_session.get());
+    m_send = std::make_unique<SendQueue>(SendQueue::Rules{
+        [this]() -> std::optional<QString> {
+            if (m_sendRefusal) {
+                if (auto why = m_sendRefusal()) return why;
+            }
+            if (!st::workspace::isLive(m_status) || m_transport == nullptr) return tr("the session is not connected");
+            if (m_session->inputBlocked()) return tr("a file transfer is running");
+            return std::nullopt;
+        },
+        [this] {
+            // Output that arrived but is not on the screen yet may be the prompt.
+            return m_session->pendingBytes() > 0 ? SendQueue::Prompt::Unknown : showsSecretPrompt() ? SendQueue::Prompt::Secret : SendQueue::Prompt::None;
+        },
+        [this](const QByteArray& bytes, bool binary) {
+            if (binary && m_transport) m_transport->writeBinary(bytes);
+            else m_session->sendBytes(bytes);
+            m_secretInput.sent(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+        },
+        [this] { return m_transport ? m_transport->pendingWrite() : std::size_t(0); },
+        [this] { return m_transport ? m_transport->discardPendingInput() : std::size_t(0); },
+    });
+    connect(m_send.get(), &SendQueue::stopped, this, [this](const QString& text) { note(QStringLiteral("[%1]").arg(text), 33); });
 
     m_view = new TerminalView();
     m_view->setSession(m_session.get());
@@ -93,6 +115,7 @@ ActiveTerminal::ActiveTerminal(st::workspace::PaneId pane, const st::sessions::T
 ActiveTerminal::~ActiveTerminal() {
     // Order matters: the view must stop reading the session before either goes away, and destroying the transport
     // kills the shell's process tree / joins the SSH worker. A running file transfer is cancelled first.
+    m_send.reset();
     m_transfer.reset();
     if (m_view) {
         m_view->setSession(nullptr);
@@ -147,6 +170,29 @@ void ActiveTerminal::startAutomaticLogging() {
     emit loggingStarted(path);
 }
 
+bool ActiveTerminal::atSecretPrompt() { return m_secretInput.check(cursorLineAsks()); }
+
+bool ActiveTerminal::showsSecretPrompt() const { return m_secretInput.secret() || cursorLineAsks(); }
+
+bool ActiveTerminal::cursorLineAsks() const {
+    const auto& terminal = m_session->terminal();
+    const auto& cursor = terminal.cursor();
+    const std::int64_t lineId = terminal.screenTopLine() + cursor.row;
+    bool wrapped = false;
+    std::vector<st::term::Cell> scratch;
+    std::string text;
+    for (const auto& cell : terminal.line(lineId, scratch, wrapped)) {
+        if (!cell.isContinuation()) st::term::appendCellText(text, cell, terminal.clusters());
+    }
+    return st::terminal::looksLikeSecretPrompt(text);
+}
+
+void ActiveTerminal::sendTyped(const QByteArray& bytes) {
+    if (m_send->typed(bytes)) return;
+    m_session->sendBytes(bytes);
+    m_secretInput.sent(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+}
+
 void ActiveTerminal::note(const QString& text, int sgrColor) {
     m_session->enqueue(QStringLiteral("\r\n\x1b[%1m%2\x1b[0m\r\n").arg(sgrColor).arg(text).toUtf8());
 }
@@ -155,6 +201,7 @@ void ActiveTerminal::attach(std::unique_ptr<TerminalTransport> transport, bool t
     m_transfer->setTransport(nullptr, false);  // a transfer over the previous connection ends with it
     m_transport = std::move(transport);
     m_session->attachTransport(m_transport.get());
+    connect(m_transport.get(), &TerminalTransport::dataReceived, m_send.get(), &SendQueue::feed);
     // File transfers need a byte-exact connection: SSH, Telnet, raw TCP, serial. A local shell's ConPTY re-renders output.
     if (transfers) m_transfer->setTransport(m_transport.get(), escapeControl);
 }

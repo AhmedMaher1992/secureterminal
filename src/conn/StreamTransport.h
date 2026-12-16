@@ -34,6 +34,9 @@ class StreamTransport : public st::terminal::TerminalTransport {
 public:
     static constexpr std::size_t kStagingHighWater = 1024 * 1024;
     static constexpr std::size_t kInputLimit = 4 * 1024 * 1024;  // typed/pasted bytes not yet sent
+    /// The worker takes no more than this at once, so that the rest can still be discarded (at 9600 baud, 4 KB are four seconds).
+    static constexpr std::size_t kTextSlice = 4 * 1024;
+    static constexpr std::size_t kBinarySlice = 16 * 1024;
     static constexpr std::chrono::milliseconds kUserCloseWindow{2000};
 
     enum class EndKind { RemoteClosedAfterInput, RemoteClosed, LocalRequest };
@@ -47,6 +50,7 @@ public:
     void writeBinary(const QByteArray& data) override;
     [[nodiscard]] std::size_t pendingWrite() const override;
     std::size_t discardPendingWrite() override;
+    std::size_t discardPendingInput() override;
     void resize(st::terminal::TerminalSize size) override;
     [[nodiscard]] st::terminal::TransportState state() const override { return m_state; }
     void setOutputPaused(bool paused) override;
@@ -59,6 +63,8 @@ public:
     bool waitForStopped(int milliseconds);
     /// Human-readable target ("host:23", "COM3 9600 8N1").
     [[nodiscard]] virtual QString displayTarget() const = 0;
+    /// Tests: the device takes no more than this many bytes a second, like a slow line (0: no limit).
+    void setWriteLimitForTesting(int bytesPerSecond) { m_writeLimit = bytesPerSecond; }
 
 signals:
     void connectionFailed(int errorKind, const QString& message);
@@ -91,6 +97,7 @@ private:
     st::terminal::TerminalSize m_size{80, 24};
     std::atomic<std::uint64_t> m_received{0};
     std::atomic<std::uint64_t> m_sent{0};
+    std::atomic<int> m_writeLimit{0};
 };
 
 }  // namespace st::conn

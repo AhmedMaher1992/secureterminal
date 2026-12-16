@@ -8,7 +8,7 @@ const std::vector<BulkField>& bulkFields() {
     static const std::vector<BulkField> all = {BulkField::Profile,       BulkField::TabColor,       BulkField::Enabled,         BulkField::Favorite,     BulkField::Port,
                                                BulkField::Username,      BulkField::CredentialSet,  BulkField::AuthMethod,      BulkField::HostKeyPolicy, BulkField::TerminalType,
                                                BulkField::ConnectTimeout, BulkField::Keepalive,     BulkField::Reconnect,       BulkField::AgentForwarding, BulkField::StartupCommand,
-                                               BulkField::SftpStartPath, BulkField::BaudRate};
+                                               BulkField::SftpStartPath, BulkField::BaudRate,       BulkField::Sending};
     return all;
 }
 
@@ -31,6 +31,7 @@ const char* bulkFieldName(BulkField field) noexcept {
         case BulkField::StartupCommand: return "Startup command";
         case BulkField::SftpStartPath: return "SFTP start directory";
         case BulkField::BaudRate: return "Baud rate";
+        case BulkField::Sending: return "Send delays";
     }
     return "";
 }
@@ -42,6 +43,7 @@ bool bulkFieldApplies(BulkField field, Protocol p) noexcept {
         case BulkField::Profile:
         case BulkField::TabColor:
         case BulkField::Enabled:
+        case BulkField::Sending:
         case BulkField::Favorite: return true;
         case BulkField::Port:
         case BulkField::ConnectTimeout: return network;
@@ -104,6 +106,7 @@ SavedSession applyBulk(SavedSession s, const BulkChange& change) {
             case BulkField::StartupCommand: s.ssh.startupCommand = v.ssh.startupCommand; break;
             case BulkField::SftpStartPath: s.ssh.sftpStartPath = v.ssh.sftpStartPath; break;
             case BulkField::BaudRate: s.serial.baudRate = v.serial.baudRate; break;
+            case BulkField::Sending: s.sendPacing = v.sendPacing; break;
         }
     }
     return s;
@@ -150,6 +153,16 @@ std::string bulkValueText(const SavedSession& s, BulkField field, const BulkName
         case BulkField::StartupCommand: return orNone(s.ssh.startupCommand);
         case BulkField::SftpStartPath: return s.ssh.sftpStartPath.empty() ? "(login directory)" : s.ssh.sftpStartPath;
         case BulkField::BaudRate: return std::to_string(s.serial.baudRate);
+        case BulkField::Sending: {
+            const SendPacing& p = s.sendPacing;
+            if (p.immediate()) return "no delay";
+            std::string text;
+            const auto add = [&text](const std::string& part) { text += (text.empty() ? "" : ", ") + part; };
+            if (p.charDelayMs > 0) add(std::to_string(p.charDelayMs) + " ms per character");
+            if (p.lineDelayMs > 0) add(std::to_string(p.lineDelayMs) + " ms per line");
+            if (!p.prompt.empty()) add("waits for \"" + p.prompt + "\"");
+            return text;
+        }
     }
     return {};
 }

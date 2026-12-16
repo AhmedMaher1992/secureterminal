@@ -18,6 +18,7 @@ namespace {
 constexpr const char* kLog = "ssh";
 constexpr std::size_t kReadChunk = 64 * 1024;
 constexpr std::size_t kWriteChunk = 32 * 1024;
+constexpr std::size_t kTakeAtOnce = 32 * 1024;
 constexpr std::uint64_t kRecordLimit = 256ull * 1024 * 1024;
 
 }  // namespace
@@ -47,7 +48,7 @@ void SshSession::start() {
 
 std::size_t SshSession::pendingInput() const {
     std::lock_guard lock(m_inputMutex);
-    return m_input.size();
+    return m_input.size() + m_taken.load();
 }
 
 std::size_t SshSession::discardPendingInput() {
@@ -365,7 +366,12 @@ std::optional<SshError> SshSession::terminalLoop(SshChannel& channel, SshConnect
             outgoing.clear();
             outgoingPos = 0;
             std::lock_guard lock(m_inputMutex);
-            outgoing.swap(m_input);
+            // Not all of it at once: what is still here can be discarded.
+            const std::size_t n = std::min(kTakeAtOnce, m_input.size());
+            outgoing.assign(m_input, 0, n);
+            st::security::secureZero(m_input.data(), n);
+            m_input.erase(0, n);
+            m_taken = n;
         }
         if (outgoingPos < outgoing.size()) {
             const std::size_t chunk = std::min(kWriteChunk, outgoing.size() - outgoingPos);
@@ -375,6 +381,7 @@ std::optional<SshError> SshSession::terminalLoop(SshChannel& channel, SshConnect
             }
             if (written > 0) {
                 outgoingPos += static_cast<std::size_t>(written);
+                m_taken = outgoing.size() - outgoingPos;
                 m_bytesOut.fetch_add(static_cast<std::uint64_t>(written));
                 progress = true;
             }

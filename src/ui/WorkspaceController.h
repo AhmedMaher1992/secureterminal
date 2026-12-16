@@ -277,6 +277,8 @@ public:
     [[nodiscard]] std::vector<st::workspace::PaneId> broadcastPanes() const;
     void routeKeyboardInput(st::workspace::PaneId source, const QByteArray& bytes);
     void routePasteInput(st::workspace::PaneId source, const QString& text);
+    /// How fast generated input is sent into the pane: its saved session's values, otherwise the default session's.
+    [[nodiscard]] st::sessions::SendPacing sendPacing(st::workspace::PaneId pane) const;
 
     // ---- macros and buttons (Phase 10). Each pane runs at most one macro; it only ever writes to its own pane.
     /// Starts `macro` in each target pane. Refused for a pane that is not connected, where a file transfer is running
@@ -424,6 +426,8 @@ private:
     void launch(st::workspace::PaneId pane);
     void launchNow(st::workspace::PaneId pane);
     std::optional<st::workspace::PaneId> openUnsaved(std::string title, Origin origin, Placement placement);
+    /// Through the pane's send queue. `answersPrompt`: the user pasted into this very pane.
+    void pasteInto(st::workspace::PaneId pane, const QString& text, bool answersPrompt);
     CleartextSecretConfirmation m_confirmCleartextSecret;
     TerminalTransferDialogs m_transferDialogs;
     bool m_transferAutoDetect = true;

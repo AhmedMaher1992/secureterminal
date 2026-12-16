@@ -31,6 +31,10 @@ public:
     struct Sink {
         std::function<void(const QByteArray&)> send;           // bytes to this pane's connection
         std::function<void(const st::term::KeyEvent&)> key;    // a key, encoded in the pane's current input modes
+        /// When set, everything goes through the pane's send queue instead of `send` and `key`: `done` is called once, with
+        /// false and the reason when it was not sent completely; the macro goes on only then. `owner`: for cancelling.
+        std::function<void(const void* owner, const QByteArray& bytes, bool secret, std::function<void(bool complete, const QString& why)> done)> queue;
+        std::function<QByteArray(const st::term::KeyEvent&)> encode;  // with `queue`: the bytes of a key in the pane's modes
         /// The saved secret of the pane's own saved session, read when a credential step runs (nullopt: none).
         std::function<std::optional<st::security::SecureString>()> secret;
         /// Asked once, before the first credential step sends anything over an unencrypted connection (nullptr: the
@@ -68,6 +72,7 @@ signals:
 
 private:
     void askGate();
+    void emitBytes(const QByteArray& bytes, bool secret);
     void advance();       // runs steps until one has to wait (or the macro ends)
     /// The current wait step's search result: true when it matched; a search over the runtime budget stops the macro.
     bool handle(OutputMatcher::Result result);
@@ -84,6 +89,7 @@ private:
     QTimer m_timer;
     QString m_status;
     bool m_advancing = false;
+    bool m_sending = false;   // the queue has not finished what this step sent
     bool m_asking = false;    // the unencrypted-connection question is open or about to be
 };
 

@@ -47,23 +47,9 @@ std::int64_t monotonicMs() {
 
 std::string toStd(const QString& s) { return s.toStdString(); }
 
-bool isSensitivePrompt(const st::terminal::TerminalSession& session) {
-    const auto& terminal = session.terminal();
-    const auto& cursor = terminal.cursor();
-    const std::int64_t lineId = terminal.screenTopLine() + cursor.row;
-    bool wrapped = false;
-    std::vector<st::term::Cell> scratch;
-    const auto cells = terminal.line(lineId, scratch, wrapped);
-    std::string text;
-    for (const auto& cell : cells) {
-        if (!cell.isContinuation()) st::term::appendCellText(text, cell, terminal.clusters());
-    }
-    return st::terminal::looksLikeSecretPrompt(text);
-}
-
 /// Whether input about to go to this pane is part of a secret answer. Once a prompt was seen, the pane stays secret
 /// until Enter, Ctrl+C or Ctrl+D reached it (SecretInput::sent), whatever the server echoes meanwhile.
-bool secretInputNow(ActiveTerminal& t) { return t.secretInput().check(isSensitivePrompt(*t.session())); }
+bool secretInputNow(ActiveTerminal& t) { return t.atSecretPrompt(); }
 }  // namespace
 
 WorkspaceController::WorkspaceController(QObject* parent) : QObject(parent), m_locks(std::make_unique<LockService>(*this)) {
@@ -286,13 +272,17 @@ void WorkspaceController::createTerminalFor(PaneId pane) {
     connect(term.get(), &ActiveTerminal::questionHeld, this, [this, pane] { holdQuestion(pane); });
     connect(term.get(), &ActiveTerminal::connectionEnded, this,
             [this, pane](const st::ssh::ConnectionEnd& end, const QString& reason) { onConnectionEnded(pane, end, reason); });
+    term->setSendRefusal([this, pane]() -> std::optional<QString> { return isLocked(pane) ? std::optional(tr("the session is locked")) : std::nullopt; });
     term->transfer()->setDialogs(m_transferDialogs);
     term->transfer()->setQuestionPlace(questionPlace(pane));
     term->transfer()->setAutoDetect(m_transferAutoDetect);
     connect(term->transfer(), &TerminalTransfer::progressChanged, this,
             [this, pane](const st::sftp::TransferProgress& p) { emit transferProgress(pane, p); });
     connect(term->transfer(), &TerminalTransfer::activeChanged, this, [this, pane](bool active) {
-        if (active) cancelMacro(pane, tr("stopped: a file transfer started in this pane."));  // never runs alongside a transfer
+        if (active) {  // nothing is sent alongside a transfer
+            cancelMacro(pane, tr("stopped: a file transfer started in this pane."));
+            if (ActiveTerminal* t = terminal(pane)) t->sendQueue()->stop(tr("a file transfer started"));
+        }
         emit transferActiveChanged(pane, active);
     });
     connect(term.get(), &ActiveTerminal::cleanExit, this, [this, pane] {
@@ -400,6 +390,7 @@ void WorkspaceController::onStatusChanged(PaneId pane, PaneStatus status) {
         a.since = -1;  // only a connected pane can be idle
         a.marks.idleMinutes = 0;
     }
+    if (ActiveTerminal* t = terminal(pane); t != nullptr && !isLive(status)) t->sendQueue()->stop(tr("the connection ended"));  // never for the next one
     if (status == PaneStatus::Running) {
         if (const auto it = m_reconnect.find(pane); it != m_reconnect.end()) {
             it->second->connected();
@@ -964,7 +955,10 @@ MacroRunner* WorkspaceController::macroRunner(PaneId pane) const {
 }
 
 void WorkspaceController::cancelMacro(PaneId pane, const QString& why) {
-    if (MacroRunner* r = macroRunner(pane); r != nullptr && r->running()) r->cancel(why);
+    MacroRunner* r = macroRunner(pane);
+    if (r == nullptr || !r->running()) return;
+    if (ActiveTerminal* t = terminal(pane)) t->sendQueue()->cancel(r);
+    r->cancel(why);
 }
 
 int WorkspaceController::windowNumber(WindowId window) const {
@@ -1086,11 +1080,25 @@ int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::v
         }
         QPointer<st::terminal::TerminalSession> session(t->session());
         MacroRunner::Sink sink;
-        sink.send = [session](const QByteArray& bytes) {
-            if (session) session->sendBytes(bytes);
+        // Through the pane's queue like everything that is not typed: paced, and stopped by its rules.
+        const QPointer<ActiveTerminal> term(t);
+        sink.encode = [session](const st::term::KeyEvent& e) {
+            const std::string bytes = session ? st::term::encodeKey(e, session->terminal().inputModes()) : std::string();
+            return QByteArray(bytes.data(), static_cast<qsizetype>(bytes.size()));
         };
-        sink.key = [session](const st::term::KeyEvent& e) {
-            if (session) session->sendKey(e);
+        sink.queue = [term, pacing = sendPacing(pane), what = tr("the macro \"%1\"").arg(QString::fromStdString(macro.name))](
+                         const void* owner, const QByteArray& bytes, bool secret, std::function<void(bool, const QString&)> done) {
+            if (!term) return;
+            SendQueue::Job job;
+            job.what = what;
+            job.bytes = QByteArray(bytes.constData(), bytes.size());  // its own copy: the queue wipes it, the macro wipes its own
+            job.pacing = pacing;
+            job.secret = secret;
+            job.quiet = true;  // the macro's bar says what happens
+            job.owner = owner;
+            job.done = [done](const SendQueue::Outcome& o) { done(o.complete, o.reason); };
+            QString why;
+            if (!term->sendQueue()->send(std::move(job), &why)) done(false, why);
         };
         sink.blocked = [session] { return session.isNull() || session->inputBlocked(); };
         if (p->kind == PaneKind::Saved && m_manager != nullptr) {
@@ -1131,7 +1139,8 @@ int WorkspaceController::runMacro(const st::sessions::Macro& macro, const std::v
 }
 
 int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, const std::vector<PaneId>& targets, QStringList* refused) {
-    QByteArray bytes = text.toUtf8();
+    const std::string encoded = st::term::encodePaste(text.toStdString(), false);
+    QByteArray bytes(encoded.data(), static_cast<qsizetype>(encoded.size()));
     if (appendEnter) bytes.append('\r');
     int sent = 0;
     for (PaneId pane : targets) {
@@ -1149,7 +1158,16 @@ int WorkspaceController::sendButtonText(const QString& text, bool appendEnter, c
             if (refused != nullptr) refused->push_back(tr("%1: a file transfer is running").arg(tabTitle(p->tab)));
             continue;
         }
-        t->session()->sendBytes(bytes);
+        SendQueue::Job job;
+        job.what = tr("a button's text");
+        job.bytes = bytes;
+        job.pacing = sendPacing(pane);
+        job.answersPrompt = targets.size() == 1;  // sent to several, it is nobody's answer to a password prompt
+        QString why;
+        if (!t->sendQueue()->send(std::move(job), &why)) {
+            if (refused != nullptr) refused->push_back(QStringLiteral("%1: %2").arg(tabTitle(p->tab), why));
+            continue;
+        }
         ++sent;
     }
     return sent;
@@ -1337,8 +1355,7 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
             const Pane* pane = m_ws.pane(id);
             if (target != nullptr && pane != nullptr && isLive(pane->status) && (sourceSecret || secretInputNow(*target))) {
                 emit broadcastInputSuppressed(tr("Broadcast suspended: a pane appears to be asking for a password or verification code."));
-                sourceTerminal->session()->sendBytes(bytes);
-                sourceTerminal->secretInput().sent(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+                sourceTerminal->sendTyped(bytes);
                 return;
             }
         }
@@ -1347,10 +1364,34 @@ void WorkspaceController::routeKeyboardInput(PaneId source, const QByteArray& by
         ActiveTerminal* target = terminal(id);
         const Pane* pane = m_ws.pane(id);
         if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) {
-            target->session()->sendBytes(bytes);
-            target->secretInput().sent(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+            target->sendTyped(bytes);
         }
     }
+}
+
+st::sessions::SendPacing WorkspaceController::sendPacing(PaneId pane) const {
+    const Pane* p = m_ws.pane(pane);
+    if (p == nullptr || m_manager == nullptr) return {};
+    if (p->kind == PaneKind::Saved) {
+        if (auto s = m_manager->getSession(p->savedSessionId); s.ok()) return s.value().sendPacing;
+    }
+    const auto defaults = m_manager->defaultSession();  // Quick Connect and local shells
+    return defaults.ok() ? defaults.value().sendPacing : st::sessions::SendPacing{};
+}
+
+void WorkspaceController::pasteInto(PaneId pane, const QString& text, bool answersPrompt) {
+    ActiveTerminal* t = terminal(pane);
+    if (t == nullptr) return;
+    SendQueue::Job job;
+    job.what = tr("a paste");
+    job.pacing = sendPacing(pane);
+    // With a delay without the bracketed-paste marks (docs/terminal/send-queue.md, "Pacing").
+    const bool bracketed = job.pacing.immediate() && t->session()->terminal().mode(st::term::Mode::BracketedPaste);
+    const std::string bytes = st::term::encodePaste(text.toStdString(), bracketed);
+    job.bytes = QByteArray(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    job.answersPrompt = answersPrompt;
+    QString why;
+    if (!t->sendQueue()->send(std::move(job), &why)) emit message(tr("Not sent: %1.").arg(why));
 }
 
 void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
@@ -1359,7 +1400,6 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
     const Pane* sourcePane = m_ws.pane(source);
     if (sourceTerminal == nullptr || sourcePane == nullptr || !isLive(sourcePane->status)) return;
     const bool sourceSecret = secretInputNow(*sourceTerminal);
-    const QByteArray utf8 = text.toUtf8();
     if (m_recorder && m_recordingPane == source && !sourceTerminal->session()->inputBlocked()) {
         m_recorder->pasted(text, sourceSecret);
     }
@@ -1370,8 +1410,7 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
             const Pane* pane = m_ws.pane(id);
             if (target != nullptr && pane != nullptr && isLive(pane->status) && (sourceSecret || secretInputNow(*target))) {
                 emit broadcastInputSuppressed(tr("Broadcast suspended: a pane appears to be asking for a password or verification code."));
-                sourceTerminal->session()->paste(text);
-                sourceTerminal->secretInput().sent(utf8.toStdString());
+                pasteInto(source, text, true);
                 return;
             }
         }
@@ -1380,8 +1419,7 @@ void WorkspaceController::routePasteInput(PaneId source, const QString& text) {
         ActiveTerminal* target = terminal(id);
         const Pane* pane = m_ws.pane(id);
         if (target != nullptr && pane != nullptr && isLive(pane->status) && !target->session()->inputBlocked()) {
-            target->session()->paste(text);
-            target->secretInput().sent(utf8.toStdString());
+            pasteInto(id, text, id == source);
         }
     }
 }
@@ -1720,6 +1758,7 @@ void WorkspaceController::updateLock(PaneId pane) {
     if (t != nullptr) t->transfer()->setAutoDetect(m_transferAutoDetect && !locked);  // an offer would be a question over the locked pane
     if (locked) {
         cancelMacro(pane, tr("stopped: the session was locked."));
+        if (t != nullptr) t->sendQueue()->stop(tr("the session was locked"));
         if (m_recordingPane == pane) {
             auto recorded = stopRecording();
             if (recorded && !recorded->steps.empty()) {  // kept in memory, offered after unlocking
