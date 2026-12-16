@@ -4,8 +4,8 @@ A native terminal and SSH client for Windows 10/11 (x64), written in C++20 with 
 SFTP and port forwarding, Telnet, raw TCP and serial connections, tabs and split panes, saved sessions, macros and
 X/Y/ZMODEM transfers. Passwords are kept in Windows Credential Manager, never in files or logs.
 
-**Status: 1.0.0 is the current release** ([what is not verified](#known-limitations)); `main` is 1.1.0-rc1, a release
-candidate ([changes](CHANGELOG.md), [roadmap](docs/roadmap.md)). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
+**Status: 1.1.0** ([changes](CHANGELOG.md), [what is not verified](#known-limitations), [roadmap](docs/roadmap.md)); the newest
+published version is under [releases](https://github.com/AhmedMaher1992/secureterminal/releases). Built and tested on Windows 11 with MSVC 14.44 and Qt 6.8.3.
 [CI](.github/workflows/ci.yml) on GitHub's Windows runners (Server 2022 and 2025) builds Debug and Release and runs every suite that needs no
 Linux container; the suites against a real Linux OpenSSH server, telnetd and lrzsz run in Docker and only locally,
 because GitHub's Windows runners cannot run Linux containers ([Tests](#tests)). Linux and macOS are future targets.
@@ -36,7 +36,8 @@ Software or its SecureCRT product; names of other products are used only to desc
 * **X/Y/ZMODEM** over any terminal connection; every received file needs your confirmation.
 * **Windows and tabs** (1.1): several windows, moving tabs and panes between them without losing the connection, clones,
   marks for new output and idle time, snapshots of a layout, sessions that open at start, a connect bar.
-* **Locking** (1.1): a password blocks typing and closing while connections stay up, and can hide the output; a scratchpad.
+* **Locking** (1.1): a password blocks typing, closing and answering questions while connections stay up, and can hide the
+  output; a scratchpad.
 * **Productivity**: saved sessions in folders with favourites, credential sets, changing several sessions at once, imports
   from OpenSSH config (it never runs `ProxyCommand`), CSV, PuTTY and SecureCRT without passwords, session export/import
   without secrets, command palette, customisable shortcuts, broadcast input, macros and a
@@ -144,7 +145,7 @@ Please do not open a public issue. Use GitHub's private vulnerability reporting:
 **Design:** [architecture](docs/architecture.md) · [threading](docs/threading.md) · [decisions](docs/decisions.md) ·
 [terminal engine](docs/terminal-engine.md) · [performance](docs/performance.md) · [SSH](docs/ssh/architecture.md) ·
 [SFTP](docs/sftp/architecture.md) · [forwarding](docs/forwarding/architecture.md) · [release](docs/release/release.md).
-The phase reports (`docs/phase9-report.md` to `docs/phase15-report.md`) record how each part was built and measured.
+The phase reports (`docs/phase9-report.md` to `docs/phase16-report.md`) record how each part was built and measured.
 
 ## Layout
 

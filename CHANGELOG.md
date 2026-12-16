@@ -1,10 +1,10 @@
 # Changelog
 
-## 1.1.0-rc1 (Phase 15)
+## 1.1.0 (Phase 16)
 
-A release candidate: for trying out, not for daily work yet. A database that 1.1 has opened cannot be opened by 1.0 any more:
-1.0 says so and changes nothing. 1.1 keeps a copy of the old one next to it (`sessions.db.bak-v11-...`). To go back to 1.0,
-close SecureTerminal and rename that copy to `sessions.db`. Sessions exported by 1.1 cannot be imported by 1.0.
+Windows, tabs and the session manager. **A database that 1.1 has opened cannot be opened by 1.0 any more**: 1.0 says so and
+changes nothing. 1.1 keeps a copy of the old one next to it (`sessions.db.bak-v11-...`). To go back to 1.0, close SecureTerminal and
+rename that copy to `sessions.db`. Sessions exported by 1.1 cannot be imported by 1.0.
 
 ### New
 
@@ -42,6 +42,31 @@ close SecureTerminal and rename that copy to `sessions.db`. Sessions exported by
   stored a note about it. It no longer does. What you save yourself is still stored for certain.
 * Renaming a favourite session added the star to its name.
 * **Dark theme**: the float and close buttons of the panels and the small arrow of the button bar were hard to see.
+
+### Fixed since 1.1.0-rc1
+
+* **Questions during a lock**: a connection that was made again behind a lock could still ask about a new or changed host key,
+  for a password, or whether to send a saved password unencrypted, and anybody could answer. These questions now wait until
+  the session is unlocked; nothing is accepted, sent or stored before.
+* SecureTerminal could crash when a pane was closed while it asked whether to send a saved password unencrypted (1.0.0 as well).
+* A lock threw away a macro that was being recorded. It is offered for review after unlocking.
+* A locked scratchpad lost its undo history and the place of its cursor.
+* **Unsaved scratchpads** are no longer lost when you sign out of Windows: SecureTerminal keeps their text in a file that only
+  you can open and offers it at the next start.
+* After a sign-out that was called off, closing SecureTerminal did not ask about unsaved text any more.
+* **X/Y/ZMODEM**: a received file was lost from its place when another program had it open at the end, and the transfer still said
+  that it had been received. SecureTerminal now waits for up to two seconds, as for SFTP, and otherwise says where the data is
+  (1.0.0 as well).
+
+### Known limitations
+
+Some things were never checked by a person, only by automated tests or not at all: a screen reader, a physical high-DPI monitor,
+real serial hardware, the real Windows OpenSSH agent and Pageant, and dragging tabs between monitors with different scales. The
+import from SecureCRT was built from published exports.
+
+## 1.1.0-rc1 (Phase 15)
+
+A release candidate. Everything that is new and changed in 1.1.0 was first in it.
 
 ## 1.0.0 (Phase 14)
 

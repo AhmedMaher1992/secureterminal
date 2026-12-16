@@ -9,7 +9,7 @@ What SecureCRT offers and SecureTerminal 1.0.0 does not, and the order in which 
   not a copy of another product's interface, file formats or wording.
 
 Status values: **planned** (release named), **study first** (depends on a library or a decision; a feasibility note comes
-before any code), **not planned** (reason given). Tick an item here when the release that contains it is published.
+before any code), **not planned** (reason given). ✓: in a finished release.
 
 ## Already at parity (not listed again below)
 
@@ -26,26 +26,27 @@ several panes; session logging with templates and timestamps; customisable short
 
 ### A. Windows, tabs and the session manager -> 1.1
 
-**Built: A1 to A14 are in 1.1.0-rc1** ([report](phase15-report.md)). They are ticked here when 1.1 is published. A14: the
+**Done: A1 to A14 are in 1.1.0** (reports: [Phase 15](phase15-report.md), [Phase 16](phase16-report.md)). The owner publishes the
+release; until then it is a draft. A14: the
 format of SecureCRT's XML export was read off published exports; what they do not show is not assumed
 ([session manager](sessions/session-manager.md)).
 
 | # | Feature | Notes |
 |---|---|---|
-| A1 | Several main windows; move a tab to a new or another window by menu and by dragging | panes keep their connection while moving |
-| A2 | Clone a tab or pane (a second connection to the same target) | saved and Quick Connect sessions |
-| A3 | Named snapshots: saved sets of sessions with their layout, opened on demand | extends workspace persistence |
-| A4 | Auto sessions: chosen sessions or folders connect at start | next to "restore last workspace" |
-| A5 | Connect bar with completion over saved sessions and recent hosts; recent-sessions list | |
-| A6 | Active Sessions panel: every open connection with its state; multi-select disconnect, close, lock | |
-| A7 | Default session, and editing several sessions at once (apply chosen settings to a selection or folder) | |
-| A8 | Credential sets: named user/secret pairs shared by many sessions, "always ask" option | secrets stay in Credential Manager |
-| A9 | Session lock: a password blocks typing and closing, optionally hides the output | |
-| A10 | Full screen, always on top, minimise to the notification area with a session menu there | |
-| A11 | Tab indicators for new output, idle and locked; optional tab colour per session | connection state exists |
-| A12 | Scratchpad tab: local notes, can be saved | |
-| A13 | Theme choice: light, dark or follow the system | follows the system today |
-| A14 | Import sessions from CSV/delimited text, and from a SecureCRT XML export and PuTTY's saved sessions (never passwords) | conflict choices as in the existing import |
+| ✓ A1 | Several main windows; move a tab to a new or another window by menu and by dragging | panes keep their connection while moving |
+| ✓ A2 | Clone a tab or pane (a second connection to the same target) | saved and Quick Connect sessions |
+| ✓ A3 | Named snapshots: saved sets of sessions with their layout, opened on demand | extends workspace persistence |
+| ✓ A4 | Auto sessions: chosen sessions or folders connect at start | next to "restore last workspace" |
+| ✓ A5 | Connect bar with completion over saved sessions and recent hosts; recent-sessions list | |
+| ✓ A6 | Active Sessions panel: every open connection with its state; multi-select disconnect, close, lock | |
+| ✓ A7 | Default session, and editing several sessions at once (apply chosen settings to a selection or folder) | |
+| ✓ A8 | Credential sets: named user/secret pairs shared by many sessions, "always ask" option | secrets stay in Credential Manager |
+| ✓ A9 | Session lock: a password blocks typing and closing, optionally hides the output | |
+| ✓ A10 | Full screen, always on top, minimise to the notification area with a session menu there | |
+| ✓ A11 | Tab indicators for new output, idle and locked; optional tab colour per session | connection state exists |
+| ✓ A12 | Scratchpad tab: local notes, can be saved | |
+| ✓ A13 | Theme choice: light, dark or follow the system | follows the system today |
+| ✓ A14 | Import sessions from CSV/delimited text, and from a SecureCRT XML export and PuTTY's saved sessions (never passwords) | conflict choices as in the existing import |
 
 ### B. Commands, sending and logging -> 1.2
 

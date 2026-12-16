@@ -187,7 +187,8 @@ moves keeps its ids and its `ActiveTerminal`: only the view around it is rebuilt
 * **Locking**: `security/PasswordLock` and the attempt limiter (no Qt), `platform/windows/SlowHash` (BCrypt),
   `ui/LockService` (hashes on a thread of its own; the only class that can unlock), `ui/LockWidgets`. The refusals are in
   `WorkspaceController`, so a new command cannot bypass a lock by forgetting to ask. Security note:
-  [security/locking.md](security/locking.md).
+  [security/locking.md](security/locking.md). Dialogs that can open on their own go through `ui/Question` (Phase 16):
+  `askUnlessLocked()` and `whenUnlocked()`, with a `DialogParent` that knows its window and whether a lock covers it.
 * **Scratchpad**: `ui/Scratchpad`, a pane of its own kind without a terminal. Design:
   [workspace/scratchpad.md](workspace/scratchpad.md).
 

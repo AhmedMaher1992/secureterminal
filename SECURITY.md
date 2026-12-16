@@ -73,9 +73,9 @@ See [Troubleshooting](docs/user/troubleshooting.md) for what they contain.
 
 | Version | Security fixes |
 |---|---|
-| 1.0.x (the newest release) | yes |
-| 1.1.0-rc1 (release candidate) | fixed in the next candidate or in 1.1.0 |
-| 1.0.0-rc1, -rc2, -rc3 and earlier builds | no: install 1.0.0 |
+| 1.1.x (the newest release) | yes |
+| 1.0.x | until 1.1.0 is published; then install 1.1.0 |
+| release candidates and earlier builds | no: install 1.1.0 |
 
 There is one maintained line. A fix is published as a new release; older ones are not patched. SecureTerminal does not
 check for updates by itself: watch the repository's releases.

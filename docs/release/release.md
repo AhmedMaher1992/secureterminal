@@ -74,5 +74,5 @@ Get-MpComputerStatus | Select-Object AMEngineVersion, AntivirusSignatureVersion
 ```
 
 Results for 1.0.0-rc3 are in docs/phase13-report.md, those for 1.0.0 in docs/phase14-report.md, those for 1.1.0-rc1
-in docs/phase15-report.md.
+in docs/phase15-report.md, those for 1.1.0 in docs/phase16-report.md.
 
